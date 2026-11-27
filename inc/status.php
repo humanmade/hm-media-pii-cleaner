@@ -20,13 +20,36 @@ function bootstrap() {
 }
 
 /**
+ * Should a flagged or failed attachment have its files moved out of the document root?
+ *
+ * @param int    $attachment_id Attachment post ID.
+ * @param string $status        The flagged or failed status being recorded.
+ * @return bool
+ */
+function should_quarantine( int $attachment_id, string $status ) : bool {
+	/**
+	 * Filter whether a flagged or failed attachment is quarantined.
+	 *
+	 * The default is the HM_MEDIA_PII_CLEANER_QUARANTINE constant, true when it
+	 * is not defined. When false, the status is recorded and the files stay where
+	 * they are, so the attachment keeps its URL and still shows up for review.
+	 *
+	 * @param bool   $quarantine    Whether to quarantine the attachment's files.
+	 * @param int    $attachment_id Attachment post ID.
+	 * @param string $status        The flagged or failed status being recorded.
+	 */
+	return (bool) apply_filters( 'hm_media_pii_cleaner_quarantine', (bool) HM_MEDIA_PII_CLEANER_QUARANTINE, $attachment_id, $status );
+}
+
+/**
  * Set the sanitize status (and optional detail) for an attachment.
  *
  * @param int    $attachment_id Attachment post ID.
  * @param string $status        One of the HM_MEDIA_PII_CLEANER_STATUS_* constants.
  * @param string $detail        Free-text explanation, e.g. the reason a file was flagged.
  * @param bool   $quarantine    Whether a flagged/failed status should also move the
- *                              attachment's files out of the document root. Video is the
+ *                              attachment's files out of the document root, when
+ *                              should_quarantine() agrees. Video is the
  *                              one exception (see Video\sanitize_video_attachment()): video is
  *                              commonly used as a hardcoded <video src> literal baked directly
  *                              into saved page content (e.g. a Cover block background), not
@@ -36,8 +59,12 @@ function bootstrap() {
  */
 function set_status( int $attachment_id, string $status, string $detail = '', bool $quarantine = true ) : void {
 	if ( $quarantine && in_array( $status, [ HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, HM_MEDIA_PII_CLEANER_STATUS_FAILED ], true ) ) {
-		$quarantine_result = Files\quarantine_attachment( $attachment_id );
-		$detail            .= ( '' === $detail ? '' : ' ' ) . $quarantine_result['detail'];
+		if ( should_quarantine( $attachment_id, $status ) ) {
+			$quarantine_result = Files\quarantine_attachment( $attachment_id );
+			$detail           .= ( '' === $detail ? '' : ' ' ) . $quarantine_result['detail'];
+		} else {
+			$detail .= ( '' === $detail ? '' : ' ' ) . ( Files\is_quarantined( $attachment_id ) ? 'Attachment files are already quarantined.' : 'Not quarantined (quarantine disabled).' );
+		}
 	}
 
 	update_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_META, $status );
