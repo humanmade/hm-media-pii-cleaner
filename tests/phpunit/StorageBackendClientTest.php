@@ -58,7 +58,12 @@ class StorageBackendClientTest extends StorageBackendTestCase {
 
 	protected function release_backend() : void {
 		FakeS3StreamWrapper::unregister();
-		$this->tear_down_s3();
+
+		try {
+			$this->assert_s3_commands_valid();
+		} finally {
+			$this->tear_down_s3();
+		}
 	}
 
 	/**

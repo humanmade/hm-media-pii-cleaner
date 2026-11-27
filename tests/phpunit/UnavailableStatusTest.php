@@ -50,13 +50,17 @@ class UnavailableStatusTest extends TestCase {
 	}
 
 	protected function tearDown() : void {
-		$this->assert_s3_queue_used();
-		$this->tear_down_s3();
 		foreach ( $this->cleanup as $path ) {
 			@chmod( $path, 0600 );
 			@unlink( $path );
 		}
-		parent::tearDown();
+
+		try {
+			$this->assert_s3_queue_used();
+		} finally {
+			$this->tear_down_s3();
+			parent::tearDown();
+		}
 	}
 
 	private function recorded_status() : string {

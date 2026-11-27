@@ -54,17 +54,33 @@ trait S3Mock {
 
 	/**
 	 * Fail unless the code under test used every response the test queued, and
-	 * never sent a command with nothing queued. The code under test catches the
-	 * SDK's error for an empty queue, so it would otherwise look like a failed request.
+	 * sent only commands that S3 would accept.
 	 */
 	protected function assert_s3_queue_used() : void {
 		$this->assertSame( 0, $this->s3_mock->count(), 'Every queued S3 response is used.' );
+		$this->assert_s3_commands_valid();
+	}
 
+	/**
+	 * Fail when a command was sent with nothing queued, or a PUT sets both a canned ACL and grants.
+	 *
+	 * The code under test catches every client error, so a command sent with an
+	 * empty queue would otherwise look like a failed request.
+	 */
+	protected function assert_s3_commands_valid() : void {
 		foreach ( $this->s3_history as $entry ) {
 			// The SDK throws for an empty queue before the command completes, so the entry has no result.
 			$this->assertFalse(
 				null === $entry['result'] && null === $entry['exception'],
 				'A ' . $entry['command']->getName() . ' command was sent with no S3 response queued.'
+			);
+		}
+
+		foreach ( $this->s3_calls( 'PutObject' ) as $put ) {
+			// S3 rejects a request that sets a canned ACL and explicit grants together.
+			$this->assertFalse(
+				isset( $put['ACL'] ) && [] !== array_intersect_key( $put, array_flip( [ 'GrantFullControl', 'GrantRead', 'GrantReadACP', 'GrantWriteACP' ] ) ),
+				'A PutObject command has both an ACL and grants.'
 			);
 		}
 	}

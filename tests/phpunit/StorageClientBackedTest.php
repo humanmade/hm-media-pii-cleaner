@@ -35,9 +35,12 @@ class StorageClientBackedTest extends TestCase {
 
 	protected function tearDown() : void {
 		Files\take_replaced_paths();
-		$this->assert_s3_queue_used();
-		$this->tear_down_s3();
-		parent::tearDown();
+		try {
+			$this->assert_s3_queue_used();
+		} finally {
+			$this->tear_down_s3();
+			parent::tearDown();
+		}
 	}
 
 	/**
@@ -147,7 +150,11 @@ class StorageClientBackedTest extends TestCase {
 		$this->assertSame( 'id="partner-account"', $put['GrantReadACP'] );
 		$this->assertSame( 'emailAddress="acl@example.com"', $put['GrantWriteACP'] );
 		$this->assertArrayNotHasKey( 'ACL', $put );
-		$this->assertArrayNotHasKey( 'GrantWrite', $put, 'The WRITE grant is left out.' );
+		$this->assertSame(
+			[ 'Bucket', 'Key', 'Body', 'GrantFullControl', 'GrantRead', 'GrantReadACP', 'GrantWriteACP' ],
+			array_keys( $put ),
+			'The WRITE grant is left out.'
+		);
 	}
 
 	public function test_every_existing_header_is_carried_over() : void {

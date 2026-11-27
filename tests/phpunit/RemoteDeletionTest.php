@@ -53,9 +53,12 @@ class RemoteDeletionTest extends TestCase {
 	protected function tearDown() : void {
 		stream_wrapper_unregister( 's3' );
 		MemoryStreamWrapper::$objects = [];
-		$this->assert_s3_queue_used();
-		$this->tear_down_s3();
-		parent::tearDown();
+		try {
+			$this->assert_s3_queue_used();
+		} finally {
+			$this->tear_down_s3();
+			parent::tearDown();
+		}
 	}
 
 	/**
