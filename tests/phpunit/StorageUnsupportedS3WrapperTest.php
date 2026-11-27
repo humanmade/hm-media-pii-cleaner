@@ -6,6 +6,7 @@ use Brain\Monkey\Functions;
 use HM\MediaPiiCleaner\Files;
 use HM\MediaPiiCleaner\Images;
 use HM\MediaPiiCleaner\Pdf;
+use HM\MediaPiiCleaner\RenderGuard;
 use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Tests\Stubs\DirectoryStreamWrapper;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -121,6 +122,47 @@ class StorageUnsupportedS3WrapperTest extends TestCase {
 		$this->assertSame( [], $meta );
 		$this->assertSame( 'unsafe bytes', $this->stored( 'bucket/uploads/2026/01/doc.pdf' ) );
 		$this->assertSame( 'unsafe thumb', $this->stored( 'bucket/uploads/2026/01/doc-150x150.jpg' ) );
+	}
+
+	public function test_an_unsupported_s3_quarantine_directory_leaves_local_files_in_place() : void {
+		define( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIR', 's3://bucket/private' );
+
+		$local = $this->scratch . '/private/doc.pdf';
+		file_put_contents( $local, 'unsafe bytes' );
+
+		$meta      = [];
+		$mkdir_arg = null;
+		Functions\when( 'get_post_meta' )->alias(
+			static fn( int $attachment_id, string $key ) : string => HM_MEDIA_PII_CLEANER_STATUS_META === $key ? 'flagged' : ''
+		);
+		Functions\when( 'update_post_meta' )->alias(
+			static function ( int $attachment_id, string $key, string $value ) use ( &$meta ) : void {
+				$meta[ $key ] = $value;
+			}
+		);
+		Functions\when( 'wp_basename' )->alias( 'basename' );
+		Functions\when( 'trailingslashit' )->alias( static fn( string $path ) : string => rtrim( $path, '/' ) . '/' );
+		Functions\when( 'get_attached_file' )->justReturn( $local );
+		Functions\when( 'wp_get_attachment_metadata' )->justReturn( [] );
+		Functions\when( 'get_post_mime_type' )->justReturn( 'application/pdf' );
+		Functions\when( 'wp_mkdir_p' )->alias(
+			static function ( string $directory ) use ( &$mkdir_arg ) : bool {
+				$mkdir_arg = $directory;
+
+				return false;
+			}
+		);
+
+		$this->assertTrue( Storage\is_unsupported_s3_path( 's3://bucket/private/41' ) );
+
+		$result = Files\quarantine_attachment( 41 );
+
+		$this->assertFalse( $result['ok'] );
+		$this->assertSame( 'The quarantine directory is an s3:// location this site can\'t write to (needs humanmade/s3-uploads 3.0 or later); quarantine will be retried.', $result['detail'] );
+		$this->assertNull( $mkdir_arg );
+		$this->assertSame( [], $meta );
+		$this->assertSame( 'unsafe bytes', $this->stored( 'private/doc.pdf' ) );
+		$this->assertSame( '', RenderGuard\filter_attachment_url( 'https://example.test/uploads/doc.pdf', 41 ) );
 	}
 
 	/**

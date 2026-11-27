@@ -186,6 +186,13 @@ function quarantine_attachment( int $attachment_id ) : array {
 	$directory      = trailingslashit( $base_directory ) . $attachment_id;
 	$client_backed  = Storage\is_client_backed( $directory );
 
+	if ( Storage\is_unsupported_s3_path( $directory ) ) {
+		return [
+			'ok'     => false,
+			'detail' => 'The quarantine directory is an s3:// location this site can\'t write to (needs humanmade/s3-uploads 3.0 or later); quarantine will be retried.' . not_files_note( $skipped ),
+		];
+	}
+
 	if ( ! $client_backed && ! wp_mkdir_p( $directory ) ) {
 		foreach ( $paths as $path ) {
 			if ( Storage\is_client_backed( $path ) ) {
