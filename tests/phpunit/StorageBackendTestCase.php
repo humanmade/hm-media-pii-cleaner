@@ -394,6 +394,11 @@ abstract class StorageBackendTestCase extends TestCase {
 
 	public function test_a_delete_fallback_that_stopped_part_way_is_finished_by_the_next_run() : void {
 		[ $main, $thumb ] = $this->seed_attachment();
+
+		if ( Storage\is_client_backed( $main ) ) {
+			$this->markTestSkipped( 'A client-backed object is never deleted without a copy.' );
+		}
+
 		Functions\when( 'get_post_mime_type' )->justReturn( 'application/pdf' );
 		Functions\when( 'wp_mkdir_p' )->justReturn( false );
 

@@ -4,6 +4,7 @@ namespace HM\MediaPiiCleaner\Tests;
 
 use Aws\CommandInterface;
 use Aws\Result;
+use Brain\Monkey\Functions;
 use HM\MediaPiiCleaner\Files;
 use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Tests\Stubs\FakeS3StreamWrapper;
@@ -195,5 +196,41 @@ class StorageBackendClientTest extends StorageBackendTestCase {
 		$this->assertFalse( Storage\delete( $path ) );
 		$this->assertSame( 'bytes', $this->body( $path ) );
 		$this->assertSame( [ 'DeleteObject', 'HeadObject' ], $this->s3_command_names() );
+	}
+
+	public function test_an_object_is_never_deleted_without_a_copy_when_the_quarantine_directory_cannot_be_created() : void {
+		[ $main, $thumb ] = $this->seed_attachment();
+		Functions\when( 'wp_mkdir_p' )->justReturn( false );
+
+		$result = Files\quarantine_attachment( $this->attachment_id );
+
+		$this->assertFalse( $result['ok'] );
+		$this->assertStringContainsString( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIR', $result['detail'] );
+		$this->assertStringContainsString( 'private s3:// location', $result['detail'] );
+		$this->assertSame( [], $this->s3_calls( 'DeleteObject' ) );
+		$this->assertSame( [], $this->meta, 'No quarantine record is written.' );
+		$this->assertSame( 'unsafe bytes', $this->body( $main ) );
+		$this->assertSame( 'unsafe thumb', $this->body( $thumb ) );
+	}
+
+	public function test_a_sanitizer_keeps_the_attachment_flagged_when_objects_cannot_be_quarantined() : void {
+		[ $main, $thumb ] = $this->seed_attachment();
+		Functions\when( 'get_post_mime_type' )->justReturn( 'application/pdf' );
+		Functions\when( 'wp_mkdir_p' )->justReturn( false );
+
+		set_error_handler( static fn() : bool => true ); // The PDF parser warns about the unsafe bytes.
+
+		try {
+			$outcome = \HM\MediaPiiCleaner\Pdf\sanitize_attachment( $this->attachment_id );
+		} finally {
+			restore_error_handler();
+		}
+
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $outcome['status'] );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta );
+		$this->assertSame( [], $this->s3_calls( 'DeleteObject' ) );
+		$this->assertSame( 'unsafe bytes', $this->body( $main ) );
+		$this->assertSame( 'unsafe thumb', $this->body( $thumb ) );
 	}
 }

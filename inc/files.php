@@ -126,9 +126,11 @@ function is_quarantined( int $attachment_id ) : bool {
  * or delete that isn't confirmed. A later run tries again, and skips files an
  * earlier run already moved.
  *
- * If the quarantine directory can't be created, the public files are deleted
- * without a copy: leaving a known unsafe file at its uploads URL is worse than
- * requiring restoration from a backup.
+ * If the quarantine directory can't be created, stat-backed public files are
+ * deleted without a copy: leaving a known unsafe file at its uploads URL is
+ * worse than requiring restoration from a backup. Client-backed objects are
+ * left in place and no record is written, because deleting one without a copy
+ * can't be undone and the render guard keeps its URL hidden.
  *
  * @param int $attachment_id Attachment post ID.
  * @return array{ok: bool, detail: string}
@@ -180,6 +182,15 @@ function quarantine_attachment( int $attachment_id ) : array {
 	$directory      = trailingslashit( $base_directory ) . $attachment_id;
 
 	if ( ! wp_mkdir_p( $directory ) ) {
+		foreach ( $paths as $path ) {
+			if ( Storage\is_client_backed( $path ) ) {
+				return [
+					'ok'     => false,
+					'detail' => sprintf( 'Could not create the quarantine directory %s, so the files were left in place and their URLs stay hidden. Set HM_MEDIA_PII_CLEANER_QUARANTINE_DIR to a private s3:// location, or disable quarantine.', $directory ) . not_files_note( $skipped ),
+				];
+			}
+		}
+
 		$result = delete_unquarantinable_files( $paths, $attachment_id );
 
 		$result['detail'] .= not_files_note( $skipped );
