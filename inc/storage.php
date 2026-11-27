@@ -611,7 +611,7 @@ function copy_s3_object( string $source, string $destination ) : bool {
 			[
 				'Bucket'            => $to[0],
 				'Key'               => $to[1],
-				'CopySource'        => '/' . $from[0] . '/' . rawurlencode( $from[1] ),
+				'CopySource'        => '/' . $from[0] . '/' . \Aws\S3\S3Client::encodeKey( $from[1] ),
 				'MetadataDirective' => 'COPY',
 			],
 			filter_s3_acl_params( [ 'ACL' => 'private' ], $destination )

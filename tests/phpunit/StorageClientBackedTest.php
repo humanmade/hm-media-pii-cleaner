@@ -418,7 +418,7 @@ class StorageClientBackedTest extends TestCase {
 			[
 				'Bucket'            => 'private-bucket',
 				'Key'               => 'quarantine/13/doc pdf.pdf',
-				'CopySource'        => '/bucket/uploads%2Fdoc.pdf',
+				'CopySource'        => '/bucket/uploads/doc.pdf',
 				'MetadataDirective' => 'COPY',
 				'ACL'               => 'private',
 			],
