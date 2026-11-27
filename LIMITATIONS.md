@@ -239,7 +239,12 @@ with a larger memory budget rather than a higher hard ceiling in a web request.
   moves an attachment's files away, so a later run finds its main file missing. An attachment
   that is flagged or failed, or has a quarantine record, keeps its status, detail and
   quarantine record, so the render guard keeps blocking it. The CLI reports it with its
-  existing status and leaves it alone, and a dry run says "would skip" for it.
+  existing status and leaves it alone, and a dry run says "would skip" for it. The one
+  exception is a flagged or failed attachment with no quarantine record, such as one whose
+  quarantine stopped part-way after moving its main file. Each later run tries the
+  quarantine again for the files still in place (not for video) and adds the outcome to the
+  detail. The status is saved before the quarantine starts, so an attachment stays flagged
+  even if the request dies during the move.
 - **A file whose state can't be confirmed is flagged, not `unavailable`.** For an `s3://` object handled through the S3 client, "missing" is a 404 from S3 (`NoSuchKey` or `NotFound`), and anything else, such as a 403 or a 5xx, is unknown. PHP's own `file_exists()` and `is_readable()` return false for every one of those failures, so the plugin asks S3 directly with a `headObject` request. A file on a file system path that exists but can't be read, for example because of permissions, is `present`. The sanitizers can't read it, so they flag the attachment, and quarantine renames it, which needs no read access.
 - **Missing generated sizes are skipped.** A generated size file (a thumbnail, a scaled copy,
   a retained `original_image`, or a PDF preview image) that doesn't exist is left out, and the

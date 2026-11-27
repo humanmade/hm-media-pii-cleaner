@@ -58,21 +58,20 @@ function should_quarantine( int $attachment_id, string $status ) : bool {
  *                              is recorded for admin visibility only; it never gates access.
  */
 function set_status( int $attachment_id, string $status, string $detail = '', bool $quarantine = true ) : void {
-	if ( $quarantine && in_array( $status, [ HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, HM_MEDIA_PII_CLEANER_STATUS_FAILED ], true ) ) {
+	$flagged = $quarantine && in_array( $status, [ HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, HM_MEDIA_PII_CLEANER_STATUS_FAILED ], true );
+
+	update_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_META, $status );
+	store_detail( $attachment_id, $detail );
+
+	if ( $flagged ) {
 		if ( should_quarantine( $attachment_id, $status ) ) {
 			$quarantine_result = Files\quarantine_attachment( $attachment_id );
 			$detail           .= ( '' === $detail ? '' : ' ' ) . $quarantine_result['detail'];
 		} else {
 			$detail .= ( '' === $detail ? '' : ' ' ) . ( Files\is_quarantined( $attachment_id ) ? 'Attachment files are already quarantined.' : 'Not quarantined (quarantine disabled).' );
 		}
-	}
 
-	update_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_META, $status );
-
-	if ( '' !== $detail ) {
-		update_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_DETAIL_META, $detail );
-	} else {
-		delete_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_DETAIL_META );
+		store_detail( $attachment_id, $detail );
 	}
 
 	$replaced_paths = Files\take_replaced_paths();
@@ -93,10 +92,54 @@ function set_status( int $attachment_id, string $status, string $detail = '', bo
 }
 
 /**
+ * Save the detail for an attachment's sanitize status, or remove it when empty.
+ *
+ * @param int    $attachment_id Attachment post ID.
+ * @param string $detail        Free-text explanation.
+ */
+function store_detail( int $attachment_id, string $detail ) : void {
+	if ( '' !== $detail ) {
+		update_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_DETAIL_META, $detail );
+	} else {
+		delete_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_DETAIL_META );
+	}
+}
+
+/**
+ * Finish a quarantine that an earlier run left part-way.
+ *
+ * Quarantine moves the main file first, so when a later file can't be moved the
+ * main file is already gone and the sanitizers stop at "file not found" without
+ * reaching `set_status()`. This runs the quarantine again for a flagged or
+ * failed attachment with no quarantine record, and adds the outcome to its
+ * detail. Video is never quarantined.
+ *
+ * @param int    $attachment_id Attachment post ID.
+ * @param string $status        The attachment's flagged or failed status.
+ */
+function resume_quarantine( int $attachment_id, string $status ) : void {
+	if (
+		Files\is_quarantined( $attachment_id )
+		|| in_array( get_post_mime_type( $attachment_id ), HM_MEDIA_PII_CLEANER_VIDEO_MIMES, true )
+		|| ! should_quarantine( $attachment_id, $status )
+	) {
+		return;
+	}
+
+	$result = Files\quarantine_attachment( $attachment_id );
+	$detail = get_detail( $attachment_id );
+
+	if ( ! str_ends_with( $detail, $result['detail'] ) ) {
+		store_detail( $attachment_id, $detail . ( '' === $detail ? '' : ' ' ) . $result['detail'] );
+	}
+}
+
+/**
  * Record that an attachment's main file wasn't there to process.
  *
  * A flagged or failed attachment, and one with a quarantine record, keeps its
- * status and detail.
+ * status and detail. A flagged or failed attachment whose quarantine didn't
+ * finish has the quarantine run again, unless this is a dry run.
  *
  * @param int    $attachment_id Attachment post ID.
  * @param string $detail        Free-text explanation.
@@ -104,10 +147,14 @@ function set_status( int $attachment_id, string $status, string $detail = '', bo
  * @return bool Whether the unavailable status is recorded.
  */
 function record_unavailable( int $attachment_id, string $detail, bool $dry_run = false ) : bool {
-	if (
-		in_array( get_status( $attachment_id ), [ HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, HM_MEDIA_PII_CLEANER_STATUS_FAILED ], true )
-		|| Files\is_quarantined( $attachment_id )
-	) {
+	$status  = get_status( $attachment_id );
+	$flagged = in_array( $status, [ HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, HM_MEDIA_PII_CLEANER_STATUS_FAILED ], true );
+
+	if ( $flagged || Files\is_quarantined( $attachment_id ) ) {
+		if ( $flagged && ! $dry_run ) {
+			resume_quarantine( $attachment_id, $status );
+		}
+
 		return false;
 	}
 

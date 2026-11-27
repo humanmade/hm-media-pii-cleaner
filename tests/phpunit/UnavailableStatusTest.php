@@ -385,9 +385,12 @@ class UnavailableStatusTest extends TestCase {
 
 	public function test_failed_status_is_kept_even_without_a_quarantine_record() : void {
 		$this->stub_stored_meta( [ HM_MEDIA_PII_CLEANER_STATUS_META => HM_MEDIA_PII_CLEANER_STATUS_FAILED ] );
+		Functions\when( 'get_post_mime_type' )->justReturn( 'application/pdf' );
+		Functions\when( 'get_attached_file' )->justReturn( '/uploads/moved-to-quarantine.pdf' );
+		Functions\when( 'wp_get_attachment_metadata' )->justReturn( [] );
 
 		$this->assertFalse( Status\record_unavailable( 32, HM_MEDIA_PII_CLEANER_UNAVAILABLE_DETAIL ) );
-		$this->assertSame( [], $this->meta );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_STATUS_META, $this->meta, 'The status is not rewritten.' );
 	}
 
 	public function test_quarantine_record_alone_keeps_the_status() : void {

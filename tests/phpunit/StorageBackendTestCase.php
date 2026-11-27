@@ -4,6 +4,7 @@ namespace HM\MediaPiiCleaner\Tests;
 
 use Brain\Monkey\Functions;
 use HM\MediaPiiCleaner\Files;
+use HM\MediaPiiCleaner\Images;
 use HM\MediaPiiCleaner\Pdf;
 use HM\MediaPiiCleaner\Storage;
 
@@ -66,8 +67,16 @@ abstract class StorageBackendTestCase extends TestCase {
 			define( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIR', sys_get_temp_dir() . '/hmpc-quarantine-' . getmypid() );
 		}
 
-		Functions\when( 'get_post_meta' )->justReturn( '' );
-		Functions\when( 'delete_post_meta' )->justReturn( true );
+		Functions\when( 'get_post_meta' )->alias(
+			fn( int $attachment_id, string $key = '' ) : string => $this->meta[ $key ] ?? ''
+		);
+		Functions\when( 'delete_post_meta' )->alias(
+			function ( int $attachment_id, string $key ) : bool {
+				unset( $this->meta[ $key ] );
+
+				return true;
+			}
+		);
 		Functions\when( 'wp_basename' )->alias( 'basename' );
 		Functions\when( 'trailingslashit' )->alias( static fn( string $path ) : string => rtrim( $path, '/' ) . '/' );
 		Functions\when( 'wp_mkdir_p' )->alias( static fn( string $directory ) : bool => is_dir( $directory ) || mkdir( $directory, 0777, true ) );
@@ -290,5 +299,188 @@ abstract class StorageBackendTestCase extends TestCase {
 		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE, $outcome['status'] );
 		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
 		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta );
+	}
+
+	/**
+	 * Make the move of any file whose name contains one of the given fragments fail.
+	 *
+	 * @param string[] $fragments Parts of a file name.
+	 */
+	private function fail_moves_of( array $fragments ) : void {
+		Functions\when( 'wp_unique_filename' )->alias(
+			static function ( string $directory, string $name ) use ( $fragments ) : string {
+				foreach ( $fragments as $fragment ) {
+					if ( str_contains( $name, $fragment ) ) {
+						return 'no-such-directory/' . $name;
+					}
+				}
+
+				return $name;
+			}
+		);
+	}
+
+	/**
+	 * Run a sanitizer with PHP warnings from the failed reads and moves ignored.
+	 */
+	private function quietly( callable $callback ) : mixed {
+		set_error_handler( static fn() : bool => true );
+
+		try {
+			return $callback();
+		} finally {
+			restore_error_handler();
+		}
+	}
+
+	public function test_a_quarantine_that_stopped_part_way_is_finished_by_the_next_pdf_run() : void {
+		[ $main, $thumb ] = $this->seed_attachment();
+		Functions\when( 'get_post_mime_type' )->justReturn( 'application/pdf' );
+		$this->fail_moves_of( [ '150x150' ] );
+
+		$first = $this->quietly( fn() => Pdf\sanitize_attachment( $this->attachment_id ) );
+
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $first['status'] );
+		$this->assertNull( $this->body( $main ), 'The first run moves the main file.' );
+		$this->assertSame( 'unsafe thumb', $this->body( $thumb ), 'The size file is still public.' );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta );
+		$this->assertStringContainsString( 'quarantine will be retried', $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
+
+		$this->fail_moves_of( [] );
+		$second = $this->quietly( fn() => Pdf\sanitize_attachment( $this->attachment_id ) );
+
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $second['status'] );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertNull( $this->body( $thumb ), 'The second run moves the size file.' );
+		$this->assertSame( $this->quarantine_directory(), $this->meta[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
+		$this->assertEqualsCanonicalizing( [ 'doc.pdf', 'doc-150x150.jpg' ], $this->quarantined_files() );
+		$this->assertStringEndsWith( 'Public attachment files were quarantined.', $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
+		$this->assertStringContainsString( 'quarantine will be retried', $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ], 'The first run\'s detail is kept.' );
+	}
+
+	public function test_a_quarantine_that_stopped_part_way_is_finished_by_the_next_image_run() : void {
+		$main     = $this->path( 'uploads/2026/01/photo-scaled.png' );
+		$original = $this->path( 'uploads/2026/01/photo.png' );
+		$thumb    = $this->path( 'uploads/2026/01/photo-scaled-150x150.png' );
+		$this->seed( $main, 'unsafe bytes' );
+		$this->seed( $original, 'unsafe original' );
+		$this->seed( $thumb, 'unsafe thumb' );
+		$metadata = [
+			'original_image' => 'photo.png',
+			'sizes'          => [ [ 'file' => 'photo-scaled-150x150.png' ] ],
+		];
+		Functions\when( 'get_attached_file' )->justReturn( $main );
+		Functions\when( 'wp_get_attachment_metadata' )->justReturn( $metadata );
+		Functions\when( 'get_post_mime_type' )->justReturn( 'image/png' );
+		$this->fail_moves_of( [ 'photo.png', '150x150' ] );
+
+		$this->quietly( fn() => Images\sanitize_png_attachment( $this->attachment_id, $metadata ) );
+
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertNull( $this->body( $main ) );
+		$this->assertSame( 'unsafe original', $this->body( $original ) );
+		$this->assertSame( 'unsafe thumb', $this->body( $thumb ) );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta );
+
+		$this->fail_moves_of( [] );
+		$this->quietly( fn() => Images\sanitize_png_attachment( $this->attachment_id, $metadata ) );
+
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertNull( $this->body( $original ) );
+		$this->assertNull( $this->body( $thumb ) );
+		$this->assertSame( $this->quarantine_directory(), $this->meta[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
+		$this->assertEqualsCanonicalizing( [ 'photo-scaled.png', 'photo.png', 'photo-scaled-150x150.png' ], $this->quarantined_files() );
+	}
+
+	public function test_a_delete_fallback_that_stopped_part_way_is_finished_by_the_next_run() : void {
+		[ $main, $thumb ] = $this->seed_attachment();
+		Functions\when( 'get_post_mime_type' )->justReturn( 'application/pdf' );
+		Functions\when( 'wp_mkdir_p' )->justReturn( false );
+
+		// An earlier run flagged the attachment and deleted the main file before it stopped.
+		$this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] = HM_MEDIA_PII_CLEANER_STATUS_FLAGGED;
+		$this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] = 'Could not remove unsafe public file(s): ' . $thumb;
+		$this->assertTrue( Storage\delete( $main ) );
+
+		$outcome = $this->quietly( fn() => Pdf\sanitize_attachment( $this->attachment_id ) );
+
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $outcome['status'] );
+		$this->assertNull( $this->body( $thumb ) );
+		$this->assertSame( 'deleted', $this->meta[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
+		$this->assertStringEndsWith( 'quarantine storage was unavailable.', $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
+	}
+
+	public function test_a_run_that_cannot_finish_the_quarantine_does_not_repeat_its_detail() : void {
+		[ , $thumb ] = $this->seed_attachment();
+		Functions\when( 'get_post_mime_type' )->justReturn( 'application/pdf' );
+		$this->fail_moves_of( [ '150x150' ] );
+		$this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] = HM_MEDIA_PII_CLEANER_STATUS_FLAGGED;
+		$this->assertTrue( Storage\delete( $this->path( 'uploads/2026/01/doc.pdf' ) ) );
+
+		$this->quietly( fn() => Pdf\sanitize_attachment( $this->attachment_id ) );
+		$detail = $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ];
+		$this->quietly( fn() => Pdf\sanitize_attachment( $this->attachment_id ) );
+
+		$this->assertSame( $detail, $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
+		$this->assertSame( 'unsafe thumb', $this->body( $thumb ) );
+	}
+
+	public function test_a_dry_run_does_not_finish_a_quarantine() : void {
+		[ , $thumb ] = $this->seed_attachment();
+		Functions\when( 'get_post_mime_type' )->justReturn( 'application/pdf' );
+		$this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] = HM_MEDIA_PII_CLEANER_STATUS_FLAGGED;
+		$this->assertTrue( Storage\delete( $this->path( 'uploads/2026/01/doc.pdf' ) ) );
+
+		$outcome = Pdf\sanitize_attachment( $this->attachment_id, true );
+
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $outcome['status'] );
+		$this->assertSame( 'unsafe thumb', $this->body( $thumb ) );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta );
+	}
+
+	public function test_a_flagged_video_is_never_quarantined_by_a_later_run() : void {
+		[ , $thumb ] = $this->seed_attachment();
+		Functions\when( 'get_post_mime_type' )->justReturn( 'video/mp4' );
+		$this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] = HM_MEDIA_PII_CLEANER_STATUS_FLAGGED;
+		$this->assertTrue( Storage\delete( $this->path( 'uploads/2026/01/doc.pdf' ) ) );
+
+		\HM\MediaPiiCleaner\Video\sanitize_video_attachment( $this->attachment_id, [] );
+
+		$this->assertSame( 'unsafe thumb', $this->body( $thumb ) );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta );
+	}
+
+	public function test_a_later_run_leaves_files_in_place_when_quarantine_is_turned_off() : void {
+		[ , $thumb ] = $this->seed_attachment();
+		Functions\when( 'get_post_mime_type' )->justReturn( 'application/pdf' );
+		Functions\when( 'apply_filters' )->alias(
+			static fn( string $hook, mixed $value ) : mixed => 'hm_media_pii_cleaner_quarantine' === $hook ? false : $value
+		);
+		$this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] = HM_MEDIA_PII_CLEANER_STATUS_FLAGGED;
+		$this->assertTrue( Storage\delete( $this->path( 'uploads/2026/01/doc.pdf' ) ) );
+
+		Pdf\sanitize_attachment( $this->attachment_id );
+
+		$this->assertSame( 'unsafe thumb', $this->body( $thumb ) );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta );
+	}
+
+	public function test_the_flag_is_saved_before_the_quarantine_runs() : void {
+		$this->seed_attachment();
+		Functions\when( 'wp_mkdir_p' )->alias(
+			static function () : bool {
+				throw new \RuntimeException( 'The worker was killed.' );
+			}
+		);
+
+		try {
+			\HM\MediaPiiCleaner\Status\set_status( $this->attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, 'Unsafe metadata.' );
+			$this->fail( 'The quarantine should have been interrupted.' );
+		} catch ( \RuntimeException $error ) {
+			$this->assertSame( 'The worker was killed.', $error->getMessage() );
+		}
+
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertSame( 'Unsafe metadata.', $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
 	}
 }
