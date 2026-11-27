@@ -59,6 +59,16 @@ function attachment_file_paths( int $attachment_id, ?array $metadata = null ) : 
 }
 
 /**
+ * Describe generated size files that were skipped because they don't exist.
+ *
+ * @param int $missing Number of skipped files.
+ * @return string Sentence with a leading space, or an empty string when none were skipped.
+ */
+function missing_files_note( int $missing ) : string {
+	return $missing > 0 ? sprintf( ' %d generated size file(s) not found; skipped.', $missing ) : '';
+}
+
+/**
  * Have this attachment's files been moved to quarantine?
  *
  * @param int $attachment_id Attachment post ID.

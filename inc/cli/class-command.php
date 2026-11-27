@@ -18,6 +18,7 @@
 namespace HM\MediaPiiCleaner\Cli;
 
 use HM\MediaPiiCleaner\Status;
+use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Images;
 use HM\MediaPiiCleaner\Pdf;
 use HM\MediaPiiCleaner\Video;
@@ -388,6 +389,23 @@ class Command extends \WP_CLI_Command {
 	}
 
 	/**
+	 * Describe a dry run of an attachment whose main file is missing or can't be read.
+	 *
+	 * @param int    $attachment_id Attachment post ID.
+	 * @param string $state         `missing` or `unknown`, from Storage\state().
+	 * @return string
+	 */
+	private static function unavailable_dry_run_outcome( int $attachment_id, string $state ) : string {
+		if ( 'missing' !== $state ) {
+			return 'would flag: Attachment file could not be read.';
+		}
+
+		return Status\record_unavailable( $attachment_id, HM_MEDIA_PII_CLEANER_UNAVAILABLE_DETAIL, true )
+			? 'would mark unavailable: ' . HM_MEDIA_PII_CLEANER_UNAVAILABLE_DETAIL
+			: 'would skip: ' . Status\unchanged_unavailable_detail( $attachment_id );
+	}
+
+	/**
 	 * Process PDF attachments into a shared tally.
 	 *
 	 * @param array   $args       Positional args (specific IDs).
@@ -412,7 +430,7 @@ class Command extends \WP_CLI_Command {
 					],
 					$result['ok']
 				);
-				\WP_CLI::log( sprintf( '#%d: %s — %s', $id, $result['ok'] ? 'sanitized' : 'flagged', $result['reason'] ) );
+				\WP_CLI::log( sprintf( '#%d: %s — %s', $id, $result['ok'] ? 'sanitized' : $result['status'], $result['reason'] ) );
 			},
 			$results
 		);
@@ -436,7 +454,12 @@ class Command extends \WP_CLI_Command {
 				$mime = $attachment->post_mime_type;
 				if ( $dry_run ) {
 					$result = Images\inspect_chunked_image_attachment( $id, wp_get_attachment_metadata( $id ) ?: [] );
-					$status = $result['ok'] ? 'would sanitize' : 'would flag';
+					$status = match ( true ) {
+						$result['ok']                      => 'would sanitize',
+						! empty( $result['unavailable'] ) => 'would mark unavailable',
+						! empty( $result['unchanged'] )   => 'would skip',
+						default                            => 'would flag',
+					};
 					$ok     = $result['ok'];
 					$reason = $result['detail'];
 				} else {
@@ -482,9 +505,10 @@ class Command extends \WP_CLI_Command {
 			static function ( \WP_Post $attachment ) use ( $dry_run, $results ) : void {
 				$id = $attachment->ID;
 				if ( $dry_run ) {
-					$path = get_attached_file( $id );
-					if ( ! $path || ! is_readable( $path ) ) {
-						$outcome = 'would flag: Attachment file not found or not readable.';
+					$path  = get_attached_file( $id );
+					$state = $path ? Storage\state( $path ) : 'missing';
+					if ( 'present' !== $state ) {
+						$outcome = self::unavailable_dry_run_outcome( $id, $state );
 						$ok      = false;
 					} else {
 						try {
@@ -534,9 +558,10 @@ class Command extends \WP_CLI_Command {
 			static function ( \WP_Post $attachment ) use ( $dry_run, $results ) : void {
 				$id = $attachment->ID;
 				if ( $dry_run ) {
-					$path = get_attached_file( $id );
-					if ( ! $path || ! is_readable( $path ) ) {
-						$outcome = 'would flag: Attachment file not found or not readable.';
+					$path  = get_attached_file( $id );
+					$state = $path ? Storage\state( $path ) : 'missing';
+					if ( 'present' !== $state ) {
+						$outcome = self::unavailable_dry_run_outcome( $id, $state );
 						$ok      = false;
 					} else {
 						try {
@@ -586,9 +611,10 @@ class Command extends \WP_CLI_Command {
 			static function ( \WP_Post $attachment ) use ( $dry_run, $results ) : void {
 				$id = $attachment->ID;
 				if ( $dry_run ) {
-					$path = get_attached_file( $id );
-					if ( ! $path || ! is_readable( $path ) ) {
-						$outcome = 'would flag: Attachment file not found or not readable.';
+					$path  = get_attached_file( $id );
+					$state = $path ? Storage\state( $path ) : 'missing';
+					if ( 'present' !== $state ) {
+						$outcome = self::unavailable_dry_run_outcome( $id, $state );
 						$ok      = false;
 					} else {
 						try {
@@ -638,9 +664,10 @@ class Command extends \WP_CLI_Command {
 			static function ( \WP_Post $attachment ) use ( $dry_run, $results ) : void {
 				$id = $attachment->ID;
 				if ( $dry_run ) {
-					$path = get_attached_file( $id );
-					if ( ! $path || ! is_readable( $path ) ) {
-						$outcome = 'would flag: Attachment file not found or not readable.';
+					$path  = get_attached_file( $id );
+					$state = $path ? Storage\state( $path ) : 'missing';
+					if ( 'present' !== $state ) {
+						$outcome = self::unavailable_dry_run_outcome( $id, $state );
 						$ok      = false;
 					} else {
 						try {

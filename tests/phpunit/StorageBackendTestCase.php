@@ -4,6 +4,7 @@ namespace HM\MediaPiiCleaner\Tests;
 
 use Brain\Monkey\Functions;
 use HM\MediaPiiCleaner\Files;
+use HM\MediaPiiCleaner\Pdf;
 use HM\MediaPiiCleaner\Storage;
 
 /**
@@ -318,5 +319,15 @@ abstract class StorageBackendTestCase extends TestCase {
 		$this->restore_unknown();
 		$this->assertSame( 'unsafe bytes', $this->body( $main ) );
 		$this->assertSame( 'unsafe thumb', $this->body( $thumb ) );
+	}
+
+	public function test_a_missing_main_file_is_recorded_as_unavailable() : void {
+		Functions\when( 'get_attached_file' )->justReturn( $this->path( 'uploads/2026/01/absent.pdf' ) );
+
+		$outcome = Pdf\sanitize_attachment( $this->attachment_id );
+
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE, $outcome['status'] );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta );
 	}
 }

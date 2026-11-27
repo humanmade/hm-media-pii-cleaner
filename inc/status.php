@@ -50,6 +50,47 @@ function set_status( int $attachment_id, string $status, string $detail = '', bo
 }
 
 /**
+ * Record that an attachment's main file wasn't there to process.
+ *
+ * A flagged or failed attachment, and one with a quarantine record, keeps its
+ * status and detail.
+ *
+ * @param int    $attachment_id Attachment post ID.
+ * @param string $detail        Free-text explanation.
+ * @param bool   $dry_run       Whether to report the outcome without writing it.
+ * @return bool Whether the unavailable status is recorded.
+ */
+function record_unavailable( int $attachment_id, string $detail, bool $dry_run = false ) : bool {
+	if (
+		in_array( get_status( $attachment_id ), [ HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, HM_MEDIA_PII_CLEANER_STATUS_FAILED ], true )
+		|| Files\is_quarantined( $attachment_id )
+	) {
+		return false;
+	}
+
+	if ( ! $dry_run ) {
+		set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE, $detail );
+	}
+
+	return true;
+}
+
+/**
+ * Describe why a missing file left an attachment's status unchanged.
+ *
+ * @param int $attachment_id Attachment post ID.
+ * @return string
+ */
+function unchanged_unavailable_detail( int $attachment_id ) : string {
+	$status = get_status( $attachment_id );
+
+	return sprintf(
+		'Attachment file not found; the attachment is already %s, so its status is left unchanged.',
+		in_array( $status, [ HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, HM_MEDIA_PII_CLEANER_STATUS_FAILED ], true ) ? $status : 'quarantined'
+	);
+}
+
+/**
  * Get the sanitize status for an attachment, or '' if never processed.
  *
  * @param int $attachment_id Attachment post ID.
@@ -109,9 +150,10 @@ function render_media_column( string $column_name, int $attachment_id ) : void {
 	}
 
 	$labels = [
-		HM_MEDIA_PII_CLEANER_STATUS_SANITIZED => [ '#046B2B', __( 'Sanitized', 'hm-media-pii-cleaner' ) ],
-		HM_MEDIA_PII_CLEANER_STATUS_FLAGGED   => [ '#B32D2E', __( 'Flagged for review', 'hm-media-pii-cleaner' ) ],
-		HM_MEDIA_PII_CLEANER_STATUS_FAILED    => [ '#B32D2E', __( 'Failed', 'hm-media-pii-cleaner' ) ],
+		HM_MEDIA_PII_CLEANER_STATUS_SANITIZED   => [ '#046B2B', __( 'Sanitized', 'hm-media-pii-cleaner' ) ],
+		HM_MEDIA_PII_CLEANER_STATUS_FLAGGED     => [ '#B32D2E', __( 'Flagged for review', 'hm-media-pii-cleaner' ) ],
+		HM_MEDIA_PII_CLEANER_STATUS_FAILED      => [ '#B32D2E', __( 'Failed', 'hm-media-pii-cleaner' ) ],
+		HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE => [ '#646970', __( 'File not available', 'hm-media-pii-cleaner' ) ],
 	];
 
 	[ $color, $label ] = $labels[ $status ] ?? [ '#999', $status ];
@@ -125,14 +167,13 @@ function render_media_column( string $column_name, int $attachment_id ) : void {
 }
 
 /**
- * Show a persistent admin notice enumerating flagged/failed attachments.
+ * Find a capped list of attachment IDs recorded with any of the given statuses.
+ *
+ * @param string[] $statuses Status values to match.
+ * @return int[]
  */
-function render_admin_notice() : void {
-	if ( ! current_user_can( 'upload_files' ) ) {
-		return;
-	}
-
-	$flagged = get_posts(
+function find_attachments_with_status( array $statuses ) : array {
+	return get_posts(
 		[
 			'post_type'      => 'attachment',
 			'post_status'    => 'inherit',
@@ -141,29 +182,56 @@ function render_admin_notice() : void {
 			'meta_query'     => [
 				[
 					'key'     => HM_MEDIA_PII_CLEANER_STATUS_META,
-					'value'   => [ HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, HM_MEDIA_PII_CLEANER_STATUS_FAILED ],
+					'value'   => $statuses,
 					'compare' => 'IN', // phpcs:ignore HM.Performance.SlowMetaQuery.nonperformant_comparison -- small, capped (posts_per_page: 20) admin-notice query, not a hot path.
 				],
 			],
 			'fields'         => 'ids',
 		]
 	);
+}
 
-	if ( empty( $flagged ) ) {
+/**
+ * Show persistent admin notices enumerating flagged/failed attachments, and
+ * attachments whose files weren't available to process.
+ */
+function render_admin_notice() : void {
+	if ( ! current_user_can( 'upload_files' ) ) {
 		return;
 	}
 
-	echo '<div class="notice notice-warning"><p>';
-	printf(
-		/* translators: %d: number of flagged attachments. */
-		esc_html( _n(
-			'%d file could not be automatically sanitized of hidden metadata and needs manual review.',
-			'%d files could not be automatically sanitized of hidden metadata and need manual review.',
-			count( $flagged ),
-			'hm-media-pii-cleaner'
-		) ),
-		count( $flagged )
-	);
-	echo ' <a href="' . esc_url( admin_url( 'upload.php' ) ) . '">' . esc_html__( 'Review in Media Library', 'hm-media-pii-cleaner' ) . '</a>';
-	echo '</p></div>';
+	$flagged     = find_attachments_with_status( [ HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, HM_MEDIA_PII_CLEANER_STATUS_FAILED ] );
+	$unavailable = find_attachments_with_status( [ HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE ] );
+
+	if ( ! empty( $flagged ) ) {
+		echo '<div class="notice notice-warning"><p>';
+		printf(
+			/* translators: %d: number of flagged attachments. */
+			esc_html( _n(
+				'%d file could not be automatically sanitized of hidden metadata and needs manual review.',
+				'%d files could not be automatically sanitized of hidden metadata and need manual review.',
+				count( $flagged ),
+				'hm-media-pii-cleaner'
+			) ),
+			count( $flagged )
+		);
+		echo ' <a href="' . esc_url( admin_url( 'upload.php' ) ) . '">' . esc_html__( 'Review in Media Library', 'hm-media-pii-cleaner' ) . '</a>';
+		echo '</p></div>';
+	}
+
+	if ( ! empty( $unavailable ) ) {
+		echo '<div class="notice notice-info"><p>';
+		printf(
+			/* translators: %d: number of attachments whose file was not available. */
+			esc_html( _n(
+				'%d file was not available to sanitize, so it was not processed.',
+				'%d files were not available to sanitize, so they were not processed.',
+				count( $unavailable ),
+				'hm-media-pii-cleaner'
+			) ),
+			count( $unavailable )
+		);
+		echo ' <a href="' . esc_url( admin_url( 'upload.php' ) ) . '">' . esc_html__( 'View in Media Library', 'hm-media-pii-cleaner' ) . '</a>';
+		echo '</p></div>';
+	}
 }

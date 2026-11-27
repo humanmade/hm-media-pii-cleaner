@@ -132,4 +132,16 @@ class RemoteDeletionTest extends TestCase {
 		$this->assertTrue( Images\remove_pdf_preview_images( 47, $metadata ) );
 		$this->assertTrue( Images\remove_pdf_preview_images( 47, $metadata ), 'A preview that is already missing counts as removed.' );
 	}
+
+	public function test_residual_jpeg_check_skips_missing_files_and_flags_unconfirmed_ones() : void {
+		Functions\when( 'get_attached_file' )->justReturn( self::FIRST );
+		Functions\when( 'wp_get_attachment_metadata' )->justReturn( [] );
+		Functions\when( 'get_post_meta' )->justReturn( [] );
+		$this->s3->objects = [];
+
+		$this->assertNull( Images\find_residual_jpeg_metadata( 48 ) );
+
+		$this->s3->failures['headObject'] = new FakeS3Exception( 'AccessDenied', 403 );
+		$this->assertStringContainsString( self::FIRST, (string) Images\find_residual_jpeg_metadata( 48 ) );
+	}
 }

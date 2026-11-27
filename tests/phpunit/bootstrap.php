@@ -37,6 +37,7 @@ require_once $plugin_dir . '/inc/images/jpeg-sanitizer.php';
 require_once $plugin_dir . '/inc/pdf/rebuilder.php';
 require_once $plugin_dir . '/inc/pdf/metadata-stripper.php';
 require_once $plugin_dir . '/inc/pdf/verifier.php';
+require_once $plugin_dir . '/inc/pdf/bootstrap.php';
 require_once $plugin_dir . '/inc/video/sanitizer.php';
 require_once $plugin_dir . '/inc/video/bootstrap.php';
 require_once $plugin_dir . '/inc/ooxml/sanitizer.php';

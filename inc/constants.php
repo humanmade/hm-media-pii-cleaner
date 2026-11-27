@@ -19,6 +19,10 @@ define( 'HM_MEDIA_PII_CLEANER_QUARANTINE_META', '_hm_media_pii_cleaner_quarantin
 define( 'HM_MEDIA_PII_CLEANER_STATUS_SANITIZED', 'sanitized' );
 define( 'HM_MEDIA_PII_CLEANER_STATUS_FLAGGED', 'flagged' );
 define( 'HM_MEDIA_PII_CLEANER_STATUS_FAILED', 'failed' );
+define( 'HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE', 'unavailable' );
+
+// Detail recorded when an attachment's main file can't be found.
+define( 'HM_MEDIA_PII_CLEANER_UNAVAILABLE_DETAIL', 'Attachment file not found; not processed.' );
 
 // Attachments the WP-CLI commands process between object cache cleanups.
 define( 'HM_MEDIA_PII_CLEANER_CLI_BATCH_SIZE', 100 );

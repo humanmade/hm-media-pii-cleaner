@@ -107,7 +107,7 @@ class AttachmentFilesTest extends TestCase {
 		}
 	}
 
-	public function test_chunked_image_with_unreadable_file_is_flagged() : void {
+	public function test_chunked_image_with_unreadable_main_file_is_unavailable() : void {
 		$statuses = [];
 		Functions\when( 'get_attached_file' )->justReturn( '/uploads/missing.png' );
 		Functions\when( 'wp_get_attachment_metadata' )->justReturn( [] );
@@ -126,10 +126,10 @@ class AttachmentFilesTest extends TestCase {
 			'PNG'
 		);
 
-		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $statuses[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE, $statuses[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
 	}
 
-	public function test_gif_with_unreadable_file_is_flagged() : void {
+	public function test_gif_with_unreadable_main_file_is_unavailable() : void {
 		$statuses = [];
 		Functions\when( 'get_attached_file' )->justReturn( '/uploads/missing.gif' );
 		Functions\when( 'wp_get_attachment_metadata' )->justReturn( [] );
@@ -142,10 +142,10 @@ class AttachmentFilesTest extends TestCase {
 
 		Images\sanitize_gif_attachment( 322, [] );
 
-		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $statuses[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE, $statuses[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
 	}
 
-	public function test_svg_with_unreadable_file_is_flagged() : void {
+	public function test_svg_with_unreadable_main_file_is_unavailable() : void {
 		$statuses = [];
 		Functions\when( 'get_attached_file' )->justReturn( '/uploads/missing.svg' );
 		Functions\when( 'wp_get_attachment_metadata' )->justReturn( [] );
@@ -158,6 +158,6 @@ class AttachmentFilesTest extends TestCase {
 
 		Images\sanitize_svg_attachment( 323 );
 
-		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $statuses[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE, $statuses[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
 	}
 }
