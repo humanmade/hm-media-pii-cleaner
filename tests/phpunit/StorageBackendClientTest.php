@@ -8,6 +8,7 @@ use Brain\Monkey\Functions;
 use HM\MediaPiiCleaner\Files;
 use HM\MediaPiiCleaner\Images;
 use HM\MediaPiiCleaner\Limits;
+use HM\MediaPiiCleaner\Pdf;
 use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Tests\Stubs\FakeS3StreamWrapper;
 use HM\MediaPiiCleaner\Tests\Stubs\S3Mock;
@@ -196,6 +197,17 @@ class StorageBackendClientTest extends StorageBackendTestCase {
 		$this->make_unknown();
 
 		$this->assertSame( 'unknown', Storage\state( $path ) );
+	}
+
+	public function test_a_pdf_is_flagged_with_a_generic_reason_when_the_file_cannot_be_confirmed() : void {
+		$this->seed_attachment();
+		Functions\when( 'get_post_mime_type' )->justReturn( 'application/pdf' );
+		$this->make_unknown();
+
+		$outcome = Pdf\sanitize_attachment( $this->attachment_id );
+
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $outcome['status'] );
+		$this->assertSame( 'Attachment file could not be read.', $outcome['reason'] );
 	}
 
 	public function test_quarantine_with_an_unknown_file_copies_and_deletes_nothing() : void {

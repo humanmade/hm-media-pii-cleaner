@@ -4,6 +4,8 @@ namespace HM\MediaPiiCleaner\Tests;
 
 use Brain\Monkey\Functions;
 use HM\MediaPiiCleaner\Files;
+use HM\MediaPiiCleaner\Images;
+use HM\MediaPiiCleaner\Pdf;
 use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Tests\Stubs\DirectoryStreamWrapper;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -119,6 +121,54 @@ class StorageUnsupportedS3WrapperTest extends TestCase {
 		$this->assertSame( [], $meta );
 		$this->assertSame( 'unsafe bytes', $this->stored( 'bucket/uploads/2026/01/doc.pdf' ) );
 		$this->assertSame( 'unsafe thumb', $this->stored( 'bucket/uploads/2026/01/doc-150x150.jpg' ) );
+	}
+
+	/**
+	 * Mock the post meta functions and record what is written.
+	 *
+	 * @return array<string, string> Reference to the post meta written.
+	 */
+	private function &record_meta() : array {
+		$meta = [];
+		Functions\when( 'get_post_meta' )->justReturn( '' );
+		Functions\when( 'wp_basename' )->alias( 'basename' );
+		Functions\when( 'update_post_meta' )->alias(
+			static function ( int $attachment_id, string $key, string $value ) use ( &$meta ) : void {
+				$meta[ $key ] = $value;
+			}
+		);
+		Functions\when( 'get_attached_file' )->justReturn( $this->doc() );
+		Functions\when( 'wp_get_attachment_metadata' )->justReturn( [] );
+
+		return $meta;
+	}
+
+	public function test_a_pdf_is_flagged_with_the_reason_the_path_is_not_supported() : void {
+		$meta = &$this->record_meta();
+
+		$outcome = Pdf\sanitize_attachment( 40 );
+
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $outcome['status'] );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_UNSUPPORTED_S3_DETAIL, $outcome['reason'] );
+		$this->assertStringStartsWith( 's3:// storage is not supported without humanmade/s3-uploads 3.0 or later; file not processed.', $meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertSame( 'unsafe bytes', $this->stored( 'bucket/uploads/2026/01/doc.pdf' ) );
+	}
+
+	public function test_an_svg_is_flagged_with_the_reason_the_path_is_not_supported() : void {
+		$meta = &$this->record_meta();
+		Functions\when( 'get_post_mime_type' )->justReturn( 'image/svg+xml' );
+
+		Images\sanitize_svg_attachment( 40 );
+
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertStringStartsWith( HM_MEDIA_PII_CLEANER_UNSUPPORTED_S3_DETAIL, $meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
+		$this->assertSame( 'unsafe bytes', $this->stored( 'bucket/uploads/2026/01/doc.pdf' ) );
+	}
+
+	public function test_it_has_no_size() : void {
+		$this->assertTrue( file_exists( $this->doc() ) );
+		$this->assertNull( Storage\size( $this->doc() ) );
 	}
 
 	public function test_local_mode_keeps_the_path_stat_backed() : void {
