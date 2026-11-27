@@ -164,6 +164,18 @@ composer lint
 
 `bin/build-zip.sh` builds the installable zip into `build/`, with production `vendor/` included.
 
+### Running tests
+
+`composer test` runs the unit tests. `composer test:integration` runs the Storage layer against an S3-compatible server with the real AWS SDK and the real S3 Uploads stream wrapper, so start [Moto](https://docs.getmoto.org/) first:
+
+```
+docker run -d --rm --name pii-moto -p 5000:5000 motoserver/moto:5.2.6
+composer test:integration
+docker stop pii-moto
+```
+
+Set `HM_PII_S3_ENDPOINT` if Moto listens somewhere other than `http://127.0.0.1:5000`. Without a reachable server the integration tests are skipped, unless `HM_PII_REQUIRE_S3=1` is set, which makes that a failure. Moto doesn't enforce Object Ownership, so buckets with ACLs disabled are covered by the unit tests only.
+
 ### Releasing
 
 The plugin header keeps `Version: __VERSION__` in the repo. To release:
