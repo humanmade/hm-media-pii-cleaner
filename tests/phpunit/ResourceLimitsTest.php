@@ -6,6 +6,9 @@ use HM\MediaPiiCleaner\Dispatcher;
 use HM\MediaPiiCleaner\Files;
 use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Limits;
+use HM\MediaPiiCleaner\Tests\Stubs\MemoryStreamWrapper;
+
+require_once __DIR__ . '/Stubs/MemoryStreamWrapper.php';
 
 /**
  * Tests for resource budgeting and capped file access.
@@ -70,6 +73,35 @@ class ResourceLimitsTest extends TestCase {
 		} finally {
 			@unlink( $path );
 			@rmdir( $directory );
+		}
+	}
+
+	public function test_a_read_that_returns_fewer_bytes_than_the_stat_reported_is_refused() : void {
+		MemoryStreamWrapper::register();
+		$path                                          = 'hmpcmem://uploads/truncated.jpg';
+		MemoryStreamWrapper::$objects[ $path ]        = 'half of it';
+		MemoryStreamWrapper::$reported_sizes[ $path ] = 20;
+
+		$this->expectException( \RuntimeException::class );
+		$this->expectExceptionMessage( 'Short read: expected 20 bytes, got 10.' );
+
+		try {
+			Limits\read_file( $path, 'image/jpeg' );
+		} finally {
+			MemoryStreamWrapper::$objects        = [];
+			MemoryStreamWrapper::$reported_sizes = [];
+		}
+	}
+
+	public function test_a_read_that_returns_as_many_bytes_as_the_stat_reported_is_returned() : void {
+		MemoryStreamWrapper::register();
+		$path                                  = 'hmpcmem://uploads/whole.jpg';
+		MemoryStreamWrapper::$objects[ $path ] = 'the whole file';
+
+		try {
+			$this->assertSame( 'the whole file', Limits\read_file( $path, 'image/jpeg' ) );
+		} finally {
+			MemoryStreamWrapper::$objects = [];
 		}
 	}
 

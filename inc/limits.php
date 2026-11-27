@@ -192,9 +192,10 @@ function size_error( int $size, string $mime, ?int $memory_limit_bytes = null, ?
  *
  * @param string $path File path.
  * @param string $mime MIME type.
+ * @return int The file size in bytes.
  * @throws \RuntimeException When the file size is unavailable or over budget.
  */
-function assert_file_processable( string $path, string $mime ) : void {
+function assert_file_processable( string $path, string $mime ) : int {
 	clearstatcache( true, $path );
 	$size = filesize( $path );
 	if ( false === $size ) {
@@ -205,6 +206,8 @@ function assert_file_processable( string $path, string $mime ) : void {
 	if ( '' !== $error ) {
 		throw new \RuntimeException( $error );
 	}
+
+	return $size;
 }
 
 /**
@@ -225,7 +228,9 @@ function assert_data_processable( string $data, string $mime ) : void {
  * Read a file without ever consuming more than its current processing budget.
  *
  * The stat check gives a useful early error, while the capped stream read also
- * protects against a file that changes between the stat and the read.
+ * protects against a file that changes between the stat and the read. The bytes
+ * read must be as many as the stat reported, so a streamed read that ends early
+ * is never returned as the whole file.
  *
  * @param string $path File path.
  * @param string $mime MIME type.
@@ -233,7 +238,7 @@ function assert_data_processable( string $data, string $mime ) : void {
  * @throws \RuntimeException When the file cannot be safely read.
  */
 function read_file( string $path, string $mime ) : string {
-	assert_file_processable( $path, $mime );
+	$size   = assert_file_processable( $path, $mime );
 	$limit  = processing_limit_for_mime( $mime );
 	$handle = @fopen( $path, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.PHP.NoSilencedErrors.Discouraged -- an unreadable file is reported by the exception below.
 
@@ -254,6 +259,10 @@ function read_file( string $path, string $mime ) : string {
 		// feof() is not set until a read passes the final byte, so probe once.
 		if ( '' !== fread( $handle, 1 ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
 			throw new \RuntimeException( 'Attachment grew beyond its safe processing limit while it was being read.' );
+		}
+
+		if ( strlen( $data ) !== $size ) {
+			throw new \RuntimeException( sprintf( 'Short read: expected %d bytes, got %d.', $size, strlen( $data ) ) );
 		}
 	} finally {
 		fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose

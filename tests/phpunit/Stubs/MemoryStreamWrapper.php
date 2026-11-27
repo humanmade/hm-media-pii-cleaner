@@ -17,6 +17,13 @@ class MemoryStreamWrapper {
 	public static array $objects = [];
 
 	/**
+	 * Sizes to report from a stat instead of the stored length, keyed by full URL.
+	 *
+	 * @var array<string, int>
+	 */
+	public static array $reported_sizes = [];
+
+	/**
 	 * @var resource|null
 	 */
 	public $context;
@@ -28,7 +35,8 @@ class MemoryStreamWrapper {
 		if ( ! in_array( 'hmpcmem', stream_get_wrappers(), true ) ) {
 			stream_wrapper_register( 'hmpcmem', self::class );
 		}
-		self::$objects = [];
+		self::$objects        = [];
+		self::$reported_sizes = [];
 	}
 
 	public function stream_open( string $path, string $mode, int $options, ?string &$opened_path ) : bool {
@@ -91,7 +99,7 @@ class MemoryStreamWrapper {
 
 		return [
 			'mode' => 0100644,
-			'size' => strlen( self::$objects[ $path ] ),
+			'size' => self::$reported_sizes[ $path ] ?? strlen( self::$objects[ $path ] ),
 		];
 	}
 }
