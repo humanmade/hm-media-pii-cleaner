@@ -131,6 +131,18 @@ if ( ! function_exists( 'plugin_dir_url' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_is_stream' ) ) {
+	function wp_is_stream( string $path ) : bool {
+		$scheme_separator = strpos( $path, '://' );
+
+		if ( false === $scheme_separator ) {
+			return false;
+		}
+
+		return in_array( substr( $path, 0, $scheme_separator ), stream_get_wrappers(), true );
+	}
+}
+
 if ( ! function_exists( 'wp_tempnam' ) ) {
 	function wp_tempnam( string $filename = '' ) : string {
 		return tempnam( sys_get_temp_dir(), 'wp-test-' );
@@ -140,7 +152,7 @@ if ( ! function_exists( 'wp_tempnam' ) ) {
 if ( ! function_exists( 'wp_delete_file' ) ) {
 	function wp_delete_file( string $file ) : void {
 		if ( is_file( $file ) ) {
-			unlink( $file );
+			@unlink( $file );
 		}
 	}
 }

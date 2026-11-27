@@ -13,6 +13,7 @@ namespace HM\MediaPiiCleaner\Images;
 use HM\MediaPiiCleaner\Fields;
 use HM\MediaPiiCleaner\Status;
 use HM\MediaPiiCleaner\Files;
+use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Limits;
 
 /**
@@ -284,7 +285,7 @@ function strip_chunked_image_attachment( int $attachment_id, array $metadata, ca
 		}
 
 		if ( $result[ $count_key ] > 0 ) {
-			if ( ! Files\write_atomically( $path, $result['data'] ) ) {
+			if ( ! Storage\write( $path, $result['data'] ) ) {
 				Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, "$format_label metadata could not be safely written to $path." );
 				return;
 			}
@@ -354,7 +355,7 @@ function sanitize_pdf_preview_images( int $attachment_id, ?array $metadata = nul
 		}
 
 		if ( $result['stripped_segments'] > 0 ) {
-			if ( ! $dry_run && ! Files\write_atomically( $path, $result['data'] ) ) {
+			if ( ! $dry_run && ! Storage\write( $path, $result['data'] ) ) {
 				return [
 					'ok'     => false,
 					'detail' => "PDF preview JPEG metadata could not be safely written to $path.",
@@ -411,15 +412,16 @@ function get_pdf_preview_file_paths( int $attachment_id, array $metadata ) : arr
  *
  * @param int   $attachment_id Attachment post ID.
  * @param array $metadata      PDF attachment metadata from the active filter.
- * @return bool Whether every preview is absent afterward.
+ * @return bool Whether every preview is confirmed missing afterward.
  */
 function remove_pdf_preview_images( int $attachment_id, array $metadata ) : bool {
 	$removed = true;
 	foreach ( get_pdf_preview_file_paths( $attachment_id, $metadata ) as $path ) {
-		if ( is_file( $path ) ) {
-			wp_delete_file( $path );
+		if ( 'missing' === Storage\state( $path ) ) {
+			continue;
 		}
-		if ( is_file( $path ) ) {
+
+		if ( ! Storage\delete( $path ) ) {
 			$removed = false;
 		}
 	}
@@ -523,7 +525,7 @@ function sanitize_gif_attachment( int $attachment_id, array $metadata ) : void {
 		}
 
 		if ( $before['stripped_blocks'] > 0 ) {
-			if ( ! Files\write_atomically( $path, $before['data'] ) ) {
+			if ( ! Storage\write( $path, $before['data'] ) ) {
 				Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, "GIF metadata could not be safely written to $path." );
 				return;
 			}

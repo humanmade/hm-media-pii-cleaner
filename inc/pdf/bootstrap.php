@@ -9,7 +9,7 @@
 namespace HM\MediaPiiCleaner\Pdf;
 
 use HM\MediaPiiCleaner\Status;
-use HM\MediaPiiCleaner\Files;
+use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Images;
 use HM\MediaPiiCleaner\Limits;
 
@@ -99,7 +99,7 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
  * @param string $data Bytes to write.
  */
 function write_file( string $path, string $data ) : bool {
-	return Files\write_atomically( $path, $data );
+	return Storage\write( $path, $data );
 }
 
 /**

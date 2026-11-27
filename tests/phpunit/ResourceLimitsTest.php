@@ -4,6 +4,7 @@ namespace HM\MediaPiiCleaner\Tests;
 
 use HM\MediaPiiCleaner\Dispatcher;
 use HM\MediaPiiCleaner\Files;
+use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Limits;
 
 /**
@@ -63,7 +64,7 @@ class ResourceLimitsTest extends TestCase {
 		$path = $directory . '/image.jpg';
 
 		try {
-			$this->assertTrue( Files\write_atomically( $path, 'bounded data' ) );
+			$this->assertTrue( Storage\write( $path, 'bounded data' ) );
 			$this->assertSame( 'bounded data', Limits\read_file( $path, 'image/jpeg' ) );
 			$this->assertSame( [], glob( $directory . '/.hm-media-pii-cleaner-*.tmp' ) );
 		} finally {
@@ -80,7 +81,7 @@ class ResourceLimitsTest extends TestCase {
 		file_put_contents( $source, str_repeat( 'bounded-copy-data', 128 ) );
 
 		try {
-			$this->assertTrue( Files\copy_file_atomically( $source, $destination ) );
+			$this->assertTrue( Storage\copy_private( $source, $destination ) );
 			$this->assertSame( hash_file( 'sha256', $source ), hash_file( 'sha256', $destination ) );
 			$this->assertFileExists( $source );
 		} finally {

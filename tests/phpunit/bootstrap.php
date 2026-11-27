@@ -22,6 +22,7 @@ require_once $plugin_dir . '/inc/fields.php';
 require_once $plugin_dir . '/inc/cli/helpers.php';
 require_once $plugin_dir . '/inc/cli/class-results.php';
 require_once $plugin_dir . '/inc/limits.php';
+require_once $plugin_dir . '/inc/storage.php';
 require_once $plugin_dir . '/inc/files.php';
 require_once $plugin_dir . '/inc/xmp-filter.php';
 require_once $plugin_dir . '/inc/status.php';

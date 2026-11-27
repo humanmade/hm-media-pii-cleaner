@@ -1,51 +1,15 @@
 <?php
 /**
- * Filesystem helpers for safe replacement and quarantine of attachment files.
+ * Attachment-level file handling: which files belong to an attachment, and
+ * quarantine of an unsafe attachment's files. Reading, writing and deleting
+ * files is done by the Storage functions.
  *
  * @package HM\MediaPiiCleaner
  */
 
 namespace HM\MediaPiiCleaner\Files;
 
-/**
- * Replace a file only when the full replacement has been written and can be
- * read back unchanged. Keeping the temporary file beside the destination
- * makes the final rename atomic on the site's normal filesystem.
- *
- * @param string $path Destination file path.
- * @param string $data Complete replacement file contents.
- * @return bool Whether the replacement was committed and verified.
- */
-function write_atomically( string $path, string $data ) : bool {
-	$directory = dirname( $path );
-
-	if ( ! is_dir( $directory ) || ! is_writable( $directory ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable -- WP_Filesystem cannot express the atomic write-then-rename this function is built on.
-		return false;
-	}
-
-	$tmp_path = $directory . '/.hm-media-pii-cleaner-' . wp_generate_uuid4() . '.tmp';
-	$length        = strlen( $data );
-	$expected_hash = hash( 'sha256', $data );
-	$written       = file_put_contents( $tmp_path, $data, LOCK_EX ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-
-	if ( $length !== $written ) {
-		if ( is_file( $tmp_path ) ) {
-			wp_delete_file( $tmp_path );
-		}
-		return false;
-	}
-
-	if ( ! rename( $tmp_path, $path ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
-		wp_delete_file( $tmp_path );
-		return false;
-	}
-
-	clearstatcache( true, $path );
-	$written_size = filesize( $path );
-	$written_hash = hash_file( 'sha256', $path );
-
-	return $length === $written_size && is_string( $written_hash ) && hash_equals( $expected_hash, $written_hash );
-}
+use HM\MediaPiiCleaner\Storage;
 
 /**
  * Return every publicly-addressable file belonging to an attachment.
@@ -95,27 +59,65 @@ function attachment_file_paths( int $attachment_id, ?array $metadata = null ) : 
 }
 
 /**
+ * Have this attachment's files been moved to quarantine?
+ *
+ * @param int $attachment_id Attachment post ID.
+ * @return bool
+ */
+function is_quarantined( int $attachment_id ) : bool {
+	return '' !== (string) get_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_QUARANTINE_META, true );
+}
+
+/**
  * Move public files for an unsafe attachment outside the document root.
  *
  * The destination can be overridden by hosts with a dedicated private volume.
- * If preserving a copy fails, deletion is still attempted: leaving a known
- * unsafe file at its uploads URL is worse than requiring restoration from a
- * backup.
+ * Each file is copied to the quarantine and its public source is deleted only
+ * once the copy is verified. The quarantine record is written only when every
+ * public file is confirmed gone.
+ *
+ * Nothing is copied or deleted, and no record is written, while the state of
+ * any file can't be confirmed, and the move stops at the first copy that fails
+ * or delete that isn't confirmed. A later run tries again, and skips files an
+ * earlier run already moved.
+ *
+ * If the quarantine directory can't be created, the public files are deleted
+ * without a copy: leaving a known unsafe file at its uploads URL is worse than
+ * requiring restoration from a backup.
  *
  * @param int $attachment_id Attachment post ID.
  * @return array{ok: bool, detail: string}
  */
 function quarantine_attachment( int $attachment_id ) : array {
-	$existing_quarantine = (string) get_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_QUARANTINE_META, true );
-	if ( '' !== $existing_quarantine ) {
+	if ( is_quarantined( $attachment_id ) ) {
 		return [
 			'ok'     => true,
 			'detail' => 'Attachment files are already quarantined.',
 		];
 	}
 
-	$paths = array_filter( attachment_file_paths( $attachment_id ), 'is_file' );
+	$paths   = [];
+	$unknown = 0;
+	foreach ( attachment_file_paths( $attachment_id ) as $path ) {
+		$state = Storage\state( $path );
+
+		if ( 'present' === $state ) {
+			$paths[] = $path;
+		} elseif ( 'unknown' === $state ) {
+			++$unknown;
+		}
+	}
+
+	if ( $unknown > 0 ) {
+		return [
+			'ok'     => false,
+			'detail' => sprintf( 'Could not confirm the state of %d file(s); quarantine will be retried.', $unknown ),
+		];
+	}
+
 	if ( empty( $paths ) ) {
+		update_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_QUARANTINE_META, 'none' );
+
 		return [
 			'ok'     => true,
 			'detail' => 'No public attachment files remained to quarantine.',
@@ -128,21 +130,21 @@ function quarantine_attachment( int $attachment_id ) : array {
 	$directory      = trailingslashit( $base_directory ) . $attachment_id;
 
 	if ( ! wp_mkdir_p( $directory ) ) {
-		return delete_unquarantinable_files( $paths );
+		return delete_unquarantinable_files( $paths, $attachment_id );
 	}
 
 	@chmod( $base_directory, 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantine must not be world-readable; a failure here is non-fatal.
 	@chmod( $directory, 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantine must not be world-readable; a failure here is non-fatal.
 
-	$quarantined_paths = [];
 	foreach ( $paths as $path ) {
 		$destination = $directory . '/' . wp_unique_filename( $directory, wp_basename( $path ) );
 
-		if ( ! move_file_to_quarantine( $path, $destination ) ) {
-			return delete_unquarantinable_files( array_merge( [ $path ], array_diff( $paths, $quarantined_paths ) ) );
+		if ( ! Storage\copy_private( $path, $destination ) || ! Storage\delete( $path ) ) {
+			return [
+				'ok'     => false,
+				'detail' => sprintf( 'Could not move %s to quarantine; quarantine will be retried.', $path ),
+			];
 		}
-
-		$quarantined_paths[] = $path;
 	}
 
 	update_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_QUARANTINE_META, $directory );
@@ -154,96 +156,28 @@ function quarantine_attachment( int $attachment_id ) : array {
 }
 
 /**
- * Move a public file to the private quarantine, falling back to a verified
- * copy-and-delete when the paths are on different filesystems.
- *
- * @param string $source Source path in uploads.
- * @param string $destination Private destination path.
- * @return bool
- */
-function move_file_to_quarantine( string $source, string $destination ) : bool {
-	if ( rename( $source, $destination ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
-		return true;
-	}
-
-	if ( ! copy_file_atomically( $source, $destination ) ) {
-		return false;
-	}
-
-	wp_delete_file( $source );
-	clearstatcache( true, $source );
-
-	return ! is_file( $source );
-}
-
-/**
- * Copy a file through a sibling temporary path without loading it into memory.
- *
- * @param string $source Source file path.
- * @param string $destination Destination file path.
- * @return bool Whether the destination was committed and verified.
- */
-function copy_file_atomically( string $source, string $destination ) : bool {
-	$directory = dirname( $destination );
-	if ( ! is_file( $source ) || ! is_readable( $source ) || ! is_dir( $directory ) || ! is_writable( $directory ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable -- WP_Filesystem cannot express the streamed copy-then-rename this function is built on.
-		return false;
-	}
-
-	$tmp_path = $directory . '/.hm-media-pii-cleaner-' . wp_generate_uuid4() . '.tmp';
-	if ( ! copy( $source, $tmp_path ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_copy
-		if ( is_file( $tmp_path ) ) {
-			wp_delete_file( $tmp_path );
-		}
-		return false;
-	}
-
-	clearstatcache( true, $source );
-	clearstatcache( true, $tmp_path );
-	$source_size = filesize( $source );
-	$tmp_size    = filesize( $tmp_path );
-	$source_hash = hash_file( 'sha256', $source );
-	$tmp_hash    = hash_file( 'sha256', $tmp_path );
-
-	if (
-		false === $source_size
-		|| $source_size !== $tmp_size
-		|| ! is_string( $source_hash )
-		|| ! is_string( $tmp_hash )
-		|| ! hash_equals( $source_hash, $tmp_hash )
-		|| ! rename( $tmp_path, $destination ) // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
-	) {
-		if ( is_file( $tmp_path ) ) {
-			wp_delete_file( $tmp_path );
-		}
-		return false;
-	}
-
-	clearstatcache( true, $destination );
-	$destination_size = filesize( $destination );
-	$destination_hash = hash_file( 'sha256', $destination );
-
-	return $source_size === $destination_size
-		&& is_string( $destination_hash )
-		&& hash_equals( $source_hash, $destination_hash );
-}
-
-/**
  * Last-resort removal when no private copy can be created. This deliberately
  * favours preventing a known metadata leak over retaining a public copy.
  *
- * @param string[] $paths Public file paths.
+ * Only files that are present are deleted. A file counts as removed only when
+ * `Storage\delete()` confirms it is gone. When every file is removed and an
+ * attachment ID is given, the quarantine record is set to `deleted`, so the
+ * attachment counts as quarantined. Otherwise nothing is recorded.
+ *
+ * @param string[] $paths         Public file paths.
+ * @param int      $attachment_id Attachment post ID, or 0 to leave the quarantine record alone.
  * @return array{ok: bool, detail: string}
  */
-function delete_unquarantinable_files( array $paths ) : array {
+function delete_unquarantinable_files( array $paths, int $attachment_id = 0 ) : array {
 	$failed = [];
 	foreach ( $paths as $path ) {
-		if ( is_file( $path ) ) {
-			wp_delete_file( $path );
-			clearstatcache( true, $path );
-			if ( is_file( $path ) ) {
-				$failed[] = $path;
-			}
+		$state = Storage\state( $path );
+
+		if ( 'missing' === $state || ( 'present' === $state && Storage\delete( $path ) ) ) {
+			continue;
 		}
+
+		$failed[] = $path;
 	}
 
 	if ( ! empty( $failed ) ) {
@@ -251,6 +185,10 @@ function delete_unquarantinable_files( array $paths ) : array {
 			'ok'     => false,
 			'detail' => 'Could not remove unsafe public file(s): ' . implode( ', ', $failed ),
 		];
+	}
+
+	if ( $attachment_id > 0 ) {
+		update_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_QUARANTINE_META, 'deleted' );
 	}
 
 	return [

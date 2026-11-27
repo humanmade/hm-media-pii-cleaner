@@ -9,6 +9,7 @@ namespace HM\MediaPiiCleaner\Video;
 
 use HM\MediaPiiCleaner\Status;
 use HM\MediaPiiCleaner\Files;
+use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Limits;
 
 /**
@@ -56,7 +57,7 @@ function sanitize_video_attachment( int $attachment_id, array $metadata ) : void
 		}
 
 		if ( $result['stripped_boxes'] > 0 ) {
-			if ( ! Files\write_atomically( $path, $result['data'] ) ) {
+			if ( ! Storage\write( $path, $result['data'] ) ) {
 				Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, "Video metadata could not be safely written to $path.", false );
 				return;
 			}
