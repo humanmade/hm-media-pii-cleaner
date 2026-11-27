@@ -235,7 +235,7 @@ function assert_data_processable( string $data, string $mime ) : void {
 function read_file( string $path, string $mime ) : string {
 	assert_file_processable( $path, $mime );
 	$limit  = processing_limit_for_mime( $mime );
-	$handle = fopen( $path, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+	$handle = @fopen( $path, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.PHP.NoSilencedErrors.Discouraged -- an unreadable file is reported by the exception below.
 
 	if ( false === $handle ) {
 		throw new \RuntimeException( 'Unable to open the attachment file for reading.' );

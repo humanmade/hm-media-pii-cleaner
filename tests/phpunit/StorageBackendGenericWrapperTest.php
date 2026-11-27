@@ -36,7 +36,7 @@ class StorageBackendGenericWrapperTest extends StorageBackendTestCase {
 		return $this->read_real_file( DirectoryStreamWrapper::map( $path ) );
 	}
 
-	protected function make_unknown( string $path ) : bool {
+	protected function make_unreadable( string $path ) : bool {
 		return $this->lock_file( DirectoryStreamWrapper::map( $path ) );
 	}
 

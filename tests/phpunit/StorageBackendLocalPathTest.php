@@ -27,7 +27,7 @@ class StorageBackendLocalPathTest extends StorageBackendTestCase {
 		return $this->read_real_file( $path );
 	}
 
-	protected function make_unknown( string $path ) : bool {
+	protected function make_unreadable( string $path ) : bool {
 		return $this->lock_file( $path );
 	}
 
@@ -48,5 +48,33 @@ class StorageBackendLocalPathTest extends StorageBackendTestCase {
 	public function test_write_to_a_missing_directory_fails_and_is_not_recorded() : void {
 		$this->assertFalse( Storage\write( $this->path( 'absent-directory/doc.pdf' ), 'data' ) );
 		$this->assertSame( [], \HM\MediaPiiCleaner\Files\take_replaced_paths() );
+	}
+
+	public function test_an_unreadable_file_that_cannot_be_renamed_or_copied_is_kept_and_retried() : void {
+		[ $main, $thumb ] = $this->seed_attachment();
+
+		if ( ! $this->make_unreadable( $main ) ) {
+			$this->markTestSkipped( 'File permissions are not enforced for root.' );
+		}
+
+		// A directory that can't be written to blocks the rename and the delete.
+		$directory = dirname( $main );
+		chmod( $directory, 0500 );
+
+		set_error_handler( static fn() : bool => true ); // rename() warns when it fails.
+
+		try {
+			$result = \HM\MediaPiiCleaner\Files\quarantine_attachment( $this->attachment_id );
+		} finally {
+			restore_error_handler();
+			chmod( $directory, 0700 );
+		}
+
+		$this->assertFalse( $result['ok'] );
+		$this->assertStringContainsString( $main, $result['detail'] );
+		$this->assertSame( [], $this->meta );
+		$this->assertSame( [], $this->quarantined_files() );
+		$this->assertTrue( is_file( $main ) );
+		$this->assertSame( 'unsafe thumb', $this->body( $thumb ) );
 	}
 }

@@ -116,7 +116,7 @@ class QuarantineSettingTest extends TestCase {
 		}
 	}
 
-	public function test_an_unreadable_local_file_stops_the_quarantine_and_keeps_the_file() : void {
+	public function test_an_unreadable_local_file_is_deleted_when_the_quarantine_directory_cannot_be_made() : void {
 		if ( function_exists( 'posix_geteuid' ) && 0 === posix_geteuid() ) {
 			$this->markTestSkipped( 'File permissions are not enforced for root.' );
 		}
@@ -134,16 +134,16 @@ class QuarantineSettingTest extends TestCase {
 		}
 
 		try {
-			$this->assertSame( 'unknown', Storage\state( $path ) );
+			$this->assertSame( 'present', Storage\state( $path ) );
 
 			$result = Files\quarantine_attachment( 29 );
 
-			$this->assertFalse( $result['ok'] );
-			$this->assertFileExists( $path );
-			$this->assertSame( [], $this->meta );
+			$this->assertTrue( $result['ok'] );
+			$this->assertFileDoesNotExist( $path );
+			$this->assertSame( 'deleted', $this->meta[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
 		} finally {
-			chmod( $path, 0600 );
-			unlink( $path );
+			@chmod( $path, 0600 );
+			@unlink( $path );
 		}
 	}
 

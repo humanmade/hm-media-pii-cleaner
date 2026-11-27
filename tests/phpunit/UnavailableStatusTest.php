@@ -254,14 +254,22 @@ class UnavailableStatusTest extends TestCase {
 		Images\sanitize_gif_attachment( 22, [] );
 
 		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $this->recorded_status() );
-		$this->assertStringContainsString( 'could not read', $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
+		$this->assertStringContainsString( 'Unable to open the attachment file for reading', $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
 	}
 
 	public function test_unreadable_pdf_and_svg_are_flagged_not_unavailable() : void {
 		$this->stub_quarantined();
 		Functions\when( 'get_attached_file' )->justReturn( $this->unreadable_file() );
+		Functions\when( 'wp_get_attachment_metadata' )->justReturn( [] );
 
-		$result = Pdf\sanitize_attachment( 23 );
+		set_error_handler( static fn() : bool => true ); // The PDF parser warns when it can't open the file.
+
+		try {
+			$result = Pdf\sanitize_attachment( 23 );
+		} finally {
+			restore_error_handler();
+		}
+
 		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $result['status'] );
 		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $this->recorded_status() );
 

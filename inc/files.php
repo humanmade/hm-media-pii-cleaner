@@ -91,9 +91,9 @@ function is_quarantined( int $attachment_id ) : bool {
  * Move public files for an unsafe attachment outside the document root.
  *
  * The destination can be overridden by hosts with a dedicated private volume.
- * Each file is copied to the quarantine and its public source is deleted only
- * once the copy is verified. The quarantine record is written only when every
- * public file is confirmed gone.
+ * Each file is renamed into the quarantine when both paths are local. Otherwise
+ * it is copied, and its public source is deleted only once the copy is verified.
+ * The quarantine record is written only when every public file is confirmed gone.
  *
  * Nothing is copied or deleted, and no record is written, while the state of
  * any file can't be confirmed, and the move stops at the first copy that fails
@@ -158,7 +158,7 @@ function quarantine_attachment( int $attachment_id ) : array {
 	foreach ( $paths as $path ) {
 		$destination = $directory . '/' . wp_unique_filename( $directory, wp_basename( $path ) );
 
-		if ( ! Storage\copy_private( $path, $destination ) || ! Storage\delete( $path ) ) {
+		if ( ! Storage\move_private( $path, $destination ) ) {
 			return [
 				'ok'     => false,
 				'detail' => sprintf( 'Could not move %s to quarantine; quarantine will be retried.', $path ),

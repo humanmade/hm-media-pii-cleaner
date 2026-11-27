@@ -609,7 +609,7 @@ class StorageClientBackedTest extends TestCase {
 
 			if ( ! function_exists( 'posix_geteuid' ) || 0 !== posix_geteuid() ) {
 				chmod( $path, 0000 );
-				$this->assertSame( 'unknown', Storage\state( $path ) );
+				$this->assertSame( 'present', Storage\state( $path ), 'A file that exists but can not be read is present.' );
 			}
 		} finally {
 			@chmod( $path, 0600 );

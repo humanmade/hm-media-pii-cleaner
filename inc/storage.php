@@ -11,8 +11,8 @@
  *   through it first PUTs an empty object. These paths use S3 Uploads' S3
  *   client directly.
  * - Stat-backed: every other path, such as a local path, `file://`, S3 Uploads'
- *   local mode or any other stream wrapper. `file_exists()`, `is_readable()`
- *   and `unlink()` are trusted.
+ *   local mode or any other stream wrapper. `file_exists()` and `unlink()` are
+ *   trusted.
  *
  * @package HM\MediaPiiCleaner
  */
@@ -114,8 +114,8 @@ function is_s3_acl_unsupported_error( \Throwable $error ) : bool {
  *
  * A client-backed path asks the object store with a `headObject` request: a
  * 404 means missing and any other failure means unknown. Any other path trusts
- * the filesystem: a file that doesn't exist is missing, and one that exists but
- * can't be read is unknown.
+ * `file_exists()`: a file that exists is present, whether or not it can be
+ * read, and one that doesn't is missing. Only a client-backed path is ever unknown.
  *
  * @param string $path File path or stream URL.
  * @return string `present`, `missing` or `unknown`.
@@ -142,11 +142,7 @@ function state( string $path ) : string {
 		return 'present';
 	}
 
-	if ( ! file_exists( $path ) ) {
-		return 'missing';
-	}
-
-	return is_readable( $path ) ? 'present' : 'unknown';
+	return file_exists( $path ) ? 'present' : 'missing';
 }
 
 /**
@@ -642,6 +638,29 @@ function copy_private( string $source, string $destination ) : bool {
 	}
 
 	return files_match( $source, $destination );
+}
+
+/**
+ * Move a file to a destination that is never public.
+ *
+ * Two local paths are moved with a rename, which needs no read access to the
+ * file. Any other move, or a rename that fails, such as one across
+ * filesystems, copies the file with `copy_private()` and deletes the source
+ * once the copy is verified.
+ *
+ * @param string $source      Source file path.
+ * @param string $destination Destination file path.
+ * @return bool Whether the destination was committed and the source is confirmed gone.
+ */
+function move_private( string $source, string $destination ) : bool {
+	if ( is_local_path( $source ) && is_local_path( $destination ) && rename( $source, $destination ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+		clearstatcache( true, $source );
+		clearstatcache( true, $destination );
+
+		return true;
+	}
+
+	return copy_private( $source, $destination ) && delete( $source );
 }
 
 /**
