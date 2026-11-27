@@ -45,7 +45,8 @@ class StorageBackendLocalPathTest extends StorageBackendTestCase {
 		$this->assertSame( [], glob( dirname( $path ) . '/.hm-media-pii-cleaner-*.tmp' ) );
 	}
 
-	public function test_write_to_a_missing_directory_fails() : void {
+	public function test_write_to_a_missing_directory_fails_and_is_not_recorded() : void {
 		$this->assertFalse( Storage\write( $this->path( 'absent-directory/doc.pdf' ), 'data' ) );
+		$this->assertSame( [], \HM\MediaPiiCleaner\Files\take_replaced_paths() );
 	}
 }

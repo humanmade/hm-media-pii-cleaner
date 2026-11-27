@@ -12,6 +12,15 @@ namespace HM\MediaPiiCleaner\Files;
 use HM\MediaPiiCleaner\Storage;
 
 /**
+ * Return the paths replaced since the last call, and clear the list.
+ *
+ * @return string[]
+ */
+function take_replaced_paths() : array {
+	return Storage\take_replaced_paths();
+}
+
+/**
  * Return every publicly-addressable file belonging to an attachment.
  *
  * WordPress keeps a large upload's unscaled source in `original_image` while

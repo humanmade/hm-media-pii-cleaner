@@ -459,6 +459,30 @@ function read_contents( string $path ) : ?string {
 }
 
 /**
+ * Access the per-request list of paths that write() has replaced.
+ *
+ * @return string[] Reference to the list, so callers can append to or reset it.
+ */
+function &replaced_paths_store() : array {
+	static $paths = [];
+
+	return $paths;
+}
+
+/**
+ * Return the paths replaced since the last call, and clear the list.
+ *
+ * @return string[]
+ */
+function take_replaced_paths() : array {
+	$paths = &replaced_paths_store();
+	$taken = array_values( array_unique( $paths ) );
+	$paths = [];
+
+	return $taken;
+}
+
+/**
  * Replace a file only when the full replacement has been written and can be
  * read back unchanged.
  *
@@ -468,6 +492,9 @@ function read_contents( string $path ) : ?string {
  * reading the object back through the S3 client. Any other stream path is
  * written straight to the destination with `file_put_contents()`, so how atomic
  * that is depends on the stream wrapper.
+ *
+ * A path is recorded as replaced once the write has been made, even when the
+ * check that follows it fails.
  *
  * @param string $path Destination file path.
  * @param string $data Complete replacement file contents.
@@ -481,6 +508,9 @@ function write( string $path, string $data ) : bool {
 		if ( ! put_s3_object( $path, $data ) ) {
 			return false;
 		}
+
+		$replaced   = &replaced_paths_store();
+		$replaced[] = $path;
 
 		return s3_object_matches( $path, $length, $expected_hash );
 	}
@@ -509,6 +539,9 @@ function write( string $path, string $data ) : bool {
 	} elseif ( file_put_contents( $path, $data ) !== $length ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
 		return false;
 	}
+
+	$replaced   = &replaced_paths_store();
+	$replaced[] = $path;
 
 	clearstatcache( true, $path );
 	$written_size = filesize( $path );

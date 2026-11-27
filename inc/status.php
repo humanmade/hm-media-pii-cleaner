@@ -47,6 +47,22 @@ function set_status( int $attachment_id, string $status, string $detail = '', bo
 	} else {
 		delete_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_DETAIL_META );
 	}
+
+	$replaced_paths = Files\take_replaced_paths();
+
+	if ( [] !== $replaced_paths ) {
+		/**
+		 * Fires after a run has rewritten attachment files in place.
+		 *
+		 * A site can use this to purge a CDN cache for the rewritten URLs. Dry runs write
+		 * nothing, so they never fire it.
+		 *
+		 * @param int      $attachment_id  Attachment post ID.
+		 * @param string[] $replaced_paths Paths of the files that were rewritten.
+		 * @param string   $status         The status recorded for the attachment.
+		 */
+		do_action( 'hm_media_pii_cleaner_files_replaced', $attachment_id, $replaced_paths, $status );
+	}
 }
 
 /**

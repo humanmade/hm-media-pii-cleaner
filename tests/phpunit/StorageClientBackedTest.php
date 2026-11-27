@@ -29,9 +29,11 @@ class StorageClientBackedTest extends TestCase {
 		parent::setUp();
 		FakeS3Client::reset();
 		$this->s3 = FakeS3Client::instance();
+		Files\take_replaced_paths();
 	}
 
 	protected function tearDown() : void {
+		Files\take_replaced_paths();
 		FakeS3Client::reset();
 		parent::tearDown();
 	}
@@ -78,6 +80,7 @@ class StorageClientBackedTest extends TestCase {
 		);
 		$this->assertSame( 'sanitized bytes', $this->s3->objects['bucket/uploads/2026/01/file.pdf']['Body'] );
 		$this->assertSame( 'public-read', $this->stored_acl() );
+		$this->assertSame( [ self::PATH ], Files\take_replaced_paths() );
 	}
 
 	public function test_object_is_never_written_empty() : void {
@@ -222,6 +225,7 @@ class StorageClientBackedTest extends TestCase {
 		$this->assertSame( 'id="owner"', $puts[0]['GrantFullControl'] );
 		$this->assertSame( [ 'Bucket', 'Key', 'Body' ], array_keys( $puts[1] ) );
 		$this->assertSame( 'sanitized bytes', $this->s3->objects['bucket/uploads/2026/01/file.pdf']['Body'] );
+		$this->assertSame( [ self::PATH ], Files\take_replaced_paths() );
 	}
 
 	public function test_other_put_errors_are_not_retried() : void {
@@ -259,6 +263,7 @@ class StorageClientBackedTest extends TestCase {
 
 		$this->assertSame( [], $this->s3->calls_to( 'putObject' ) );
 		$this->assertSame( 'original', $this->s3->objects['bucket/uploads/2026/01/file.pdf']['Body'] );
+		$this->assertSame( [], Files\take_replaced_paths() );
 	}
 
 	public function test_failed_head_means_no_write() : void {
@@ -270,13 +275,14 @@ class StorageClientBackedTest extends TestCase {
 		$this->assertSame( [], $this->s3->calls_to( 'putObject' ) );
 	}
 
-	public function test_failed_put_leaves_the_object_alone() : void {
+	public function test_failed_put_is_not_recorded() : void {
 		$this->s3->seed( 'bucket', 'uploads/2026/01/file.pdf', 'original' );
 		$this->s3->failures['putObject'] = new FakeS3Exception( 'SlowDown', 503 );
 
 		$this->assertFalse( Storage\write( self::PATH, 'sanitized bytes' ) );
 
 		$this->assertSame( 'original', $this->s3->objects['bucket/uploads/2026/01/file.pdf']['Body'] );
+		$this->assertSame( [], Files\take_replaced_paths() );
 	}
 
 	public function test_a_write_that_cannot_be_read_back_fails_but_is_recorded() : void {
@@ -285,6 +291,7 @@ class StorageClientBackedTest extends TestCase {
 
 		$this->assertFalse( Storage\write( self::PATH, 'sanitized bytes' ) );
 
+		$this->assertSame( [ self::PATH ], Files\take_replaced_paths() );
 	}
 
 	public function test_a_size_mismatch_fails_verification() : void {
@@ -366,6 +373,7 @@ class StorageClientBackedTest extends TestCase {
 		$this->assertSame( 'private', $puts[0]['ACL'] );
 		$this->assertSame( 'unsafe bytes', $puts[0]['Body'] );
 		$this->assertSame( [], $this->s3->calls_to( 'getObjectAcl' ) );
+		$this->assertSame( [], Files\take_replaced_paths() );
 	}
 
 	public function test_a_private_copy_between_buckets_goes_through_the_client() : void {

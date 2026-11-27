@@ -16,9 +16,11 @@ class StorageStreamWriteTest extends TestCase {
 	protected function setUp() : void {
 		parent::setUp();
 		MemoryStreamWrapper::register();
+		Files\take_replaced_paths();
 	}
 
 	protected function tearDown() : void {
+		Files\take_replaced_paths();
 		parent::tearDown();
 	}
 
@@ -44,10 +46,23 @@ class StorageStreamWriteTest extends TestCase {
 		$this->assertSame( [ $path => 'sanitized bytes' ], MemoryStreamWrapper::$objects );
 	}
 
-	public function test_write_to_a_missing_directory_fails() : void {
+	public function test_successful_writes_are_recorded_and_taken_once() : void {
+		$first  = 'hmpcmem://bucket/uploads/a.pdf';
+		$second = 'hmpcmem://bucket/uploads/b.pdf';
+
+		Storage\write( $first, 'a' );
+		Storage\write( $second, 'b' );
+		Storage\write( $first, 'a2' );
+
+		$this->assertSame( [ $first, $second ], Files\take_replaced_paths() );
+		$this->assertSame( [], Files\take_replaced_paths() );
+	}
+
+	public function test_failed_write_is_not_recorded() : void {
 		$directory = sys_get_temp_dir() . '/hmpc-missing-' . wp_generate_uuid4();
 
 		$this->assertFalse( Storage\write( $directory . '/file.bin', 'data' ) );
+		$this->assertSame( [], Files\take_replaced_paths() );
 	}
 
 	public function test_local_write_is_recorded() : void {
@@ -57,6 +72,7 @@ class StorageStreamWriteTest extends TestCase {
 
 		try {
 			$this->assertTrue( Storage\write( $path, 'local data' ) );
+			$this->assertSame( [ $path ], Files\take_replaced_paths() );
 		} finally {
 			@unlink( $path );
 			@rmdir( $directory );

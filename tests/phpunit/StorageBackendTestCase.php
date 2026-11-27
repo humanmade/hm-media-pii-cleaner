@@ -94,12 +94,14 @@ abstract class StorageBackendTestCase extends TestCase {
 			}
 		);
 
+		Files\take_replaced_paths();
 		$this->prepare_backend();
 	}
 
 	protected function tearDown() : void {
 		$this->restore_unknown();
 		$this->release_backend();
+		Files\take_replaced_paths();
 		$this->remove_directory( $this->scratch );
 		$this->remove_directory( $this->quarantine_directory() );
 		parent::tearDown();
@@ -224,13 +226,14 @@ abstract class StorageBackendTestCase extends TestCase {
 		$this->assertSame( 'unknown', Storage\state( $path ) );
 	}
 
-	public function test_write_replaces_the_file() : void {
+	public function test_write_replaces_the_file_and_records_the_path() : void {
 		$path = $this->path( 'uploads/2026/01/write.pdf' );
 		$this->seed( $path, 'original' );
 
 		$this->assertTrue( Storage\write( $path, 'sanitized bytes' ) );
 
 		$this->assertSame( 'sanitized bytes', $this->body( $path ) );
+		$this->assertSame( [ $path ], Files\take_replaced_paths() );
 	}
 
 	public function test_delete_is_true_only_once_the_file_is_gone() : void {
@@ -253,6 +256,7 @@ abstract class StorageBackendTestCase extends TestCase {
 
 		$this->assertSame( 'unsafe bytes', $this->body( $destination ) );
 		$this->assertSame( 'unsafe bytes', $this->body( $source ) );
+		$this->assertSame( [], Files\take_replaced_paths(), 'A copy is not a replacement.' );
 	}
 
 	public function test_copy_private_fails_for_a_missing_source() : void {
