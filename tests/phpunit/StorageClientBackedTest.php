@@ -428,6 +428,93 @@ class StorageClientBackedTest extends TestCase {
 		$this->assertSame( [ 'HeadObject', 'GetObject' ], $this->s3_command_names() );
 	}
 
+	/**
+	 * Run a callback with a local directory to copy into, and remove it afterwards.
+	 */
+	private function with_local_directory( callable $callback ) : void {
+		$directory = sys_get_temp_dir() . '/hmpc-private-copy-' . bin2hex( random_bytes( 6 ) );
+		mkdir( $directory );
+
+		try {
+			$callback( $directory );
+		} finally {
+			array_map( 'unlink', glob( $directory . '/{,.}*[!.]', GLOB_BRACE ) ?: [] );
+			rmdir( $directory );
+		}
+	}
+
+	public function test_a_private_copy_of_an_s3_object_to_a_local_file_is_read_through_the_client() : void {
+		$this->queue_s3( $this->s3_head( 12 ), $this->s3_body( 'unsafe bytes' ) );
+		// A wrapper that would answer for the object, but must never be asked.
+		stream_wrapper_register( 's3', MemoryStreamWrapper::class );
+		MemoryStreamWrapper::$objects = [ 's3://bucket/uploads/doc.pdf' => 'bytes from the wrapper' ];
+
+		try {
+			$this->with_local_directory(
+				function ( string $directory ) : void {
+					$this->assertTrue( Storage\copy_private( 's3://bucket/uploads/doc.pdf', $directory . '/doc.pdf' ) );
+
+					$this->assertSame( 'unsafe bytes', file_get_contents( $directory . '/doc.pdf' ) );
+					$this->assertSame( [ 'doc.pdf' ], array_values( array_diff( scandir( $directory ), [ '.', '..' ] ) ), 'No temporary file is left behind.' );
+				}
+			);
+		} finally {
+			stream_wrapper_unregister( 's3' );
+			MemoryStreamWrapper::$objects = [];
+		}
+
+		$this->assertSame( [ 'HeadObject', 'GetObject' ], $this->s3_command_names() );
+		$get = $this->s3_calls( 'GetObject' )[0];
+		$this->assertSame( [ 'bucket', 'uploads/doc.pdf' ], [ $get['Bucket'], $get['Key'] ] );
+		$this->assertSame( [], Files\take_replaced_paths(), 'A copy is not a replacement.' );
+	}
+
+	public function test_a_private_copy_of_an_s3_object_to_another_stream_wrapper_is_read_through_the_client() : void {
+		$this->queue_s3( $this->s3_head( 12 ), $this->s3_body( 'unsafe bytes' ) );
+		MemoryStreamWrapper::register();
+
+		$this->assertTrue( Storage\copy_private( 's3://bucket/uploads/doc.pdf', 'hmpcmem://quarantine/doc.pdf' ) );
+
+		$this->assertSame( [ 'hmpcmem://quarantine/doc.pdf' => 'unsafe bytes' ], MemoryStreamWrapper::$objects );
+		$this->assertSame( [ 'HeadObject', 'GetObject' ], $this->s3_command_names() );
+	}
+
+	public function test_a_private_copy_is_not_written_when_the_source_read_comes_back_short() : void {
+		$this->queue_s3( $this->s3_head( 12 ), $this->s3_body( 'unsafe byte', 12 ) );
+
+		$this->with_local_directory(
+			function ( string $directory ) : void {
+				$this->assertFalse( Storage\copy_private( 's3://bucket/uploads/doc.pdf', $directory . '/doc.pdf' ) );
+
+				$this->assertSame( [], array_values( array_diff( scandir( $directory ), [ '.', '..' ] ) ) );
+			}
+		);
+	}
+
+	public function test_a_private_copy_is_not_written_when_the_source_read_fails() : void {
+		$this->queue_s3( $this->s3_head( 12 ), $this->s3_error( 'GetObject', 'InternalError', 500 ) );
+
+		$this->with_local_directory(
+			function ( string $directory ) : void {
+				$this->assertFalse( Storage\copy_private( 's3://bucket/uploads/doc.pdf', $directory . '/doc.pdf' ) );
+
+				$this->assertSame( [], array_values( array_diff( scandir( $directory ), [ '.', '..' ] ) ) );
+			}
+		);
+	}
+
+	public function test_a_private_copy_is_not_written_when_the_response_has_no_content_length() : void {
+		$this->queue_s3( $this->s3_head( 12 ), new Result( [ 'Body' => \GuzzleHttp\Psr7\Utils::streamFor( 'unsafe bytes' ) ] ) );
+
+		$this->with_local_directory(
+			function ( string $directory ) : void {
+				$this->assertFalse( Storage\copy_private( 's3://bucket/uploads/doc.pdf', $directory . '/doc.pdf' ) );
+
+				$this->assertSame( [], array_values( array_diff( scandir( $directory ), [ '.', '..' ] ) ) );
+			}
+		);
+	}
+
 	public function test_an_acl_added_by_the_put_params_filter_replaces_the_grants() : void {
 		$this->queue_replacement( 'sanitized bytes' );
 		Filters\expectApplied( 's3_uploads_putObject_params' )->once()->andReturnUsing(

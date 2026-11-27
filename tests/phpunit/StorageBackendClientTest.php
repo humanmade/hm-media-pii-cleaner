@@ -137,21 +137,14 @@ class StorageBackendClientTest extends StorageBackendTestCase {
 
 	public function test_quarantine_stops_when_a_copy_cannot_be_read() : void {
 		[ $main, $thumb ] = $this->seed_attachment();
-		// The wrapper stats the source but can't open it.
-		FakeS3StreamWrapper::$unreadable = [ substr( $main, 5 ) ];
+		$this->failures['GetObject'] = $this->s3_error( 'GetObject', 'InternalError', 500 );
 
-		// copy() warns when the wrapper can't open the source.
-		set_error_handler( static fn() : bool => true );
-
-		try {
-			$result = Files\quarantine_attachment( $this->attachment_id );
-		} finally {
-			restore_error_handler();
-		}
+		$result = Files\quarantine_attachment( $this->attachment_id );
 
 		$this->assertFalse( $result['ok'] );
 		$this->assertSame( [], $this->meta );
 		$this->assertSame( [], $this->s3_calls( 'DeleteObject' ), 'Nothing is deleted without a verified copy.' );
+		$this->assertSame( [], $this->quarantined_files() );
 		$this->assertSame( 'unsafe bytes', $this->body( $main ) );
 		$this->assertSame( 'unsafe thumb', $this->body( $thumb ) );
 	}

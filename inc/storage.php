@@ -416,11 +416,11 @@ function s3_object_matches( string $path, int $length, string $expected_hash ) :
  * Read a file's complete contents.
  *
  * A client-backed path is read through the S3 client and checked against the
- * object's size, so a truncated read is an error. Any other path is read with
+ * response's `ContentLength`, so a truncated read is an error. Any other path is read with
  * `file_get_contents()`.
  *
  * @param string $path File path or stream URL.
- * @return string|null Contents, or null when the file can't be read in full.
+ * @return string|null Contents, or null when the file can't be read in full, or the response has no `ContentLength` to check it against.
  */
 function read_contents( string $path ) : ?string {
 	if ( ! is_client_backed( $path ) ) {
@@ -447,7 +447,7 @@ function read_contents( string $path ) : ?string {
 		return null;
 	}
 
-	if ( isset( $result['ContentLength'] ) && (int) $result['ContentLength'] !== strlen( $data ) ) {
+	if ( (int) ( $result['ContentLength'] ?? -1 ) !== strlen( $data ) ) {
 		return null;
 	}
 
@@ -511,6 +511,24 @@ function write( string $path, string $data ) : bool {
 		return s3_object_matches( $path, $length, $expected_hash );
 	}
 
+	return write_to_stat_backed_path( $path, $data, true );
+}
+
+/**
+ * Write complete contents to a stat-backed path and read them back to check them.
+ *
+ * A local path is written to a temporary file beside it and renamed into place.
+ * Any other stream path is written straight to the destination.
+ *
+ * @param string $path   Destination file path.
+ * @param string $data   Complete file contents.
+ * @param bool   $record Whether to record the path as replaced once the write has been made, even when the check that follows it fails.
+ * @return bool Whether the contents were committed and verified.
+ */
+function write_to_stat_backed_path( string $path, string $data, bool $record = false ) : bool {
+	$length        = strlen( $data );
+	$expected_hash = hash( 'sha256', $data );
+
 	if ( is_local_path( $path ) ) {
 		$directory = dirname( $path );
 
@@ -536,8 +554,10 @@ function write( string $path, string $data ) : bool {
 		return false;
 	}
 
-	$replaced   = &replaced_paths_store();
-	$replaced[] = $path;
+	if ( $record ) {
+		$replaced   = &replaced_paths_store();
+		$replaced[] = $path;
+	}
 
 	clearstatcache( true, $path );
 	$written_size = filesize( $path );
@@ -586,11 +606,15 @@ function delete( string $path ) : bool {
 /**
  * Copy a file to a destination that is never public, and check the copy.
  *
- * A local destination is filled through a sibling temporary path and renamed
- * into place, without loading the file into memory. A client-backed destination
- * gets a single PUT of the source bytes with the ACL `private`, unless the
- * `hm_media_pii_cleaner_s3_acl_params` filter says otherwise. Any other stream
- * destination is copied to directly.
+ * A client-backed source is read through the S3 client, never the stream
+ * wrapper, and the body must be as long as the response's `ContentLength`. That
+ * read is written to the destination and checked against the bytes read. A
+ * client-backed destination gets a single PUT with the ACL `private`, unless the
+ * `hm_media_pii_cleaner_s3_acl_params` filter says otherwise.
+ *
+ * With any other source, a local destination is filled through a sibling
+ * temporary path and renamed into place, without loading the file into memory,
+ * and any other stream destination is copied to directly.
  *
  * @param string $source      Source file path.
  * @param string $destination Destination file path.
@@ -601,12 +625,19 @@ function copy_private( string $source, string $destination ) : bool {
 		return false;
 	}
 
-	if ( is_client_backed( $destination ) ) {
+	if ( is_client_backed( $source ) || is_client_backed( $destination ) ) {
 		$data = read_contents( $source );
 
-		return null !== $data
-			&& put_s3_object( $destination, $data, 'private' )
-			&& s3_object_matches( $destination, strlen( $data ), hash( 'sha256', $data ) );
+		if ( null === $data ) {
+			return false;
+		}
+
+		if ( is_client_backed( $destination ) ) {
+			return put_s3_object( $destination, $data, 'private' )
+				&& s3_object_matches( $destination, strlen( $data ), hash( 'sha256', $data ) );
+		}
+
+		return write_to_stat_backed_path( $destination, $data );
 	}
 
 	if ( ! is_local_path( $destination ) ) {

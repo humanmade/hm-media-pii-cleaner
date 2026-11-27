@@ -42,13 +42,6 @@ namespace HM\MediaPiiCleaner\Tests\Stubs {
 		public static array $objects = [];
 
 		/**
-		 * Keys of objects the wrapper can't open, although it can stat them.
-		 *
-		 * @var string[]
-		 */
-		public static array $unreadable = [];
-
-		/**
 		 * @var resource|null
 		 */
 		public $context;
@@ -57,21 +50,19 @@ namespace HM\MediaPiiCleaner\Tests\Stubs {
 		private int    $position = 0;
 
 		public static function register() : void {
-			self::$objects    = [];
-			self::$unreadable = [];
+			self::$objects = [];
 			stream_wrapper_register( 's3', self::class );
 		}
 
 		public static function unregister() : void {
 			stream_wrapper_unregister( 's3' );
-			self::$objects    = [];
-			self::$unreadable = [];
+			self::$objects = [];
 		}
 
 		public function stream_open( string $path, string $mode, int $options, ?string &$opened_path ) : bool {
 			$key = substr( $path, 5 );
 
-			if ( ! isset( self::$objects[ $key ] ) || in_array( $key, self::$unreadable, true ) || str_contains( $mode, 'w' ) ) {
+			if ( ! isset( self::$objects[ $key ] ) || str_contains( $mode, 'w' ) ) {
 				return false;
 			}
 
