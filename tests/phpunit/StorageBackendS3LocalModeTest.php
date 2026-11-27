@@ -8,7 +8,7 @@ use HM\MediaPiiCleaner\Tests\Stubs\S3Mock;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
-require_once __DIR__ . '/StorageBackendTestCase.php';
+require_once __DIR__ . '/StorageStatBackedTestCase.php';
 require_once __DIR__ . '/Stubs/DirectoryStreamWrapper.php';
 require_once __DIR__ . '/Stubs/S3Mock.php';
 
@@ -19,7 +19,7 @@ require_once __DIR__ . '/Stubs/S3Mock.php';
  */
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState( false )]
-class StorageBackendS3LocalModeTest extends StorageBackendTestCase {
+class StorageBackendS3LocalModeTest extends StorageStatBackedTestCase {
 
 	use S3Mock;
 

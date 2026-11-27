@@ -5,14 +5,14 @@ namespace HM\MediaPiiCleaner\Tests;
 use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Tests\Stubs\DirectoryStreamWrapper;
 
-require_once __DIR__ . '/StorageBackendTestCase.php';
+require_once __DIR__ . '/StorageStatBackedTestCase.php';
 require_once __DIR__ . '/Stubs/DirectoryStreamWrapper.php';
 
 /**
  * Any other stream wrapper, mapped to a temporary directory: stat-backed, and
  * written straight to the destination as the wrapper has no locking or rename.
  */
-class StorageBackendGenericWrapperTest extends StorageBackendTestCase {
+class StorageBackendGenericWrapperTest extends StorageStatBackedTestCase {
 
 	private const SCHEME = 'hmpcdir';
 

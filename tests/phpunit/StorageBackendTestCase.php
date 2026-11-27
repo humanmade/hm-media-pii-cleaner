@@ -54,32 +54,6 @@ abstract class StorageBackendTestCase extends TestCase {
 	 */
 	abstract protected function body( string $path ) : ?string;
 
-	/**
-	 * Make `Storage\state()` unable to confirm a file. Only a client-backed
-	 * path can be unknown.
-	 *
-	 * @return bool False when the backend can't produce an unknown state.
-	 */
-	protected function make_unknown( string $path ) : bool {
-		return false;
-	}
-
-	/**
-	 * Make a file that exists impossible to read.
-	 *
-	 * @return bool False when the backend has no read permission, or it isn't enforced, as for root.
-	 */
-	protected function make_unreadable( string $path ) : bool {
-		return false;
-	}
-
-	/**
-	 * Undo make_unknown().
-	 */
-	protected function restore_unknown() : void {
-		$this->unlock_files();
-	}
-
 	protected function setUp() : void {
 		parent::setUp();
 
@@ -111,7 +85,7 @@ abstract class StorageBackendTestCase extends TestCase {
 	}
 
 	protected function tearDown() : void {
-		$this->restore_unknown();
+		$this->unlock_files();
 		$this->release_backend();
 		Files\take_replaced_paths();
 		$this->remove_directory( $this->scratch );
@@ -227,79 +201,6 @@ abstract class StorageBackendTestCase extends TestCase {
 		$this->assertSame( 'missing', Storage\state( $this->path( 'uploads/2026/01/absent.pdf' ) ) );
 	}
 
-	public function test_state_is_unknown_when_the_file_cannot_be_confirmed() : void {
-		$path = $this->path( 'uploads/2026/01/state.pdf' );
-		$this->seed( $path, 'bytes' );
-
-		if ( ! $this->make_unknown( $path ) ) {
-			$this->markTestSkipped( 'This backend cannot produce an unknown state.' );
-		}
-
-		$this->assertSame( 'unknown', Storage\state( $path ) );
-	}
-
-	public function test_an_unreadable_file_is_present() : void {
-		$path = $this->path( 'uploads/2026/01/state.pdf' );
-		$this->seed( $path, 'bytes' );
-
-		if ( ! $this->make_unreadable( $path ) ) {
-			$this->markTestSkipped( 'This backend has no unreadable files.' );
-		}
-
-		$this->assertSame( 'present', Storage\state( $path ) );
-	}
-
-	public function test_a_sanitizer_flags_an_unreadable_main_file() : void {
-		[ $main ] = $this->seed_attachment();
-
-		if ( ! $this->make_unreadable( $main ) ) {
-			$this->markTestSkipped( 'This backend has no unreadable files.' );
-		}
-
-		set_error_handler( static fn() : bool => true ); // The PDF parser warns when it can't open the file.
-
-		try {
-			$outcome = Pdf\sanitize_attachment( $this->attachment_id, true );
-		} finally {
-			restore_error_handler();
-		}
-
-		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $outcome['status'] );
-		$this->assertFalse( $outcome['ok'] );
-	}
-
-	public function test_quarantine_of_an_unreadable_file_renames_a_local_file_and_keeps_any_other() : void {
-		[ $main, $thumb ] = $this->seed_attachment();
-
-		if ( ! $this->make_unreadable( $main ) ) {
-			$this->markTestSkipped( 'This backend has no unreadable files.' );
-		}
-
-		set_error_handler( static fn() : bool => true ); // copy() warns when it can't open the file.
-
-		try {
-			$result = Files\quarantine_attachment( $this->attachment_id );
-		} finally {
-			restore_error_handler();
-		}
-
-		if ( Storage\is_local_path( $main ) ) {
-			$this->assertTrue( $result['ok'], $result['detail'] );
-			$this->assertSame( $this->quarantine_directory(), $this->meta[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
-			$this->assertNull( $this->body( $thumb ) );
-			$this->assertEqualsCanonicalizing( [ 'doc.pdf', 'doc-150x150.jpg' ], $this->quarantined_files() );
-			chmod( $this->quarantine_directory() . '/doc.pdf', 0600 ); // The rename keeps the file's permissions.
-			$this->assertSame( 'unsafe bytes', file_get_contents( $this->quarantine_directory() . '/doc.pdf' ) );
-			return;
-		}
-
-		// A copy needs read access, and a file on a stream wrapper can't be renamed into place.
-		$this->assertFalse( $result['ok'] );
-		$this->assertSame( [], $this->meta );
-		$this->unlock_files();
-		$this->assertSame( 'unsafe bytes', $this->body( $main ) );
-	}
-
 	public function test_write_replaces_the_file_and_records_the_path() : void {
 		$path = $this->path( 'uploads/2026/01/write.pdf' );
 		$this->seed( $path, 'original' );
@@ -379,24 +280,6 @@ abstract class StorageBackendTestCase extends TestCase {
 		$this->assertTrue( $result['ok'] );
 		$this->assertSame( 'none', $this->meta[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
 		$this->assertSame( [], $this->quarantined_files() );
-	}
-
-	public function test_quarantine_with_an_unknown_file_copies_and_deletes_nothing() : void {
-		[ $main, $thumb ] = $this->seed_attachment();
-
-		if ( ! $this->make_unknown( $main ) ) {
-			$this->markTestSkipped( 'This backend cannot produce an unknown state.' );
-		}
-
-		$result = Files\quarantine_attachment( $this->attachment_id );
-
-		$this->assertFalse( $result['ok'] );
-		$this->assertMatchesRegularExpression( '/^Could not confirm the state of \d+ file\(s\); quarantine will be retried\.$/', $result['detail'] );
-		$this->assertSame( [], $this->meta );
-		$this->assertSame( [], $this->quarantined_files() );
-		$this->restore_unknown();
-		$this->assertSame( 'unsafe bytes', $this->body( $main ) );
-		$this->assertSame( 'unsafe thumb', $this->body( $thumb ) );
 	}
 
 	public function test_a_missing_main_file_is_recorded_as_unavailable() : void {

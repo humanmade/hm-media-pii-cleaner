@@ -14,9 +14,38 @@ use Aws\Result;
 use Aws\S3\Exception\S3Exception;
 use Aws\S3\S3Client;
 use GuzzleHttp\Psr7\Response;
+use GuzzleHttp\Psr7\StreamDecoratorTrait;
 use GuzzleHttp\Psr7\Utils;
+use Psr\Http\Message\StreamInterface;
 
 require_once __DIR__ . '/S3UploadsPlugin.php';
+
+/**
+ * A response body that records how many bytes each read asked for.
+ */
+class RecordingStream implements StreamInterface {
+
+	use StreamDecoratorTrait;
+
+	/**
+	 * Length passed to each read().
+	 *
+	 * @var int[]
+	 */
+	public array $reads = [];
+
+	private StreamInterface $stream;
+
+	public function __construct( string $body ) {
+		$this->stream = Utils::streamFor( $body );
+	}
+
+	public function read( int $length ) : string {
+		$this->reads[] = $length;
+
+		return $this->stream->read( $length );
+	}
+}
 
 trait S3Mock {
 

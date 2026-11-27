@@ -4,12 +4,12 @@ namespace HM\MediaPiiCleaner\Tests;
 
 use HM\MediaPiiCleaner\Storage;
 
-require_once __DIR__ . '/StorageBackendTestCase.php';
+require_once __DIR__ . '/StorageStatBackedTestCase.php';
 
 /**
  * Plain local paths: stat-backed, written through a temporary file and a rename.
  */
-class StorageBackendLocalPathTest extends StorageBackendTestCase {
+class StorageBackendLocalPathTest extends StorageStatBackedTestCase {
 
 	protected function prepare_backend() : void {}
 

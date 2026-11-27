@@ -261,6 +261,41 @@ function clear_stat_cache( string $path ) : void {
 }
 
 /**
+ * Run the ACL parameters of an S3 write through the `hm_media_pii_cleaner_s3_acl_params`
+ * filter and keep the ones S3 accepts.
+ *
+ * @param array<string, string> $acl_params ACL-related parameters to start from.
+ * @param string                $path       `s3://bucket/key` URL being written.
+ * @return array<string, string> The `ACL` and `Grant*` parameters that are non-empty strings.
+ */
+function filter_s3_acl_params( array $acl_params, string $path ) : array {
+	/**
+	 * Filters the ACL parameters sent when this plugin writes an S3 Uploads object, as a PUT or a server-side copy.
+	 *
+	 * The default is the existing object's grants, as `GrantFullControl`, `GrantRead`,
+	 * `GrantReadACP` and `GrantWriteACP` values, and `array( 'ACL' => 'private' )` for
+	 * quarantined copies. A bucket that doesn't support ACLs answers with no grants, so
+	 * the default is the owner's grant and the PUT is retried without it when the bucket
+	 * rejects it. The returned array replaces these parameters. Keys other than `ACL`
+	 * and the `Grant*` keys are ignored, and an empty array sends no ACL. S3 rejects a
+	 * request that has both, so the `Grant*` keys are dropped when `ACL` is set.
+	 *
+	 * @param array  $acl_params ACL-related `putObject` and `copyObject` parameters.
+	 * @param string $path       `s3://bucket/key` URL being written.
+	 */
+	$filtered_acl = apply_filters( 'hm_media_pii_cleaner_s3_acl_params', $acl_params, $path );
+
+	if ( is_array( $filtered_acl ) ) {
+		$acl_params = $filtered_acl;
+	}
+
+	return array_filter(
+		array_intersect_key( $acl_params, array_flip( s3_acl_param_keys() ) ),
+		static fn( $value ) : bool => is_string( $value ) && '' !== $value
+	);
+}
+
+/**
  * Replace or create an object with one PUT request.
  *
  * Unless an ACL is given, the object's current headers and grants are read
@@ -312,31 +347,7 @@ function put_s3_object( string $path, string $data, ?string $fixed_acl = null ) 
 			$acl_params = read_s3_acl_params( $client, $bucket, $key );
 		}
 
-		/**
-		 * Filters the ACL parameters sent when this plugin writes an S3 Uploads object.
-		 *
-		 * The default is the existing object's grants, as `GrantFullControl`, `GrantRead`,
-		 * `GrantReadACP` and `GrantWriteACP` values, and `array( 'ACL' => 'private' )` for
-		 * quarantined copies. A bucket that doesn't support ACLs answers with no grants, so
-		 * the default is the owner's grant and the PUT is retried without it when the bucket
-		 * rejects it. The returned array replaces these parameters. Keys other than `ACL`
-		 * and the `Grant*` keys are ignored, and an empty array sends no ACL. S3 rejects a
-		 * request that has both, so the `Grant*` keys are dropped when `ACL` is set.
-		 *
-		 * @param array  $acl_params ACL-related `putObject` parameters.
-		 * @param string $path       `s3://bucket/key` URL being written.
-		 */
-		$filtered_acl = apply_filters( 'hm_media_pii_cleaner_s3_acl_params', $acl_params, $path );
-
-		if ( is_array( $filtered_acl ) ) {
-			$acl_params = $filtered_acl;
-		}
-
-		foreach ( array_intersect_key( $acl_params, array_flip( s3_acl_param_keys() ) ) as $name => $value ) {
-			if ( is_string( $value ) && '' !== $value ) {
-				$params[ $name ] = $value;
-			}
-		}
+		$params = array_merge( $params, filter_s3_acl_params( $acl_params, $path ) );
 
 		$filtered = apply_filters( 's3_uploads_putObject_params', $params ); // phpcs:ignore WordPress.NamingConventions.ValidHookName.NotLowercase -- the hook is S3 Uploads', so its name can't change.
 
@@ -410,48 +421,6 @@ function s3_object_matches( string $path, int $length, string $expected_hash ) :
 	}
 
 	return hash_equals( $expected_hash, hash_final( $context ) );
-}
-
-/**
- * Read a file's complete contents.
- *
- * A client-backed path is read through the S3 client and checked against the
- * response's `ContentLength`, so a truncated read is an error. Any other path is read with
- * `file_get_contents()`.
- *
- * @param string $path File path or stream URL.
- * @return string|null Contents, or null when the file can't be read in full, or the response has no `ContentLength` to check it against.
- */
-function read_contents( string $path ) : ?string {
-	if ( ! is_client_backed( $path ) ) {
-		$data = file_get_contents( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-
-		return is_string( $data ) ? $data : null;
-	}
-
-	$location = parse_s3_path( $path );
-
-	if ( null === $location ) {
-		return null;
-	}
-
-	try {
-		$result = s3_client()->getObject(
-			[
-				'Bucket' => $location[0],
-				'Key'    => $location[1],
-			]
-		);
-		$data   = (string) ( $result['Body'] ?? '' );
-	} catch ( \Throwable $error ) {
-		return null;
-	}
-
-	if ( (int) ( $result['ContentLength'] ?? -1 ) !== strlen( $data ) ) {
-		return null;
-	}
-
-	return $data;
 }
 
 /**
@@ -604,40 +573,202 @@ function delete( string $path ) : bool {
 }
 
 /**
+ * Copy an object to another bucket with one server-side `copyObject` request.
+ *
+ * The object keeps its headers and metadata, and gets the ACL `private`, unless
+ * the `hm_media_pii_cleaner_s3_acl_params` filter says otherwise. If the bucket
+ * rejects the ACL parameter because it has ACLs disabled, the copy is sent once
+ * more without it. The copy counts only when the destination's `ContentLength`
+ * is the source's, taken before the copy.
+ *
+ * @param string $source      Source `s3://bucket/key` URL.
+ * @param string $destination Destination `s3://bucket/key` URL.
+ * @return bool Whether the destination was copied and verified.
+ */
+function copy_s3_object( string $source, string $destination ) : bool {
+	$from = parse_s3_path( $source );
+	$to   = parse_s3_path( $destination );
+
+	if ( null === $from || null === $to ) {
+		return false;
+	}
+
+	try {
+		$client = s3_client();
+		$head   = $client->headObject(
+			[
+				'Bucket' => $from[0],
+				'Key'    => $from[1],
+			]
+		);
+		$length = (int) ( $head['ContentLength'] ?? -1 );
+
+		if ( $length < 0 ) {
+			return false;
+		}
+
+		$params = array_merge(
+			[
+				'Bucket'            => $to[0],
+				'Key'               => $to[1],
+				'CopySource'        => '/' . $from[0] . '/' . rawurlencode( $from[1] ),
+				'MetadataDirective' => 'COPY',
+			],
+			filter_s3_acl_params( [ 'ACL' => 'private' ], $destination )
+		);
+
+		if ( isset( $params['ACL'] ) ) {
+			$params = array_diff_key( $params, array_flip( array_diff( s3_acl_param_keys(), [ 'ACL' ] ) ) );
+		}
+
+		try {
+			$client->copyObject( $params );
+		} catch ( \Throwable $error ) {
+			$without_acl = array_diff_key( $params, array_flip( s3_acl_param_keys() ) );
+
+			if ( $without_acl === $params || 'AccessControlListNotSupported' !== s3_error_code( $error ) ) {
+				return false;
+			}
+
+			$client->copyObject( $without_acl );
+		}
+
+		clear_stat_cache( $destination );
+
+		$copied = $client->headObject(
+			[
+				'Bucket' => $to[0],
+				'Key'    => $to[1],
+			]
+		);
+	} catch ( \Throwable $error ) {
+		return false;
+	}
+
+	return $length === (int) ( $copied['ContentLength'] ?? -1 );
+}
+
+/**
+ * Download an object into a stat-backed destination without holding it in memory.
+ *
+ * The body is streamed in chunks. A local destination is filled through a
+ * sibling temporary file and renamed into place, and any other stream
+ * destination is written to directly. The download counts only when the bytes
+ * written are the response's `ContentLength` and the destination reads back with
+ * the same size and SHA-256 hash as the bytes streamed.
+ *
+ * @param string $source      Source `s3://bucket/key` URL.
+ * @param string $destination Destination file path.
+ * @return bool Whether the destination was committed and verified.
+ */
+function download_s3_object( string $source, string $destination ) : bool {
+	$location = parse_s3_path( $source );
+
+	if ( null === $location ) {
+		return false;
+	}
+
+	$is_local  = is_local_path( $destination );
+	$directory = dirname( $destination );
+
+	if ( $is_local && ( ! is_dir( $directory ) || ! is_writable( $directory ) ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable -- WP_Filesystem cannot express the streamed download-then-rename this function is built on.
+		return false;
+	}
+
+	$target  = $is_local ? $directory . '/.hm-media-pii-cleaner-' . wp_generate_uuid4() . '.tmp' : $destination;
+	$handle  = false;
+	$written = 0;
+	$hash    = hash_init( 'sha256' );
+	$length  = null;
+
+	try {
+		$result = s3_client()->getObject(
+			[
+				'Bucket' => $location[0],
+				'Key'    => $location[1],
+			]
+		);
+		$body   = $result['Body'] ?? null;
+		$length = $result['ContentLength'] ?? null;
+
+		if ( ! $body instanceof \Psr\Http\Message\StreamInterface || null === $length ) {
+			return false;
+		}
+
+		$handle = fopen( $target, 'wb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+
+		while ( false !== $handle && ! $body->eof() ) {
+			$chunk = $body->read( 1024 * 1024 );
+
+			if ( '' === $chunk || strlen( $chunk ) !== fwrite( $handle, $chunk ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+				break;
+			}
+
+			hash_update( $hash, $chunk );
+			$written += strlen( $chunk );
+		}
+	} catch ( \Throwable $error ) {
+		$length = null;
+	}
+
+	if ( false !== $handle ) {
+		fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+	}
+
+	if ( false === $handle || null === $length || (int) $length !== $written ) {
+		if ( false !== $handle && is_file( $target ) ) {
+			wp_delete_file( $target );
+		}
+
+		return false;
+	}
+
+	if ( $is_local && ! rename( $target, $destination ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+		wp_delete_file( $target );
+
+		return false;
+	}
+
+	clearstatcache( true, $destination );
+	$stored_hash = hash_file( 'sha256', $destination );
+
+	return filesize( $destination ) === $written && is_string( $stored_hash ) && hash_equals( hash_final( $hash ), $stored_hash );
+}
+
+/**
  * Copy a file to a destination that is never public, and check the copy.
  *
- * A client-backed source is read through the S3 client, never the stream
- * wrapper, and the body must be as long as the response's `ContentLength`. That
- * read is written to the destination and checked against the bytes read. A
- * client-backed destination gets a single PUT with the ACL `private`, unless the
- * `hm_media_pii_cleaner_s3_acl_params` filter says otherwise.
+ * A client-backed source is never read through the stream wrapper. Into a
+ * client-backed destination it is copied with `copy_s3_object()`, a server-side
+ * copy with the ACL `private`, and into any other destination it is streamed
+ * with `download_s3_object()`. Neither holds the object in memory.
  *
- * With any other source, a local destination is filled through a sibling
- * temporary path and renamed into place, without loading the file into memory,
- * and any other stream destination is copied to directly.
+ * With any other source, a client-backed destination gets a single PUT of the
+ * source bytes with the ACL `private`, unless the
+ * `hm_media_pii_cleaner_s3_acl_params` filter says otherwise. A local
+ * destination is filled through a sibling temporary path and renamed into
+ * place, without loading the file into memory, and any other stream
+ * destination is copied to directly.
  *
  * @param string $source      Source file path.
  * @param string $destination Destination file path.
  * @return bool Whether the destination was committed and verified.
  */
 function copy_private( string $source, string $destination ) : bool {
+	if ( is_client_backed( $source ) ) {
+		return is_client_backed( $destination ) ? copy_s3_object( $source, $destination ) : download_s3_object( $source, $destination );
+	}
+
 	if ( 'present' !== state( $source ) ) {
 		return false;
 	}
 
-	if ( is_client_backed( $source ) || is_client_backed( $destination ) ) {
-		$data = read_contents( $source );
+	if ( is_client_backed( $destination ) ) {
+		$data = file_get_contents( $source ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
 
-		if ( null === $data ) {
-			return false;
-		}
-
-		if ( is_client_backed( $destination ) ) {
-			return put_s3_object( $destination, $data, 'private' )
-				&& s3_object_matches( $destination, strlen( $data ), hash( 'sha256', $data ) );
-		}
-
-		return write_to_stat_backed_path( $destination, $data );
+		return is_string( $data )
+			&& put_s3_object( $destination, $data, 'private' )
+			&& s3_object_matches( $destination, strlen( $data ), hash( 'sha256', $data ) );
 	}
 
 	if ( ! is_local_path( $destination ) ) {

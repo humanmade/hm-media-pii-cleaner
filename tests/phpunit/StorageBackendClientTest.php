@@ -90,6 +90,17 @@ class StorageBackendClientTest extends StorageBackendTestCase {
 				FakeS3StreamWrapper::$objects[ $key ] = (string) $command['Body'];
 
 				return new Result( [] );
+			case 'CopyObject':
+				[ $source_bucket, $source_key ] = explode( '/', ltrim( $command['CopySource'], '/' ), 2 );
+				$source_body                    = FakeS3StreamWrapper::$objects[ $source_bucket . '/' . rawurldecode( $source_key ) ] ?? null;
+
+				if ( null === $source_body ) {
+					return $this->s3_error( $name, 'NoSuchKey', 404 );
+				}
+
+				FakeS3StreamWrapper::$objects[ $key ] = $source_body;
+
+				return new Result( [] );
 			case 'DeleteObject':
 				if ( ! $this->keeps_deleted_objects ) {
 					unset( FakeS3StreamWrapper::$objects[ $key ] );
@@ -113,18 +124,40 @@ class StorageBackendClientTest extends StorageBackendTestCase {
 		return FakeS3StreamWrapper::$objects[ substr( $path, 5 ) ] ?? null;
 	}
 
-	protected function make_unknown( string $path ) : bool {
+	/**
+	 * Make every `headObject` request fail with a server error.
+	 */
+	private function make_unknown() : void {
 		$this->failures['HeadObject'] = $this->s3_error( 'HeadObject', 'InternalError', 500 );
-
-		return true;
-	}
-
-	protected function restore_unknown() : void {
-		unset( $this->failures['HeadObject'] );
 	}
 
 	public function test_an_s3_path_is_client_backed() : void {
 		$this->assertTrue( Storage\is_client_backed( $this->path( 'uploads/doc.pdf' ) ) );
+	}
+
+	public function test_state_is_unknown_when_the_file_cannot_be_confirmed() : void {
+		$path = $this->path( 'uploads/2026/01/state.pdf' );
+		$this->seed( $path, 'bytes' );
+
+		$this->make_unknown();
+
+		$this->assertSame( 'unknown', Storage\state( $path ) );
+	}
+
+	public function test_quarantine_with_an_unknown_file_copies_and_deletes_nothing() : void {
+		[ $main, $thumb ] = $this->seed_attachment();
+
+		$this->make_unknown();
+
+		$result = Files\quarantine_attachment( $this->attachment_id );
+
+		$this->assertFalse( $result['ok'] );
+		$this->assertMatchesRegularExpression( '/^Could not confirm the state of \d+ file\(s\); quarantine will be retried\.$/', $result['detail'] );
+		$this->assertSame( [], $this->meta );
+		$this->assertSame( [], $this->quarantined_files() );
+		$this->unlock_files();
+		$this->assertSame( 'unsafe bytes', $this->body( $main ) );
+		$this->assertSame( 'unsafe thumb', $this->body( $thumb ) );
 	}
 
 	public function test_quarantine_stops_at_a_delete_that_is_not_confirmed() : void {

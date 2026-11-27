@@ -9,6 +9,7 @@ use Brain\Monkey\Functions;
 use HM\MediaPiiCleaner\Files;
 use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Tests\Stubs\MemoryStreamWrapper;
+use HM\MediaPiiCleaner\Tests\Stubs\RecordingStream;
 use HM\MediaPiiCleaner\Tests\Stubs\S3Mock;
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -400,22 +401,103 @@ class StorageClientBackedTest extends TestCase {
 		$this->assertSame( [], Files\take_replaced_paths() );
 	}
 
-	public function test_a_private_copy_between_buckets_goes_through_the_client() : void {
-		$destination = 's3://private-bucket/quarantine/13/doc.pdf';
+	/**
+	 * Queue the answers for a server-side copy: the source's size, the copy, and the destination's size.
+	 */
+	private function queue_server_side_copy( int $source_length = 12, int $copied_length = 12 ) : void {
+		$this->queue_s3( $this->s3_head( $source_length ), new Result( [] ), $this->s3_head( $copied_length ) );
+	}
+
+	public function test_a_private_copy_between_buckets_is_copied_on_the_server() : void {
+		$this->queue_server_side_copy();
+
+		$this->assertTrue( Storage\copy_private( 's3://bucket/uploads/doc.pdf', 's3://private-bucket/quarantine/13/doc pdf.pdf' ) );
+
+		$this->assertSame( [ 'HeadObject', 'CopyObject', 'HeadObject' ], $this->s3_command_names(), 'The object is neither downloaded nor uploaded.' );
+		$this->assertSame(
+			[
+				'Bucket'            => 'private-bucket',
+				'Key'               => 'quarantine/13/doc pdf.pdf',
+				'CopySource'        => '/bucket/uploads%2Fdoc.pdf',
+				'MetadataDirective' => 'COPY',
+				'ACL'               => 'private',
+			],
+			$this->s3_calls( 'CopyObject' )[0]
+		);
+		$this->assertSame( 'private-bucket', $this->s3_calls( 'HeadObject' )[1]['Bucket'], 'The copy is looked up at the destination.' );
+		$this->assertSame( [], Files\take_replaced_paths() );
+	}
+
+	public function test_a_server_side_copy_is_retried_without_an_acl_when_acls_are_disabled() : void {
 		$this->queue_s3(
 			$this->s3_head( 12 ),
-			$this->s3_body( 'unsafe bytes' ),
+			$this->s3_error( 'CopyObject', 'AccessControlListNotSupported', 400 ),
 			new Result( [] ),
-			...$this->s3_read_back( 'unsafe bytes' )
+			$this->s3_head( 12 )
 		);
+
+		$this->assertTrue( Storage\copy_private( 's3://bucket/uploads/doc.pdf', 's3://private-bucket/quarantine/13/doc.pdf' ) );
+
+		$copies = $this->s3_calls( 'CopyObject' );
+		$this->assertCount( 2, $copies );
+		$this->assertSame( 'private', $copies[0]['ACL'] );
+		$this->assertArrayNotHasKey( 'ACL', $copies[1] );
+		$this->assertSame( 'COPY', $copies[1]['MetadataDirective'] );
+	}
+
+	public function test_other_copy_errors_are_not_retried() : void {
+		$this->queue_s3(
+			$this->s3_head( 12 ),
+			$this->s3_error( 'CopyObject', 'AccessDenied', 403 )
+		);
+
+		$this->assertFalse( Storage\copy_private( 's3://bucket/uploads/doc.pdf', 's3://private-bucket/quarantine/13/doc.pdf' ) );
+		$this->assertSame( [ 'HeadObject', 'CopyObject' ], $this->s3_command_names() );
+	}
+
+	public function test_a_server_side_copy_of_another_size_is_not_verified() : void {
+		$this->queue_server_side_copy( 12, 11 );
+
+		$this->assertFalse( Storage\copy_private( 's3://bucket/uploads/doc.pdf', 's3://private-bucket/quarantine/13/doc.pdf' ) );
+	}
+
+	public function test_a_server_side_copy_is_not_sent_when_the_source_cannot_be_looked_up() : void {
+		$this->queue_s3( $this->s3_error( 'HeadObject', 'InternalError', 500 ) );
+
+		$this->assertFalse( Storage\copy_private( 's3://bucket/uploads/doc.pdf', 's3://private-bucket/quarantine/13/doc.pdf' ) );
+		$this->assertSame( [ 'HeadObject' ], $this->s3_command_names() );
+	}
+
+	public function test_a_server_side_copy_acl_can_be_overridden_by_the_filter() : void {
+		$destination = 's3://private-bucket/quarantine/13/doc.pdf';
+		$this->queue_server_side_copy();
+		Filters\expectApplied( 'hm_media_pii_cleaner_s3_acl_params' )->once()->with( [ 'ACL' => 'private' ], $destination )->andReturn( [ 'ACL' => 'bucket-owner-full-control' ] );
 
 		$this->assertTrue( Storage\copy_private( 's3://bucket/uploads/doc.pdf', $destination ) );
 
-		$put = $this->the_put();
-		$this->assertSame( 'private', $put['ACL'] );
-		$this->assertSame( 'unsafe bytes', $put['Body'] );
-		$this->assertSame( 'private-bucket', $put['Bucket'] );
-		$this->assertSame( [], $this->s3_calls( 'DeleteObject' ), 'The source is kept.' );
+		$this->assertSame( 'bucket-owner-full-control', $this->s3_calls( 'CopyObject' )[0]['ACL'] );
+	}
+
+	public function test_a_server_side_copy_sends_a_canned_acl_instead_of_grants_from_the_filter() : void {
+		$this->queue_server_side_copy();
+		Filters\expectApplied( 'hm_media_pii_cleaner_s3_acl_params' )->once()->andReturn( [ 'ACL' => 'private', 'GrantRead' => 'id="reader"' ] );
+
+		$this->assertTrue( Storage\copy_private( 's3://bucket/uploads/doc.pdf', 's3://private-bucket/quarantine/13/doc.pdf' ) );
+
+		$copy = $this->s3_calls( 'CopyObject' )[0];
+		$this->assertSame( 'private', $copy['ACL'] );
+		$this->assertArrayNotHasKey( 'GrantRead', $copy );
+	}
+
+	public function test_a_server_side_copy_can_send_grants_from_the_filter() : void {
+		$this->queue_server_side_copy();
+		Filters\expectApplied( 'hm_media_pii_cleaner_s3_acl_params' )->once()->andReturn( [ 'GrantRead' => 'id="reader"' ] );
+
+		$this->assertTrue( Storage\copy_private( 's3://bucket/uploads/doc.pdf', 's3://private-bucket/quarantine/13/doc.pdf' ) );
+
+		$copy = $this->s3_calls( 'CopyObject' )[0];
+		$this->assertSame( 'id="reader"', $copy['GrantRead'] );
+		$this->assertArrayNotHasKey( 'ACL', $copy );
 	}
 
 	public function test_a_private_copy_is_refused_when_the_source_is_unknown() : void {
@@ -423,16 +505,6 @@ class StorageClientBackedTest extends TestCase {
 
 		$this->assertFalse( Storage\copy_private( 's3://bucket/uploads/doc.pdf', 's3://private-bucket/quarantine/13/doc.pdf' ) );
 		$this->assertSame( [ 'HeadObject' ], $this->s3_command_names() );
-	}
-
-	public function test_a_source_read_that_comes_back_short_is_not_copied() : void {
-		$this->queue_s3(
-			$this->s3_head( 12 ),
-			$this->s3_body( 'unsafe byte', 12 )
-		);
-
-		$this->assertFalse( Storage\copy_private( 's3://bucket/uploads/doc.pdf', 's3://private-bucket/quarantine/13/doc.pdf' ) );
-		$this->assertSame( [ 'HeadObject', 'GetObject' ], $this->s3_command_names() );
 	}
 
 	/**
@@ -450,8 +522,18 @@ class StorageClientBackedTest extends TestCase {
 		}
 	}
 
-	public function test_a_private_copy_of_an_s3_object_to_a_local_file_is_read_through_the_client() : void {
-		$this->queue_s3( $this->s3_head( 12 ), $this->s3_body( 'unsafe bytes' ) );
+	/**
+	 * The names of the files in a directory.
+	 *
+	 * @return string[]
+	 */
+	private function files_in( string $directory ) : array {
+		return array_values( array_diff( scandir( $directory ), [ '.', '..' ] ) );
+	}
+
+	public function test_a_private_copy_of_an_s3_object_to_a_local_file_is_streamed_from_the_client() : void {
+		$body = new RecordingStream( str_repeat( 'a', 2 * 1024 * 1024 + 5 ) );
+		$this->queue_s3( new Result( [ 'Body' => $body, 'ContentLength' => 2 * 1024 * 1024 + 5 ] ) );
 		// A wrapper that would answer for the object, but must never be asked.
 		stream_wrapper_register( 's3', MemoryStreamWrapper::class );
 		MemoryStreamWrapper::$objects = [ 's3://bucket/uploads/doc.pdf' => 'bytes from the wrapper' ];
@@ -461,8 +543,8 @@ class StorageClientBackedTest extends TestCase {
 				function ( string $directory ) : void {
 					$this->assertTrue( Storage\copy_private( 's3://bucket/uploads/doc.pdf', $directory . '/doc.pdf' ) );
 
-					$this->assertSame( 'unsafe bytes', file_get_contents( $directory . '/doc.pdf' ) );
-					$this->assertSame( [ 'doc.pdf' ], array_values( array_diff( scandir( $directory ), [ '.', '..' ] ) ), 'No temporary file is left behind.' );
+					$this->assertSame( str_repeat( 'a', 2 * 1024 * 1024 + 5 ), file_get_contents( $directory . '/doc.pdf' ) );
+					$this->assertSame( [ 'doc.pdf' ], $this->files_in( $directory ), 'No temporary file is left behind.' );
 				}
 			);
 		} finally {
@@ -470,56 +552,74 @@ class StorageClientBackedTest extends TestCase {
 			MemoryStreamWrapper::$objects = [];
 		}
 
-		$this->assertSame( [ 'HeadObject', 'GetObject' ], $this->s3_command_names() );
+		$this->assertSame( [ 'GetObject' ], $this->s3_command_names(), 'The size comes from the download itself.' );
 		$get = $this->s3_calls( 'GetObject' )[0];
 		$this->assertSame( [ 'bucket', 'uploads/doc.pdf' ], [ $get['Bucket'], $get['Key'] ] );
+		$this->assertSame( [ 1024 * 1024, 1024 * 1024, 1024 * 1024 ], $body->reads, 'The body is read in 1 MiB chunks.' );
 		$this->assertSame( [], Files\take_replaced_paths(), 'A copy is not a replacement.' );
 	}
 
-	public function test_a_private_copy_of_an_s3_object_to_another_stream_wrapper_is_read_through_the_client() : void {
-		$this->queue_s3( $this->s3_head( 12 ), $this->s3_body( 'unsafe bytes' ) );
+	public function test_a_private_copy_of_an_s3_object_to_another_stream_wrapper_is_streamed_from_the_client() : void {
+		$this->queue_s3( $this->s3_body( 'unsafe bytes' ) );
 		MemoryStreamWrapper::register();
 
 		$this->assertTrue( Storage\copy_private( 's3://bucket/uploads/doc.pdf', 'hmpcmem://quarantine/doc.pdf' ) );
 
 		$this->assertSame( [ 'hmpcmem://quarantine/doc.pdf' => 'unsafe bytes' ], MemoryStreamWrapper::$objects );
-		$this->assertSame( [ 'HeadObject', 'GetObject' ], $this->s3_command_names() );
+		$this->assertSame( [ 'GetObject' ], $this->s3_command_names() );
 	}
 
-	public function test_a_private_copy_is_not_written_when_the_source_read_comes_back_short() : void {
-		$this->queue_s3( $this->s3_head( 12 ), $this->s3_body( 'unsafe byte', 12 ) );
+	public function test_a_download_that_comes_back_short_writes_nothing() : void {
+		$this->queue_s3( $this->s3_body( 'unsafe byte', 12 ) );
 
 		$this->with_local_directory(
 			function ( string $directory ) : void {
 				$this->assertFalse( Storage\copy_private( 's3://bucket/uploads/doc.pdf', $directory . '/doc.pdf' ) );
 
-				$this->assertSame( [], array_values( array_diff( scandir( $directory ), [ '.', '..' ] ) ) );
+				$this->assertSame( [], $this->files_in( $directory ), 'The temporary file is removed.' );
 			}
 		);
 	}
 
-	public function test_a_private_copy_is_not_written_when_the_source_read_fails() : void {
-		$this->queue_s3( $this->s3_head( 12 ), $this->s3_error( 'GetObject', 'InternalError', 500 ) );
+	public function test_a_download_that_comes_back_long_writes_nothing() : void {
+		$this->queue_s3( $this->s3_body( 'unsafe bytes!', 12 ) );
 
 		$this->with_local_directory(
 			function ( string $directory ) : void {
 				$this->assertFalse( Storage\copy_private( 's3://bucket/uploads/doc.pdf', $directory . '/doc.pdf' ) );
 
-				$this->assertSame( [], array_values( array_diff( scandir( $directory ), [ '.', '..' ] ) ) );
+				$this->assertSame( [], $this->files_in( $directory ) );
 			}
 		);
 	}
 
-	public function test_a_private_copy_is_not_written_when_the_response_has_no_content_length() : void {
-		$this->queue_s3( $this->s3_head( 12 ), new Result( [ 'Body' => \GuzzleHttp\Psr7\Utils::streamFor( 'unsafe bytes' ) ] ) );
+	public function test_a_download_that_fails_writes_nothing() : void {
+		$this->queue_s3( $this->s3_error( 'GetObject', 'InternalError', 500 ) );
 
 		$this->with_local_directory(
 			function ( string $directory ) : void {
 				$this->assertFalse( Storage\copy_private( 's3://bucket/uploads/doc.pdf', $directory . '/doc.pdf' ) );
 
-				$this->assertSame( [], array_values( array_diff( scandir( $directory ), [ '.', '..' ] ) ) );
+				$this->assertSame( [], $this->files_in( $directory ) );
 			}
 		);
+	}
+
+	public function test_a_download_with_no_content_length_writes_nothing() : void {
+		$this->queue_s3( new Result( [ 'Body' => \GuzzleHttp\Psr7\Utils::streamFor( 'unsafe bytes' ) ] ) );
+
+		$this->with_local_directory(
+			function ( string $directory ) : void {
+				$this->assertFalse( Storage\copy_private( 's3://bucket/uploads/doc.pdf', $directory . '/doc.pdf' ) );
+
+				$this->assertSame( [], $this->files_in( $directory ) );
+			}
+		);
+	}
+
+	public function test_a_download_into_a_missing_directory_is_not_requested() : void {
+		$this->assertFalse( Storage\copy_private( 's3://bucket/uploads/doc.pdf', sys_get_temp_dir() . '/hmpc-absent-' . bin2hex( random_bytes( 4 ) ) . '/doc.pdf' ) );
+		$this->assertSame( [], $this->s3_command_names() );
 	}
 
 	public function test_an_acl_added_by_the_put_params_filter_replaces_the_grants() : void {
@@ -715,13 +815,8 @@ class StorageClientBackedTest extends TestCase {
 		$cache       = new LruArrayCache();
 		$cache->set( $destination, [ 'size' => 1 ] );
 		$cache->set( $source, [ 'size' => 12 ] );
-		$this->queue_s3(
-			$this->s3_head( 12 ),
-			$this->s3_body( 'unsafe bytes' ),
-			new Result( [] ),
-			...$this->s3_read_back( 'unsafe bytes' ),
-			...[ new Result( [] ), $this->s3_error( 'HeadObject', 'NotFound', 404 ) ]
-		);
+		$this->queue_server_side_copy();
+		$this->queue_s3( new Result( [] ), $this->s3_error( 'HeadObject', 'NotFound', 404 ) );
 
 		$this->with_stat_cache(
 			$cache,
