@@ -124,10 +124,12 @@ Types the plugin has no sanitizer for are ignored, and a filter that doesn't ret
 
 ## Remote storage
 
-Attachment paths can be stream-wrapper URLs such as `s3://bucket/uploads/file.pdf`, as on a site using [S3 Uploads](https://github.com/humanmade/S3-Uploads). The plugin handles a path in one of two ways:
+Attachment paths can be stream-wrapper URLs such as `s3://bucket/uploads/file.pdf`, as on a site using [S3 Uploads](https://github.com/humanmade/S3-Uploads). S3 support needs S3 Uploads 3.0 or later. The plugin handles a path in one of two ways:
 
 - **S3 Uploads' S3 client** is used for an `s3://` path while S3 Uploads is active and not in local mode. The stream wrapper reports every error as a missing file and swallows failed deletes, so the plugin checks, writes and deletes objects with the S3 client instead. It replaces each sanitized object with a single PUT request that keeps the object's grants and headers, reads it back to check it, and counts a deletion only once S3 answers that the object is gone.
 - **The file system functions** are used for everything else: local paths, `file://`, `s3://` in S3 Uploads' local mode (`S3_UPLOADS_USE_LOCAL`) and any other stream wrapper. The plugin trusts `file_exists()` and `unlink()` for these.
+
+Any other `s3://` path is refused, such as one served by S3 Uploads 2.x or by the AWS SDK's own stream wrapper while S3 Uploads' local mode is off. The plugin can't trust those wrappers' answers, so the path's state is `unknown`, and it never writes, deletes or copies it. The attachment is flagged instead.
 
 A file is `present`, `missing` or `unknown`. Only `missing` counts as gone: an S3 object whose state can't be confirmed, such as an S3 error that isn't a 404, is `unknown` and never treated as absent. A file system path is `present` when `file_exists()` says so, even if the file can't be read, and is never `unknown`. The sanitizers then fail to read it and flag the attachment. See [LIMITATIONS.md](LIMITATIONS.md#remote-storage-s3-uploads).
 

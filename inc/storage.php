@@ -5,14 +5,19 @@
  *
  * Two backends are chosen per path:
  *
- * - Client-backed: an `s3://` path while S3 Uploads is active and not in local
- *   mode. S3 Uploads' stream wrapper reports every error as "missing" when
- *   asked for a file's stat and swallows failures when deleting, and writing
- *   through it first PUTs an empty object. These paths use S3 Uploads' S3
- *   client directly.
+ * - Client-backed: an `s3://` path while S3 Uploads 3 or later is active and
+ *   not in local mode. S3 Uploads' stream wrapper reports every error as
+ *   "missing" when asked for a file's stat and swallows failures when deleting,
+ *   and writing through it first PUTs an empty object. These paths use S3
+ *   Uploads' S3 client directly.
  * - Stat-backed: every other path, such as a local path, `file://`, S3 Uploads'
  *   local mode or any other stream wrapper. `file_exists()` and `unlink()` are
  *   trusted.
+ *
+ * An `s3://` path that is neither client-backed nor in S3 Uploads' local mode
+ * belongs to a wrapper this plugin can't trust, such as S3 Uploads 2 or the AWS
+ * SDK's own. It has no backend: its state is unknown and every write, delete
+ * and copy fails.
  *
  * @package HM\MediaPiiCleaner
  */
@@ -41,6 +46,22 @@ function is_local_path( string $path ) : bool {
 function is_client_backed( string $path ) : bool {
 	return str_starts_with( $path, 's3://' )
 		&& class_exists( '\S3_Uploads\Plugin' )
+		&& ! ( defined( 'S3_UPLOADS_USE_LOCAL' ) && S3_UPLOADS_USE_LOCAL );
+}
+
+/**
+ * Is this an `s3://` path that no backend can handle safely?
+ *
+ * That is an `s3://` URL that isn't client-backed and isn't S3 Uploads' local
+ * mode, so its wrapper is S3 Uploads 2 or an AWS SDK wrapper whose stat and
+ * delete answers can't be trusted.
+ *
+ * @param string $path File path or stream URL.
+ * @return bool
+ */
+function is_unsupported_s3_path( string $path ) : bool {
+	return str_starts_with( $path, 's3://' )
+		&& ! is_client_backed( $path )
 		&& ! ( defined( 'S3_UPLOADS_USE_LOCAL' ) && S3_UPLOADS_USE_LOCAL );
 }
 
@@ -113,14 +134,19 @@ function is_s3_acl_unsupported_error( \Throwable $error ) : bool {
  * Work out whether a file is there to be read.
  *
  * A client-backed path asks the object store with a `headObject` request: a
- * 404 means missing and any other failure means unknown. Any other path trusts
- * `file_exists()`: a file that exists is present, whether or not it can be
- * read, and one that doesn't is missing. Only a client-backed path is ever unknown.
+ * 404 means missing and any other failure means unknown. An unsupported `s3://`
+ * path is always unknown. Any other path trusts `file_exists()`: a file that
+ * exists is present, whether or not it can be read, and one that doesn't is
+ * missing. Only those two kinds of path are ever unknown.
  *
  * @param string $path File path or stream URL.
  * @return string `present`, `missing` or `unknown`.
  */
 function state( string $path ) : string {
+	if ( is_unsupported_s3_path( $path ) ) {
+		return 'unknown';
+	}
+
 	if ( is_client_backed( $path ) ) {
 		$location = parse_s3_path( $path );
 
@@ -459,13 +485,17 @@ function take_replaced_paths() : array {
  * that is depends on the stream wrapper.
  *
  * A path is recorded as replaced once the write has been made, even when the
- * check that follows it fails.
+ * check that follows it fails. An unsupported `s3://` path is never written.
  *
  * @param string $path Destination file path.
  * @param string $data Complete replacement file contents.
  * @return bool Whether the replacement was committed and verified.
  */
 function write( string $path, string $data ) : bool {
+	if ( is_unsupported_s3_path( $path ) ) {
+		return false;
+	}
+
 	$length        = strlen( $data );
 	$expected_hash = hash( 'sha256', $data );
 
@@ -541,9 +571,14 @@ function write_to_stat_backed_path( string $path, string $data, bool $record = f
  * @param string $path File path or stream URL.
  * @return bool True only when the file is confirmed gone: a client-backed path
  *              is deleted through the S3 client and then looked up, and any
- *              other path must no longer exist after `wp_delete_file()`.
+ *              other path must no longer exist after `wp_delete_file()`. An
+ *              unsupported `s3://` path is never deleted, so this is false.
  */
 function delete( string $path ) : bool {
+	if ( is_unsupported_s3_path( $path ) ) {
+		return false;
+	}
+
 	if ( is_client_backed( $path ) ) {
 		$location = parse_s3_path( $path );
 
@@ -748,13 +783,18 @@ function download_s3_object( string $source, string $destination ) : bool {
  * `hm_media_pii_cleaner_s3_acl_params` filter says otherwise. A local
  * destination is filled through a sibling temporary path and renamed into
  * place, without loading the file into memory, and any other stream
- * destination is copied to directly.
+ * destination is copied to directly. Nothing is copied from or to an
+ * unsupported `s3://` path.
  *
  * @param string $source      Source file path.
  * @param string $destination Destination file path.
  * @return bool Whether the destination was committed and verified.
  */
 function copy_private( string $source, string $destination ) : bool {
+	if ( is_unsupported_s3_path( $source ) || is_unsupported_s3_path( $destination ) ) {
+		return false;
+	}
+
 	if ( is_client_backed( $source ) ) {
 		return is_client_backed( $destination ) ? copy_s3_object( $source, $destination ) : download_s3_object( $source, $destination );
 	}
@@ -808,13 +848,18 @@ function copy_private( string $source, string $destination ) : bool {
  * Two local paths are moved with a rename, which needs no read access to the
  * file. Any other move, or a rename that fails, such as one across
  * filesystems, copies the file with `copy_private()` and deletes the source
- * once the copy is verified.
+ * once the copy is verified. Nothing is moved from or to an unsupported `s3://`
+ * path.
  *
  * @param string $source      Source file path.
  * @param string $destination Destination file path.
  * @return bool Whether the destination was committed and the source is confirmed gone.
  */
 function move_private( string $source, string $destination ) : bool {
+	if ( is_unsupported_s3_path( $source ) || is_unsupported_s3_path( $destination ) ) {
+		return false;
+	}
+
 	if ( is_local_path( $source ) && is_local_path( $destination ) && rename( $source, $destination ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
 		clearstatcache( true, $source );
 		clearstatcache( true, $destination );
