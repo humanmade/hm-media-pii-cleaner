@@ -91,6 +91,14 @@ namespace HM\MediaPiiCleaner\Tests\Stubs {
 		}
 
 		public function url_stat( string $path, int $flags ) : array|false {
+			// S3 Uploads stats any path without a file extension as an empty directory, without asking S3.
+			if ( '' === pathinfo( $path, PATHINFO_EXTENSION ) ) {
+				return [
+					'mode' => 040777,
+					'size' => 0,
+				];
+			}
+
 			$body = self::$objects[ substr( $path, 5 ) ] ?? null;
 
 			return null === $body ? false : [

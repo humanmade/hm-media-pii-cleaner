@@ -6,6 +6,8 @@ use Aws\CommandInterface;
 use Aws\Result;
 use Brain\Monkey\Functions;
 use HM\MediaPiiCleaner\Files;
+use HM\MediaPiiCleaner\Images;
+use HM\MediaPiiCleaner\Limits;
 use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Tests\Stubs\FakeS3StreamWrapper;
 use HM\MediaPiiCleaner\Tests\Stubs\S3Mock;
@@ -134,6 +136,57 @@ class StorageBackendClientTest extends StorageBackendTestCase {
 
 	public function test_an_s3_path_is_client_backed() : void {
 		$this->assertTrue( Storage\is_client_backed( $this->path( 'uploads/doc.pdf' ) ) );
+	}
+
+	/**
+	 * The sample PNG with a text chunk after its header.
+	 */
+	private function png_with_text_chunk() : string {
+		$png   = (string) file_get_contents( dirname( __DIR__ ) . '/fixtures/playground/sample-graphic.png' );
+		$chunk = "Author\x00Jane Doe";
+
+		return substr( $png, 0, 33 ) . pack( 'N', strlen( $chunk ) ) . 'tEXt' . $chunk . "\x00\x00\x00\x00" . substr( $png, 33 );
+	}
+
+	public function test_a_key_without_an_extension_is_read_at_its_real_size() : void {
+		$path = $this->path( 'uploads/2026/01/photo' );
+		$png  = $this->png_with_text_chunk();
+		$this->seed( $path, $png );
+
+		$this->assertSame( 0, filesize( $path ), 'The stream wrapper stats a key without an extension as an empty directory.' );
+		$this->assertSame( strlen( $png ), Storage\size( $path ) );
+		$this->s3_history->clear();
+
+		$this->assertSame( $png, Limits\read_file( $path, 'image/png' ) );
+		$this->assertSame( [ 'HeadObject' ], $this->s3_command_names(), 'The size comes from one HeadObject.' );
+	}
+
+	public function test_a_sanitizer_processes_a_key_without_an_extension() : void {
+		$path = $this->path( 'uploads/2026/01/photo' );
+		$png  = $this->png_with_text_chunk();
+		$this->seed( $path, $png );
+		Functions\when( 'get_attached_file' )->justReturn( $path );
+		Functions\when( 'get_post_mime_type' )->justReturn( 'image/png' );
+
+		Images\sanitize_png_attachment( $this->attachment_id, [] );
+
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_SANITIZED, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ], $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] ?? '' );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta );
+		$this->assertStringNotContainsString( 'Jane Doe', (string) $this->body( $path ) );
+		$this->assertNotSame( $png, $this->body( $path ) );
+	}
+
+	public function test_the_size_is_unknown_when_the_object_cannot_be_measured() : void {
+		$path = $this->path( 'uploads/2026/01/photo' );
+		$this->seed( $path, 'bytes' );
+		$this->make_unknown();
+
+		$this->assertNull( Storage\size( $path ) );
+		$this->assertNull( Storage\size( 's3://bucket' ) );
+
+		$this->expectException( \RuntimeException::class );
+		$this->expectExceptionMessage( 'Unable to determine the attachment file size.' );
+		Limits\assert_file_processable( $path, 'image/png' );
 	}
 
 	public function test_state_is_unknown_when_the_file_cannot_be_confirmed() : void {

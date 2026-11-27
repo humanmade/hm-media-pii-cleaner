@@ -172,6 +172,51 @@ function state( string $path ) : string {
 }
 
 /**
+ * Get a file's size in bytes.
+ *
+ * A client-backed path asks the object store with a `headObject` request, as
+ * S3 Uploads' stream wrapper reports a key without a file extension as a
+ * directory of size 0. An unsupported `s3://` path has no size. Any other path
+ * trusts `filesize()`.
+ *
+ * @param string $path File path or stream URL.
+ * @return int|null Size in bytes, or null when it can't be determined.
+ */
+function size( string $path ) : ?int {
+	if ( is_unsupported_s3_path( $path ) ) {
+		return null;
+	}
+
+	if ( is_client_backed( $path ) ) {
+		$location = parse_s3_path( $path );
+
+		if ( null === $location ) {
+			return null;
+		}
+
+		try {
+			$head = s3_client()->headObject(
+				[
+					'Bucket' => $location[0],
+					'Key'    => $location[1],
+				]
+			);
+		} catch ( \Throwable $error ) {
+			return null;
+		}
+
+		$length = $head['ContentLength'] ?? null;
+
+		return is_numeric( $length ) && $length >= 0 ? (int) $length : null;
+	}
+
+	clearstatcache( true, $path );
+	$size = filesize( $path );
+
+	return false === $size ? null : $size;
+}
+
+/**
  * Headers `put_s3_object()` copies from an existing object when it replaces it.
  *
  * @return string[]

@@ -7,6 +7,8 @@
 
 namespace HM\MediaPiiCleaner\Limits;
 
+use HM\MediaPiiCleaner\Storage;
+
 /**
  * List every MIME type this plugin has a sanitizer for.
  *
@@ -196,9 +198,8 @@ function size_error( int $size, string $mime, ?int $memory_limit_bytes = null, ?
  * @throws \RuntimeException When the file size is unavailable or over budget.
  */
 function assert_file_processable( string $path, string $mime ) : int {
-	clearstatcache( true, $path );
-	$size = filesize( $path );
-	if ( false === $size ) {
+	$size = Storage\size( $path );
+	if ( null === $size ) {
 		throw new \RuntimeException( 'Unable to determine the attachment file size.' );
 	}
 
@@ -227,9 +228,9 @@ function assert_data_processable( string $data, string $mime ) : void {
 /**
  * Read a file without ever consuming more than its current processing budget.
  *
- * The stat check gives a useful early error, while the capped stream read also
- * protects against a file that changes between the stat and the read. The bytes
- * read must be as many as the stat reported, so a streamed read that ends early
+ * The size check gives a useful early error, while the capped stream read also
+ * protects against a file that changes between the check and the read. The bytes
+ * read must be as many as the size reported, so a streamed read that ends early
  * is never returned as the whole file.
  *
  * @param string $path File path.
