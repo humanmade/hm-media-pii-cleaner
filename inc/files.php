@@ -126,6 +126,10 @@ function is_quarantined( int $attachment_id ) : bool {
  * or delete that isn't confirmed. A later run tries again, and skips files an
  * earlier run already moved.
  *
+ * A client-backed (`s3://`) quarantine directory is a key prefix, so it is
+ * never created, and its files keep their basenames: they share one directory,
+ * where basenames are unique.
+ *
  * If the quarantine directory can't be created, stat-backed public files are
  * deleted without a copy: leaving a known unsafe file at its uploads URL is
  * worse than requiring restoration from a backup. Client-backed objects are
@@ -180,8 +184,9 @@ function quarantine_attachment( int $attachment_id ) : array {
 		? HM_MEDIA_PII_CLEANER_QUARANTINE_DIR
 		: dirname( ABSPATH ) . '/hm-media-pii-cleaner-quarantine';
 	$directory      = trailingslashit( $base_directory ) . $attachment_id;
+	$client_backed  = Storage\is_client_backed( $directory );
 
-	if ( ! wp_mkdir_p( $directory ) ) {
+	if ( ! $client_backed && ! wp_mkdir_p( $directory ) ) {
 		foreach ( $paths as $path ) {
 			if ( Storage\is_client_backed( $path ) ) {
 				return [
@@ -198,11 +203,15 @@ function quarantine_attachment( int $attachment_id ) : array {
 		return $result;
 	}
 
-	@chmod( $base_directory, 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantine must not be world-readable; a failure here is non-fatal.
-	@chmod( $directory, 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantine must not be world-readable; a failure here is non-fatal.
+	if ( ! $client_backed ) {
+		@chmod( $base_directory, 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantine must not be world-readable; a failure here is non-fatal.
+		@chmod( $directory, 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantine must not be world-readable; a failure here is non-fatal.
+	}
 
 	foreach ( $paths as $path ) {
-		$destination = $directory . '/' . wp_unique_filename( $directory, wp_basename( $path ) );
+		$destination = $client_backed
+			? trailingslashit( $directory ) . wp_basename( $path )
+			: $directory . '/' . wp_unique_filename( $directory, wp_basename( $path ) );
 
 		if ( ! Storage\move_private( $path, $destination ) ) {
 			return [

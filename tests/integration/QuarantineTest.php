@@ -83,6 +83,54 @@ class QuarantineTest extends IntegrationTestCase {
 		}
 	}
 
+	public function test_a_key_without_an_extension_is_quarantined_without_core_choosing_a_name() : void {
+		$key   = 'uploads/2026/01/photo';
+		$bytes = random_bytes( 1024 );
+		$this->seed( $key, $bytes, [ 'ACL' => 'public-read' ] );
+		Functions\when( 'get_attached_file' )->justReturn( $this->url( $key ) );
+		Functions\when( 'wp_get_attachment_metadata' )->justReturn( [] );
+
+		$calls = new \stdClass();
+		$calls->count = 0;
+		Functions\when( 'wp_mkdir_p' )->alias(
+			static function () use ( $calls ) : bool {
+				++$calls->count;
+
+				return true;
+			}
+		);
+		// The loop in core's wp_unique_filename(), which has no bound. The wrapper says every path without an extension exists, so it never ends.
+		Functions\when( 'wp_unique_filename' )->alias(
+			static function ( string $directory, string $filename ) use ( $calls ) : string {
+				++$calls->count;
+				$number = '';
+				$loops  = 0;
+
+				while ( file_exists( $directory . '/' . $filename ) ) {
+					if ( ++$loops > 1000 ) {
+						throw new \LogicException( 'wp_unique_filename() would loop forever on an s3:// path without an extension.' );
+					}
+
+					$new_number = (int) $number + 1;
+					$filename   = '' === (string) $number ? "{$filename}-{$new_number}" : str_replace( [ "-{$number}", "{$number}" ], "-{$new_number}", $filename );
+					$number     = $new_number;
+				}
+
+				return $filename;
+			}
+		);
+
+		$result = Files\quarantine_attachment( self::ATTACHMENT_ID );
+		$this->assert_no_acl_and_grants_together();
+
+		$this->assertTrue( $result['ok'], $result['detail'] );
+		$this->assertSame( 0, $calls->count, 'Core is not asked to create the directory or pick a name.' );
+		$this->assertSame( $this->url( 'quarantine/' . self::ATTACHMENT_ID ), $this->meta[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
+		$this->assertSame( 404, $this->head_status( $key ), 'The public file is gone.' );
+		$this->assertSame( hash( 'sha256', $bytes ), hash( 'sha256', (string) $this->body( 'quarantine/4242/photo' ) ), 'The quarantined file holds the original bytes under its own name.' );
+		$this->assertCount( 1, $this->grants( 'quarantine/4242/photo' ), 'The quarantined file is readable by its owner only.' );
+	}
+
 	public function test_a_second_run_finds_the_attachment_already_quarantined() : void {
 		$key = 'uploads/2026/01/report.pdf';
 		$this->seed( $key, 'bytes', [ 'ACL' => 'public-read' ] );
