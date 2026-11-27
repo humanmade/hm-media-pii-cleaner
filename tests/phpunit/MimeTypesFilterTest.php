@@ -4,14 +4,32 @@ namespace HM\MediaPiiCleaner\Tests;
 
 use Brain\Monkey\Filters;
 use Brain\Monkey\Functions;
+use HM\MediaPiiCleaner\Cli;
 use HM\MediaPiiCleaner\Dispatcher;
 use HM\MediaPiiCleaner\Images;
 use HM\MediaPiiCleaner\Limits;
+use HM\MediaPiiCleaner\Tests\Stubs\FakeWpdb;
 
 /**
  * The `hm_media_pii_cleaner_mime_types` filter: which content types are processed.
  */
 class MimeTypesFilterTest extends TestCase {
+
+	private $previous_wpdb;
+
+	private FakeWpdb $wpdb;
+
+	protected function setUp() : void {
+		parent::setUp();
+		$this->previous_wpdb = $GLOBALS['wpdb'] ?? null;
+		$this->wpdb          = new FakeWpdb();
+		$GLOBALS['wpdb']     = $this->wpdb;
+	}
+
+	protected function tearDown() : void {
+		$GLOBALS['wpdb'] = $this->previous_wpdb;
+		parent::tearDown();
+	}
 
 	private function only_pdf() : void {
 		Filters\expectApplied( 'hm_media_pii_cleaner_mime_types' )->andReturn( [ 'application/pdf' ] );
@@ -84,6 +102,107 @@ class MimeTypesFilterTest extends TestCase {
 		} finally {
 			unlink( $path );
 		}
+	}
+
+	public function test_cli_walk_queries_only_enabled_types() : void {
+		Filters\expectApplied( 'hm_media_pii_cleaner_mime_types' )->andReturn( [ 'image/gif' ] );
+		Functions\when( '_prime_post_caches' )->justReturn( null );
+		Functions\when( 'clean_attachment_cache' )->justReturn( null );
+		Functions\when( 'get_post_meta' )->justReturn( '' );
+		Functions\when( 'get_post' )->alias( fn( $id ) => (object) $this->wpdb->rows[ $id ] );
+		$this->wpdb->rows = [
+			1 => [ 'ID' => 1, 'post_status' => 'inherit', 'post_mime_type' => 'image/jpeg' ],
+			2 => [ 'ID' => 2, 'post_status' => 'inherit', 'post_mime_type' => 'image/gif' ],
+		];
+		$visited = [];
+
+		Cli\walk_attachments( [], [ 'all' => true ], [ 'image/jpeg', 'image/gif' ], function ( $post ) use ( &$visited ) { $visited[] = $post->ID; }, null, true );
+
+		$this->assertSame( [ 2 ], $visited );
+		$this->assertStringContainsString( "post_mime_type IN ( 'image/gif' )", $this->wpdb->sql[0] );
+	}
+
+	public function test_cli_walk_warns_and_stops_when_every_type_is_disabled() : void {
+		$this->only_pdf();
+		$cli = \Mockery::mock( 'alias:WP_CLI' );
+		$cli->shouldReceive( 'warning' )->once()->with( \Mockery::pattern( '/disabled/' ) );
+
+		Cli\walk_attachments( [], [ 'all' => true ], 'image/gif', static function () {}, null, true );
+
+		$this->assertSame( [], $this->wpdb->sql );
+	}
+
+	public function test_cli_walk_skips_explicit_ids_of_a_disabled_type() : void {
+		$this->only_pdf();
+		$cli = \Mockery::mock( 'alias:WP_CLI' );
+		$cli->shouldReceive( 'warning' )->once()->with( \Mockery::pattern( '/#7: .*disabled/' ) );
+		Functions\expect( 'get_post' )->with( 7 )->once()->andReturn( (object) [ 'ID' => 7, 'post_type' => 'attachment', 'post_mime_type' => 'image/gif' ] );
+		$visited = [];
+
+		Cli\walk_attachments( [ '7' ], [], 'image/gif', static function ( $post ) use ( &$visited ) { $visited[] = $post->ID; }, null, true );
+
+		$this->assertSame( [], $visited );
+	}
+
+	public function test_status_report_style_walk_ignores_the_filter() : void {
+		$this->only_pdf();
+		Functions\when( '_prime_post_caches' )->justReturn( null );
+		Functions\when( 'clean_attachment_cache' )->justReturn( null );
+		Functions\when( 'get_post' )->alias( fn( $id ) => (object) $this->wpdb->rows[ $id ] );
+		$this->wpdb->rows = [ 2 => [ 'ID' => 2, 'post_status' => 'inherit', 'post_mime_type' => 'image/gif' ] ];
+		$visited          = [];
+
+		Cli\walk_attachments( [], [ 'all' => true, 'force' => true ], [ 'image/gif' ], function ( $post ) use ( &$visited ) { $visited[] = $post->ID; } );
+
+		$this->assertSame( [ 2 ], $visited );
+	}
+
+	public function test_sanitize_all_only_walks_enabled_types() : void {
+		Filters\expectApplied( 'hm_media_pii_cleaner_mime_types' )->andReturn( [ 'image/gif' ] );
+		Functions\when( '_prime_post_caches' )->justReturn( null );
+		Functions\when( 'clean_attachment_cache' )->justReturn( null );
+		Functions\when( 'get_post_meta' )->justReturn( '' );
+		Functions\when( 'get_attached_file' )->justReturn( '/uploads/missing.gif' );
+		Functions\when( 'get_post' )->alias( fn( $id ) => new \WP_Post( $this->wpdb->rows[ $id ] ) );
+		$this->wpdb->rows = [
+			1 => [ 'ID' => 1, 'post_status' => 'inherit', 'post_mime_type' => 'application/pdf' ],
+			2 => [ 'ID' => 2, 'post_status' => 'inherit', 'post_mime_type' => 'image/gif' ],
+			3 => [ 'ID' => 3, 'post_status' => 'inherit', 'post_mime_type' => 'image/jpeg' ],
+		];
+		$logged = [];
+		$cli    = \Mockery::mock( 'alias:WP_CLI' );
+		$cli->shouldReceive( 'log' )->andReturnUsing( static function ( string $line ) use ( &$logged ) : void {
+			$logged[] = $line;
+		} );
+
+		( new Cli\Command() )->sanitize_all( [], [ 'dry-run' => true ] );
+
+		$this->assertContains( '== GIF', $logged );
+		$this->assertContains( '#2: would mark unavailable: ' . HM_MEDIA_PII_CLEANER_UNAVAILABLE_DETAIL, $logged );
+		$this->assertContains( '== PDF (disabled by the hm_media_pii_cleaner_mime_types filter, skipped)', $logged );
+		$this->assertContains( '== JPEG/PNG/WebP (disabled by the hm_media_pii_cleaner_mime_types filter, skipped)', $logged );
+		$this->assertCount( 1, $this->wpdb->sql );
+		$this->assertStringContainsString( "post_mime_type IN ( 'image/gif' )", $this->wpdb->sql[0] );
+	}
+
+	public function test_sanitize_all_dry_run_skips_a_flagged_attachment_whose_file_is_gone() : void {
+		Functions\when( '_prime_post_caches' )->justReturn( null );
+		Functions\when( 'clean_attachment_cache' )->justReturn( null );
+		Functions\when( 'get_post_meta' )->alias(
+			static fn( int $id, string $key ) : string => HM_MEDIA_PII_CLEANER_STATUS_META === $key ? 'flagged' : '/private/quarantine/2'
+		);
+		Functions\when( 'get_attached_file' )->justReturn( '/uploads/moved-to-quarantine.gif' );
+		Functions\when( 'get_post' )->alias( fn( $id ) => new \WP_Post( $this->wpdb->rows[ $id ] ) );
+		$this->wpdb->rows = [ 2 => [ 'ID' => 2, 'post_status' => 'inherit', 'post_mime_type' => 'image/gif' ] ];
+		$logged           = [];
+		$cli              = \Mockery::mock( 'alias:WP_CLI' );
+		$cli->shouldReceive( 'log' )->andReturnUsing( static function ( string $line ) use ( &$logged ) : void {
+			$logged[] = $line;
+		} );
+
+		( new Cli\Command() )->sanitize_all( [], [ 'dry-run' => true ] );
+
+		$this->assertContains( '#2: would skip: Attachment file not found; the attachment is already flagged, so its status is left unchanged.', $logged );
 	}
 
 	public function test_metadata_write_filter_leaves_a_disabled_type_untouched() : void {

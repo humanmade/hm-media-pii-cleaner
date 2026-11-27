@@ -114,8 +114,12 @@ class UnavailableStatusTest extends TestCase {
 		Functions\when( '_n' )->alias(
 			static fn( string $single, string $plural, int $number ) : string => 1 === $number ? $single : $plural
 		);
+		$post_statuses = [];
+		Functions\when( 'get_post_stati' )->justReturn( [ 'publish' => 'publish', 'inherit' => 'inherit', 'trash' => 'trash' ] );
 		Functions\when( 'get_posts' )->alias(
-			static function ( array $args ) : array {
+			static function ( array $args ) use ( &$post_statuses ) : array {
+				$post_statuses[] = $args['post_status'];
+
 				return [ HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE ] === $args['meta_query'][0]['value'] ? [ 1, 2 ] : [];
 			}
 		);
@@ -127,6 +131,7 @@ class UnavailableStatusTest extends TestCase {
 		$this->assertStringContainsString( 'notice-info', $html );
 		$this->assertStringContainsString( '2 files were not available to sanitize', $html );
 		$this->assertStringNotContainsString( 'notice-warning', $html );
+		$this->assertSame( [ 'publish', 'inherit', 'trash' ], array_values( $post_statuses[0] ), 'The notice looks at every post status.' );
 	}
 
 	public function test_pdf_with_missing_file_is_unavailable_not_flagged() : void {

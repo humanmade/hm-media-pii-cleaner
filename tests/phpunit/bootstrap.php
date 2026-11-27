@@ -10,6 +10,7 @@
 // WP class/function stubs — must load before autoloader so Brain\Monkey
 // cannot redefine the pure helpers (__, esc_html, etc.) we stub here.
 require_once __DIR__ . '/Stubs/WPStubs.php';
+require_once __DIR__ . '/Stubs/FakeWpdb.php';
 
 require_once __DIR__ . '/../../vendor/autoload.php';
 
@@ -21,6 +22,7 @@ require_once $plugin_dir . '/inc/constants.php';
 require_once $plugin_dir . '/inc/fields.php';
 require_once $plugin_dir . '/inc/cli/helpers.php';
 require_once $plugin_dir . '/inc/cli/class-results.php';
+require_once $plugin_dir . '/inc/cli/class-command.php';
 require_once $plugin_dir . '/inc/limits.php';
 require_once $plugin_dir . '/inc/storage.php';
 require_once $plugin_dir . '/inc/files.php';

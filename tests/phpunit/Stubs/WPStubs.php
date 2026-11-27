@@ -39,6 +39,21 @@ if ( ! class_exists( \WP_Error::class ) ) {
 	}
 }
 
+if ( ! class_exists( \WP_Post::class ) ) {
+	#[\AllowDynamicProperties]
+	class WP_Post {
+		public function __construct( array $row = [] ) {
+			foreach ( $row as $key => $value ) {
+				$this->$key = $value;
+			}
+		}
+	}
+}
+
+if ( ! class_exists( \WP_CLI_Command::class ) ) {
+	class WP_CLI_Command {}
+}
+
 // -------------------------------------------------------------------------
 // WordPress pure helper functions (no mocking needed — deterministic).
 // -------------------------------------------------------------------------
@@ -76,6 +91,12 @@ if ( ! function_exists( 'esc_url_raw' ) ) {
 if ( ! function_exists( 'sanitize_text_field' ) ) {
 	function sanitize_text_field( string $str ) : string {
 		return trim( strip_tags( $str ) );
+	}
+}
+
+if ( ! function_exists( 'sanitize_key' ) ) {
+	function sanitize_key( string $key ) : string {
+		return preg_replace( '/[^a-z0-9_\-]/', '', strtolower( $key ) );
 	}
 }
 

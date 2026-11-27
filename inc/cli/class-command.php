@@ -2,13 +2,13 @@
 /**
  * WP-CLI commands for auditing and remediating existing attachments:
  *
- *   wp hm-media-pii-cleaner sanitize-all   [--include-videos] [--force] [--dry-run] [--report=<path>]
- *   wp hm-media-pii-cleaner sanitize-pdfs  [<id>...] [--all] [--force] [--dry-run] [--report=<path>]
- *   wp hm-media-pii-cleaner sanitize-gifs  [<id>...] [--all] [--force] [--dry-run] [--report=<path>]
- *   wp hm-media-pii-cleaner sanitize-svgs  [<id>...] [--all] [--force] [--dry-run] [--report=<path>]
- *   wp hm-media-pii-cleaner sanitize-videos [<id>...] [--all] [--force] [--dry-run] [--report=<path>]
- *   wp hm-media-pii-cleaner sanitize-ooxml [<id>...] [--all] [--force] [--dry-run] [--report=<path>]
- *   wp hm-media-pii-cleaner verify-images  [<id>...] [--all] [--force] [--dry-run] [--report=<path>]
+ *   wp hm-media-pii-cleaner sanitize-all   [--include-videos] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
+ *   wp hm-media-pii-cleaner sanitize-pdfs  [<id>...] [--all] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
+ *   wp hm-media-pii-cleaner sanitize-gifs  [<id>...] [--all] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
+ *   wp hm-media-pii-cleaner sanitize-svgs  [<id>...] [--all] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
+ *   wp hm-media-pii-cleaner sanitize-videos [<id>...] [--all] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
+ *   wp hm-media-pii-cleaner sanitize-ooxml [<id>...] [--all] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
+ *   wp hm-media-pii-cleaner verify-images  [<id>...] [--all] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
  *   wp hm-media-pii-cleaner set-status <id> <status> [--detail=<text>]
  *   wp hm-media-pii-cleaner status-report [--format=<all|pdf|image|video|ooxml>] [--output=<path>]
  *
@@ -46,6 +46,9 @@ class Command extends \WP_CLI_Command {
 	 *
 	 * [--force]
 	 * : Also re-process attachments already marked "sanitized".
+	 *
+	 * [--post_status=<csv>]
+	 * : Only process attachments with these post statuses, for example publish,draft, or any for every status. Default: every status, including trash.
 	 *
 	 * [--dry-run]
 	 * : Report the outcome per file without writing to disk or persisting status.
@@ -108,6 +111,9 @@ class Command extends \WP_CLI_Command {
 	 * [--force]
 	 * : With --all, also re-process attachments already marked "sanitized".
 	 *
+	 * [--post_status=<csv>]
+	 * : With --all, only process attachments with these post statuses, for example publish,draft, or any for every status. Default: every status, including trash.
+	 *
 	 * [--dry-run]
 	 * : Report the outcome per file without writing to disk or persisting status.
 	 *
@@ -142,6 +148,9 @@ class Command extends \WP_CLI_Command {
 	 * [--force]
 	 * : With --all, also re-process attachments already marked "sanitized".
 	 *
+	 * [--post_status=<csv>]
+	 * : With --all, only process attachments with these post statuses, for example publish,draft, or any for every status. Default: every status, including trash.
+	 *
 	 * [--dry-run]
 	 * : Report without writing to disk or persisting status.
 	 *
@@ -175,6 +184,9 @@ class Command extends \WP_CLI_Command {
 	 * [--force]
 	 * : With --all, also re-process attachments already marked "sanitized".
 	 *
+	 * [--post_status=<csv>]
+	 * : With --all, only process attachments with these post statuses, for example publish,draft, or any for every status. Default: every status, including trash.
+	 *
 	 * [--dry-run]
 	 * : Report without writing to disk or persisting status.
 	 *
@@ -207,6 +219,9 @@ class Command extends \WP_CLI_Command {
 	 *
 	 * [--force]
 	 * : With --all, also re-process attachments already marked "sanitized".
+	 *
+	 * [--post_status=<csv>]
+	 * : With --all, only process attachments with these post statuses, for example publish,draft, or any for every status. Default: every status, including trash.
 	 *
 	 * [--dry-run]
 	 * : Report without writing to disk or persisting status.
@@ -244,6 +259,9 @@ class Command extends \WP_CLI_Command {
 	 * [--force]
 	 * : With --all, also re-process attachments already marked "sanitized".
 	 *
+	 * [--post_status=<csv>]
+	 * : With --all, only process attachments with these post statuses, for example publish,draft, or any for every status. Default: every status, including trash.
+	 *
 	 * [--dry-run]
 	 * : Report without writing to disk or persisting status.
 	 *
@@ -277,6 +295,9 @@ class Command extends \WP_CLI_Command {
 	 *
 	 * [--force]
 	 * : With --all, also re-process attachments already marked "sanitized".
+	 *
+	 * [--post_status=<csv>]
+	 * : With --all, only process attachments with these post statuses, for example publish,draft, or any for every status. Default: every status, including trash.
 	 *
 	 * [--dry-run]
 	 * : Report without writing to disk or persisting status.

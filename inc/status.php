@@ -192,7 +192,7 @@ function find_attachments_with_status( array $statuses ) : array {
 	return get_posts(
 		[
 			'post_type'      => 'attachment',
-			'post_status'    => 'inherit',
+			'post_status'    => get_post_stati(),
 			'posts_per_page' => 20,
 			// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- small, capped (posts_per_page: 20) admin-notice query, not a hot path.
 			'meta_query'     => [
