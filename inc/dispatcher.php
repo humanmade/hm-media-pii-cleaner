@@ -29,6 +29,7 @@ function bootstrap() {
 /**
  * Sanitize image formats EWWW processes before its upload-time callbacks.
  * PDFs and formats EWWW does not optimize remain on the priority-20 pass.
+ * Types left out by the `hm_media_pii_cleaner_mime_types` filter are skipped.
  *
  * @param array $metadata      Attachment metadata, per wp_generate_attachment_metadata.
  * @param int   $attachment_id Attachment post ID.
@@ -54,9 +55,10 @@ function sanitize_images_before_ewww( array $metadata, int $attachment_id ) : ar
  * @return array
  */
 function reject_unsafe_upload( array $file ) : array {
-	$mime = (string) ( $file['type'] ?? '' );
+	$mime    = (string) ( $file['type'] ?? '' );
+	$enabled = Limits\is_enabled_mime( $mime );
 
-	if ( Limits\is_covered_mime( $mime ) ) {
+	if ( $enabled ) {
 		$size = false;
 		if ( isset( $file['tmp_name'] ) && is_file( $file['tmp_name'] ) ) {
 			clearstatcache( true, $file['tmp_name'] );
@@ -78,7 +80,7 @@ function reject_unsafe_upload( array $file ) : array {
 		}
 	}
 
-	if ( HM_MEDIA_PII_CLEANER_PDF_MIME !== $mime ) {
+	if ( HM_MEDIA_PII_CLEANER_PDF_MIME !== $mime || ! $enabled ) {
 		return $file;
 	}
 
@@ -97,14 +99,21 @@ function reject_unsafe_upload( array $file ) : array {
 
 /**
  * Route a newly-generated attachment's metadata to the matching sanitizer.
+ * Attachments of a type left out by the `hm_media_pii_cleaner_mime_types`
+ * filter are returned untouched and get no status.
  *
  * @param array $metadata      Attachment metadata, per wp_generate_attachment_metadata.
  * @param int   $attachment_id Attachment post ID.
  * @return array
  */
 function sanitize_and_verify( array $metadata, int $attachment_id ) : array {
-	$metadata = Images\filter_attachment_metadata( $metadata );
 	$mime = get_post_mime_type( $attachment_id );
+
+	if ( ! Limits\is_enabled_mime( (string) $mime ) ) {
+		return $metadata;
+	}
+
+	$metadata = Images\filter_attachment_metadata( $metadata );
 
 	switch ( $mime ) {
 		case 'image/jpeg':

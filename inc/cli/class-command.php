@@ -67,18 +67,25 @@ class Command extends \WP_CLI_Command {
 		$assoc_args = [ 'all' => true ] + $assoc_args;
 
 		$types = [
-			'PDF'           => 'walk_pdfs',
-			'GIF'           => 'walk_gifs',
-			'SVG'           => 'walk_svgs',
-			'OOXML'         => 'walk_ooxml',
-			'JPEG/PNG/WebP' => 'walk_images',
+			'PDF'           => [ 'walk_pdfs', 'pdf' ],
+			'GIF'           => [ 'walk_gifs', 'gifs' ],
+			'SVG'           => [ 'walk_svgs', 'svgs' ],
+			'OOXML'         => [ 'walk_ooxml', 'ooxml' ],
+			'JPEG/PNG/WebP' => [ 'walk_images', 'images' ],
 		];
 
 		if ( isset( $assoc_args['include-videos'] ) ) {
-			$types['Video'] = 'walk_videos';
+			$types['Video'] = [ 'walk_videos', 'videos' ];
 		}
 
-		foreach ( $types as $label => $method ) {
+		$enabled = Limits\enabled_mime_types();
+
+		foreach ( $types as $label => [ $method, $type ] ) {
+			if ( [] === array_intersect( self::mime_types_for( $type ), $enabled ) ) {
+				\WP_CLI::log( sprintf( '== %s (disabled by the hm_media_pii_cleaner_mime_types filter, skipped)', $label ) );
+				continue;
+			}
+
 			\WP_CLI::log( sprintf( '== %s', $label ) );
 			$this->$method( [], $assoc_args, $dry_run, $results );
 		}
@@ -389,6 +396,23 @@ class Command extends \WP_CLI_Command {
 	}
 
 	/**
+	 * MIME types handled by one of the per-format commands.
+	 *
+	 * @param string $type One of pdf, images, gifs, svgs, videos or ooxml.
+	 * @return string[]
+	 */
+	private static function mime_types_for( string $type ) : array {
+		return match ( $type ) {
+			'pdf'    => [ HM_MEDIA_PII_CLEANER_PDF_MIME ],
+			'images' => [ 'image/jpeg', 'image/png', 'image/webp' ],
+			'gifs'   => [ 'image/gif' ],
+			'svgs'   => [ 'image/svg+xml' ],
+			'videos' => HM_MEDIA_PII_CLEANER_VIDEO_MIMES,
+			'ooxml'  => HM_MEDIA_PII_CLEANER_OOXML_MIMES,
+		};
+	}
+
+	/**
 	 * Describe a dry run of an attachment whose main file is missing or can't be read.
 	 *
 	 * @param int    $attachment_id Attachment post ID.
@@ -417,7 +441,7 @@ class Command extends \WP_CLI_Command {
 		walk_attachments(
 			$args,
 			$assoc_args,
-			HM_MEDIA_PII_CLEANER_PDF_MIME,
+			self::mime_types_for( 'pdf' ),
 			static function ( \WP_Post $attachment ) use ( $dry_run, $results ) : void {
 				$id     = $attachment->ID;
 				$result = Pdf\sanitize_attachment( $id, $dry_run );
@@ -432,7 +456,8 @@ class Command extends \WP_CLI_Command {
 				);
 				\WP_CLI::log( sprintf( '#%d: %s — %s', $id, $result['ok'] ? 'sanitized' : $result['status'], $result['reason'] ) );
 			},
-			$results
+			$results,
+			true
 		);
 	}
 
@@ -448,7 +473,7 @@ class Command extends \WP_CLI_Command {
 		walk_attachments(
 			$args,
 			$assoc_args,
-			[ 'image/jpeg', 'image/png', 'image/webp' ],
+			self::mime_types_for( 'images' ),
 			static function ( \WP_Post $attachment ) use ( $dry_run, $results ) : void {
 				$id   = $attachment->ID;
 				$mime = $attachment->post_mime_type;
@@ -485,7 +510,8 @@ class Command extends \WP_CLI_Command {
 				);
 				\WP_CLI::log( sprintf( '#%d (%s): %s — %s', $id, $mime, $status, $reason ) );
 			},
-			$results
+			$results,
+			true
 		);
 	}
 
@@ -501,7 +527,7 @@ class Command extends \WP_CLI_Command {
 		walk_attachments(
 			$args,
 			$assoc_args,
-			'image/gif',
+			self::mime_types_for( 'gifs' ),
 			static function ( \WP_Post $attachment ) use ( $dry_run, $results ) : void {
 				$id = $attachment->ID;
 				if ( $dry_run ) {
@@ -538,7 +564,8 @@ class Command extends \WP_CLI_Command {
 				);
 				\WP_CLI::log( sprintf( '#%d: %s', $id, $outcome ) );
 			},
-			$results
+			$results,
+			true
 		);
 	}
 
@@ -554,7 +581,7 @@ class Command extends \WP_CLI_Command {
 		walk_attachments(
 			$args,
 			$assoc_args,
-			'image/svg+xml',
+			self::mime_types_for( 'svgs' ),
 			static function ( \WP_Post $attachment ) use ( $dry_run, $results ) : void {
 				$id = $attachment->ID;
 				if ( $dry_run ) {
@@ -591,7 +618,8 @@ class Command extends \WP_CLI_Command {
 				);
 				\WP_CLI::log( sprintf( '#%d: %s', $id, $outcome ) );
 			},
-			$results
+			$results,
+			true
 		);
 	}
 
@@ -607,7 +635,7 @@ class Command extends \WP_CLI_Command {
 		walk_attachments(
 			$args,
 			$assoc_args,
-			HM_MEDIA_PII_CLEANER_VIDEO_MIMES,
+			self::mime_types_for( 'videos' ),
 			static function ( \WP_Post $attachment ) use ( $dry_run, $results ) : void {
 				$id = $attachment->ID;
 				if ( $dry_run ) {
@@ -644,7 +672,8 @@ class Command extends \WP_CLI_Command {
 				);
 				\WP_CLI::log( sprintf( '#%d: %s', $id, $outcome ) );
 			},
-			$results
+			$results,
+			true
 		);
 	}
 
@@ -660,7 +689,7 @@ class Command extends \WP_CLI_Command {
 		walk_attachments(
 			$args,
 			$assoc_args,
-			HM_MEDIA_PII_CLEANER_OOXML_MIMES,
+			self::mime_types_for( 'ooxml' ),
 			static function ( \WP_Post $attachment ) use ( $dry_run, $results ) : void {
 				$id = $attachment->ID;
 				if ( $dry_run ) {
@@ -697,7 +726,8 @@ class Command extends \WP_CLI_Command {
 				);
 				\WP_CLI::log( sprintf( '#%d: %s', $id, $outcome ) );
 			},
-			$results
+			$results,
+			true
 		);
 	}
 }

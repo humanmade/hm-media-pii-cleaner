@@ -90,7 +90,7 @@ class ReviewRegressionsTest extends TestCase {
 		Functions\when( 'is_multisite' )->justReturn( false );
 		Images\bootstrap();
 		$this->assertContains(
-			[ 'filter', 'wp_update_attachment_metadata', 'HM\\MediaPiiCleaner\\Images\\filter_attachment_metadata', 999, 1 ],
+			[ 'filter', 'wp_update_attachment_metadata', 'HM\\MediaPiiCleaner\\Images\\filter_attachment_metadata', 999, 2 ],
 			$GLOBALS['hm_test_registered_hooks']
 		);
 	}

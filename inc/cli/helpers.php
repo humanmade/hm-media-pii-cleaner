@@ -8,6 +8,7 @@
 
 namespace HM\MediaPiiCleaner\Cli;
 
+use HM\MediaPiiCleaner\Limits;
 use HM\MediaPiiCleaner\Status;
 
 /**
@@ -26,9 +27,13 @@ function bootstrap() {
  * @param string|array $mime_types MIME type(s) to filter by when --all is used.
  * @param callable     $callback   Called with each attachment's WP_Post.
  * @param Results|null $results    Optional tally for invalid explicit IDs.
+ * @param bool         $enabled_only Skip MIME types left out by the `hm_media_pii_cleaner_mime_types` filter.
  */
-function walk_attachments( array $args, array $assoc_args, $mime_types, callable $callback, ?Results $results = null ) : void {
+function walk_attachments( array $args, array $assoc_args, $mime_types, callable $callback, ?Results $results = null, bool $enabled_only = false ) : void {
 	global $wpdb;
+
+	$command_mimes = (array) $mime_types;
+	$mime_types    = $enabled_only ? array_values( array_intersect( $command_mimes, Limits\enabled_mime_types() ) ) : $command_mimes;
 
 	if ( ! empty( $args ) ) {
 		foreach ( array_chunk( array_unique( $args ), HM_MEDIA_PII_CLEANER_CLI_BATCH_SIZE ) as $batch ) {
@@ -38,8 +43,10 @@ function walk_attachments( array $args, array $assoc_args, $mime_types, callable
 				$reason = '';
 				if ( ! $attachment || 'attachment' !== $attachment->post_type ) {
 					$reason = 'Not a valid attachment ID.';
-				} elseif ( ! in_array( $attachment->post_mime_type, (array) $mime_types, true ) ) {
+				} elseif ( ! in_array( $attachment->post_mime_type, $command_mimes, true ) ) {
 					$reason = 'Attachment MIME type does not match this command: ' . $attachment->post_mime_type;
+				} elseif ( ! in_array( $attachment->post_mime_type, $mime_types, true ) ) {
+					$reason = 'Attachment MIME type is disabled by the hm_media_pii_cleaner_mime_types filter: ' . $attachment->post_mime_type;
 				}
 				if ( '' !== $reason ) {
 					\WP_CLI::warning( sprintf( '#%s: %s', $requested_id, $reason ) );
@@ -67,6 +74,11 @@ function walk_attachments( array $args, array $assoc_args, $mime_types, callable
 
 	if ( ! isset( $assoc_args['all'] ) ) {
 		\WP_CLI::error( 'Specify one or more attachment IDs, or pass --all.' );
+	}
+
+	if ( [] === $mime_types ) {
+		\WP_CLI::warning( 'Every MIME type for this command is disabled by the hm_media_pii_cleaner_mime_types filter; nothing to process.' );
+		return;
 	}
 
 	$query_args = [

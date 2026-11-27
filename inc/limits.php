@@ -8,21 +8,66 @@
 namespace HM\MediaPiiCleaner\Limits;
 
 /**
- * Is a MIME type processed by this plugin?
+ * List every MIME type this plugin has a sanitizer for.
+ *
+ * @return string[]
+ */
+function covered_mime_types() : array {
+	return [
+		...HM_MEDIA_PII_CLEANER_IMAGE_MIMES,
+		HM_MEDIA_PII_CLEANER_PDF_MIME,
+		...HM_MEDIA_PII_CLEANER_VIDEO_MIMES,
+		...HM_MEDIA_PII_CLEANER_OOXML_MIMES,
+	];
+}
+
+/**
+ * Is a MIME type one this plugin has a sanitizer for?
  *
  * @param string $mime MIME type.
  */
 function is_covered_mime( string $mime ) : bool {
-	return in_array(
-		$mime,
-		[
-			...HM_MEDIA_PII_CLEANER_IMAGE_MIMES,
-			HM_MEDIA_PII_CLEANER_PDF_MIME,
-			...HM_MEDIA_PII_CLEANER_VIDEO_MIMES,
-			...HM_MEDIA_PII_CLEANER_OOXML_MIMES,
-		],
-		true
-	);
+	return in_array( $mime, covered_mime_types(), true );
+}
+
+/**
+ * List the MIME types that are processed, after the `hm_media_pii_cleaner_mime_types`
+ * filter. Types the plugin has no sanitizer for are ignored.
+ *
+ * @return string[]
+ */
+function enabled_mime_types() : array {
+	$covered = covered_mime_types();
+
+	/**
+	 * Filter the MIME types this plugin processes.
+	 *
+	 * Uploads and CLI runs skip every type that is left out. Attachments of a
+	 * skipped type are not touched and get no status.
+	 *
+	 * @param string[] $types MIME types, by default every covered type.
+	 */
+	$types = apply_filters( 'hm_media_pii_cleaner_mime_types', $covered );
+
+	if ( ! is_array( $types ) ) {
+		_doing_it_wrong(
+			'hm_media_pii_cleaner_mime_types',
+			esc_html__( 'The filter must return an array. No MIME types will be processed.', 'hm-media-pii-cleaner' ),
+			'1.0.0'
+		);
+		return [];
+	}
+
+	return array_values( array_intersect( $covered, array_filter( $types, 'is_string' ) ) );
+}
+
+/**
+ * Is a MIME type processed, given the `hm_media_pii_cleaner_mime_types` filter?
+ *
+ * @param string $mime MIME type.
+ */
+function is_enabled_mime( string $mime ) : bool {
+	return in_array( $mime, enabled_mime_types(), true );
 }
 
 /**

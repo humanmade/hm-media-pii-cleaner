@@ -21,18 +21,25 @@ use HM\MediaPiiCleaner\Limits;
  */
 function bootstrap() {
 	enforce_ewww_metadata_policy();
-	add_filter( 'wp_update_attachment_metadata', __NAMESPACE__ . '\\filter_attachment_metadata', 999 );
+	add_filter( 'wp_update_attachment_metadata', __NAMESPACE__ . '\\filter_attachment_metadata', 999, 2 );
 }
 
 /**
  * Remove EXIF/IPTC copied into WordPress metadata before the file was cleaned.
  * WordPress exposes image_meta through the public REST media response.
  * Orientation is retained as an image-editor instruction, not authoring data.
+ * An attachment whose MIME type is left out by the `hm_media_pii_cleaner_mime_types`
+ * filter keeps its metadata as it is.
  *
- * @param array|false $metadata Attachment metadata, or false when deleting it.
+ * @param array|false $metadata      Attachment metadata, or false when deleting it.
+ * @param int         $attachment_id Attachment post ID, or 0 when the caller has already checked its MIME type.
  * @return array|false
  */
-function filter_attachment_metadata( $metadata ) {
+function filter_attachment_metadata( $metadata, int $attachment_id = 0 ) {
+	if ( $attachment_id > 0 && ! Limits\is_enabled_mime( (string) get_post_mime_type( $attachment_id ) ) ) {
+		return $metadata;
+	}
+
 	if ( is_array( $metadata ) && isset( $metadata['image_meta'] ) && is_array( $metadata['image_meta'] ) ) {
 		$metadata['image_meta'] = array_intersect_key(
 			$metadata['image_meta'],
