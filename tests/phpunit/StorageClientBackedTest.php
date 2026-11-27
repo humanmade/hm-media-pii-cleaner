@@ -676,6 +676,64 @@ class StorageClientBackedTest extends TestCase {
 		$this->assertSame( 'bucket-owner-full-control', $this->the_put()['ACL'] );
 	}
 
+	public function test_a_put_params_callback_cannot_make_a_quarantined_copy_public() : void {
+		$source = tempnam( sys_get_temp_dir(), 'hmpc-s3-src-' );
+		file_put_contents( $source, 'unsafe bytes' );
+		$destination = 's3://private-bucket/quarantine/15/file.pdf';
+		$this->queue_s3( new Result( [] ), ...$this->s3_read_back( 'unsafe bytes' ) );
+		Filters\expectApplied( 's3_uploads_putObject_params' )->once()->andReturnUsing(
+			static fn( array $params ) : array => array_merge( $params, [ 'ACL' => 'public-read', 'GrantRead' => 'uri="http://acs.amazonaws.com/groups/global/AllUsers"' ] )
+		);
+
+		try {
+			$this->assertTrue( Storage\copy_private( $source, $destination ) );
+		} finally {
+			unlink( $source );
+		}
+
+		$put = $this->the_put();
+		$this->assertSame( 'private', $put['ACL'] );
+		$this->assertArrayNotHasKey( 'GrantRead', $put );
+	}
+
+	public function test_a_put_params_callback_cannot_replace_the_acl_filter_value_of_a_quarantined_copy() : void {
+		$source = tempnam( sys_get_temp_dir(), 'hmpc-s3-src-' );
+		file_put_contents( $source, 'unsafe bytes' );
+		$destination = 's3://private-bucket/quarantine/16/file.pdf';
+		$this->queue_s3( new Result( [] ), ...$this->s3_read_back( 'unsafe bytes' ) );
+		Filters\expectApplied( 'hm_media_pii_cleaner_s3_acl_params' )->once()->andReturn( [ 'ACL' => 'bucket-owner-full-control' ] );
+		Filters\expectApplied( 's3_uploads_putObject_params' )->once()->andReturnUsing(
+			static fn( array $params ) : array => array_merge( $params, [ 'ACL' => 'public-read' ] )
+		);
+
+		try {
+			$this->assertTrue( Storage\copy_private( $source, $destination ) );
+		} finally {
+			unlink( $source );
+		}
+
+		$this->assertSame( 'bucket-owner-full-control', $this->the_put()['ACL'] );
+	}
+
+	public function test_a_put_params_callback_can_still_change_other_parameters_of_a_quarantined_copy() : void {
+		$source = tempnam( sys_get_temp_dir(), 'hmpc-s3-src-' );
+		file_put_contents( $source, 'unsafe bytes' );
+		$this->queue_s3( new Result( [] ), ...$this->s3_read_back( 'unsafe bytes' ) );
+		Filters\expectApplied( 's3_uploads_putObject_params' )->once()->andReturnUsing(
+			static fn( array $params ) : array => $params + [ 'StorageClass' => 'STANDARD_IA' ]
+		);
+
+		try {
+			$this->assertTrue( Storage\copy_private( $source, 's3://private-bucket/quarantine/17/file.pdf' ) );
+		} finally {
+			unlink( $source );
+		}
+
+		$put = $this->the_put();
+		$this->assertSame( 'STANDARD_IA', $put['StorageClass'] );
+		$this->assertSame( 'private', $put['ACL'] );
+	}
+
 	public function test_file_state_of_an_s3_object() : void {
 		$this->queue_s3(
 			$this->s3_head( 4 ),

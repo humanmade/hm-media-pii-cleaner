@@ -324,6 +324,10 @@ function filter_s3_acl_params( array $acl_params, string $path ) : array {
 /**
  * Replace or create an object with one PUT request.
  *
+ * A fixed ACL is for a quarantined copy, so the ACL parameters of the request
+ * are the ones from the `hm_media_pii_cleaner_s3_acl_params` filter, whatever
+ * the `s3_uploads_putObject_params` filter adds or changes.
+ *
  * Unless an ACL is given, the object's current headers and grants are read
  * first and sent again with the new body: content type, cache control, content
  * disposition, content encoding, content language, expiry, user metadata,
@@ -373,11 +377,16 @@ function put_s3_object( string $path, string $data, ?string $fixed_acl = null ) 
 			$acl_params = read_s3_acl_params( $client, $bucket, $key );
 		}
 
-		$params = array_merge( $params, filter_s3_acl_params( $acl_params, $path ) );
+		$acl_params = filter_s3_acl_params( $acl_params, $path );
+		$params     = array_merge( $params, $acl_params );
 
 		$filtered = apply_filters( 's3_uploads_putObject_params', $params ); // phpcs:ignore WordPress.NamingConventions.ValidHookName.NotLowercase -- the hook is S3 Uploads', so its name can't change.
 
 		$put_params = is_array( $filtered ) ? $filtered : $params;
+
+		if ( null !== $fixed_acl ) {
+			$put_params = array_merge( array_diff_key( $put_params, array_flip( s3_acl_param_keys() ) ), $acl_params );
+		}
 
 		if ( isset( $put_params['ACL'] ) && '' !== $put_params['ACL'] ) {
 			$put_params = array_diff_key( $put_params, array_flip( array_diff( s3_acl_param_keys(), [ 'ACL' ] ) ) );
