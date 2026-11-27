@@ -2,7 +2,9 @@
 
 WordPress plugin that strips hidden metadata (EXIF/IPTC/XMP, PDF Info/XMP, video `udta`, OOXML `docProps`) from Media Library uploads. By default title, organisation, copyright, created date, version and language are kept (see [Allowed fields](#allowed-fields)); author, software, camera, GPS and similar fields are removed.
 
-Files that can't be proven clean are flagged in the Media Library and moved out of the document root.
+Files that can't be proven clean are flagged in the Media Library and, unless you turn quarantine off, moved out of the document root.
+
+Attachments whose main file can't be found, such as a row that points at a file hosted elsewhere, get the status `unavailable`. They aren't quarantined and keep their URL. A file that exists but can't be read is flagged. A generated size file that doesn't exist is skipped.
 
 Covered: JPEG, PNG, WebP, GIF, SVG, PDF, MP4/QuickTime, DOCX/XLSX/PPTX. No shell access, exiftool, Imagick or GD required.
 
@@ -26,11 +28,13 @@ Or require `humanmade/hm-media-pii-cleaner` from a site's `composer.json`. If th
 ## WP-CLI
 
 ```
-wp hm-media-pii-cleaner sanitize-all [--include-videos] [--force] [--dry-run] [--report=<path>]
-wp hm-media-pii-cleaner sanitize-pdfs|sanitize-gifs|sanitize-svgs|sanitize-videos|sanitize-ooxml|verify-images [<id>...] [--all] [--force] [--dry-run] [--report=<path>]
+wp hm-media-pii-cleaner sanitize-all [--include-videos] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
+wp hm-media-pii-cleaner sanitize-pdfs|sanitize-gifs|sanitize-svgs|sanitize-videos|sanitize-ooxml|verify-images [<id>...] [--all] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
 wp hm-media-pii-cleaner set-status <id> <status> [--detail=<text>]
 wp hm-media-pii-cleaner status-report [--format=<all|pdf|image|video|ooxml>] [--output=<path>]
 ```
+
+With `--all`, the commands walk attachments of every post status, including `trash`, because editorial workflows can give attachments statuses such as `publish`, `draft` or custom ones, and a trashed attachment's files are still reachable. Pass `--post_status=publish,draft` to limit a run to specific statuses. `--post_status=any` is the same as leaving the option out.
 
 ## Checking an attachment before exposing a link
 
@@ -93,8 +97,60 @@ Notes:
 
 Optional constants for `wp-config.php`:
 
-- `HM_MEDIA_PII_CLEANER_QUARANTINE_DIR`: private directory for flagged files.
+- `HM_MEDIA_PII_CLEANER_QUARANTINE`: set to `false` to flag files without moving them. The default is `true`. The status and detail are still recorded and the attachment is still listed for review, but its files stay in place and `wp_get_attachment_url()` keeps returning its URL. With quarantine on, `wp_get_attachment_url()` returns no URL for any flagged or failed attachment, even when the move hasn't been recorded yet.
+- `HM_MEDIA_PII_CLEANER_QUARANTINE_DIR`: private directory for flagged files. On remote storage the default is a directory beside `ABSPATH` on the local server disk, so a site on S3 should point this at a private location or turn quarantine off. See [Remote storage](#remote-storage).
 - `HM_MEDIA_PII_CLEANER_MAX_{IMAGE,PDF,VIDEO,OOXML}_BYTES`, `HM_MEDIA_PII_CLEANER_MEMORY_RESERVE_BYTES`: size and memory ceilings.
+
+`hm_media_pii_cleaner_quarantine` is a filter on whether a flagged or failed attachment is quarantined. It receives the default (the constant above), the attachment ID and the status, and runs for every flagged or failed result except video, which is never quarantined. It also runs whenever an attachment URL is rendered, to decide whether to hide the URL of a flagged attachment, so keep callbacks cheap and free of side effects.
+
+```php
+add_filter( 'hm_media_pii_cleaner_quarantine', function ( bool $quarantine, int $attachment_id ) : bool {
+	// Only quarantine PDFs; flag everything else and leave the files in place.
+	return 'application/pdf' === get_post_mime_type( $attachment_id ) ? $quarantine : false;
+}, 10, 2 );
+```
+
+### Content types
+
+By default every covered type is processed. The `hm_media_pii_cleaner_mime_types` filter chooses which types are. A type left out is skipped on upload, when attachment metadata is saved, by the CLI commands and by `sanitize-all`, and its attachments are never touched or given a status. For example, to process PDFs only:
+
+```php
+add_filter( 'hm_media_pii_cleaner_mime_types', function ( array $types ) : array {
+	return [ 'application/pdf' ];
+} );
+```
+
+Types the plugin has no sanitizer for are ignored, and a filter that doesn't return an array processes nothing. A per-format command whose types are all left out prints a warning and does nothing, and an explicit ID of a left-out type is reported and skipped. `status-report` and `set-status` ignore the filter.
+
+## Remote storage
+
+Attachment paths can be stream-wrapper URLs such as `s3://bucket/uploads/file.pdf`, as on a site using [S3 Uploads](https://github.com/humanmade/S3-Uploads). The plugin handles a path in one of two ways:
+
+- **S3 Uploads' S3 client** is used for an `s3://` path while S3 Uploads is active and not in local mode. The stream wrapper reports every error as a missing file and swallows failed deletes, so the plugin checks, writes and deletes objects with the S3 client instead. It replaces each sanitized object with a single PUT request that keeps the object's grants and headers, reads it back to check it, and counts a deletion only once S3 answers that the object is gone.
+- **The file system functions** are used for everything else: local paths, `file://`, `s3://` in S3 Uploads' local mode (`S3_UPLOADS_USE_LOCAL`) and any other stream wrapper. The plugin trusts `file_exists()`, `is_readable()` and `unlink()` for these.
+
+A file is `present`, `missing` or `unknown`. Only `missing` counts as gone: a file whose state can't be confirmed, such as an S3 error that isn't a 404, is never treated as absent. See [LIMITATIONS.md](LIMITATIONS.md#remote-storage-s3-uploads).
+
+Quarantine moves flagged files to `HM_MEDIA_PII_CLEANER_QUARANTINE_DIR`, which defaults to a directory beside `ABSPATH` on the local server disk, not in the bucket. On remote storage, define that constant as a private location or set `HM_MEDIA_PII_CLEANER_QUARANTINE` to `false`. If you point it at an `s3://` location, quarantined copies are written with the `private` ACL. Each file is copied and checked before its public source is deleted, and the quarantine is recorded only once every public file is gone. If the state of a file can't be confirmed, nothing is moved and the next run tries again.
+
+### Hooks
+
+`hm_media_pii_cleaner_files_replaced` is an action that fires once at the end of a run that rewrote files in place, after the status is saved. Dry runs write nothing, so they never fire it. Use it, for example, to purge a CDN cache.
+
+```php
+add_action( 'hm_media_pii_cleaner_files_replaced', function ( int $attachment_id, array $paths, string $status ) : void {
+	// $paths lists the files that were rewritten, for example 's3://bucket/uploads/file.pdf'.
+}, 10, 3 );
+```
+
+`hm_media_pii_cleaner_s3_acl_params` is a filter on the ACL parameters sent when the plugin writes an `s3://` object. The default is the object's current grants, as the `GrantFullControl`, `GrantRead`, `GrantReadACP` and `GrantWriteACP` parameters. It is `array( 'ACL' => 'private' )` for a quarantined copy. A bucket with ACLs disabled still answers the ACL read, so the default is the owner's grant, and the plugin sends the request again without it when the bucket rejects it. The filter also receives the `s3://` path. The array you return replaces the parameters. Keys other than `ACL` and the `Grant*` keys are ignored, and an empty array sends no ACL. S3 rejects a request that has both an ACL and grants, so the plugin removes the `Grant*` keys whenever `ACL` is set, including when the `s3_uploads_putObject_params` filter adds it.
+
+```php
+add_filter( 'hm_media_pii_cleaner_s3_acl_params', function ( array $params, string $path ) : array {
+	// Never send an ACL; the bucket policy decides who can read objects.
+	return [];
+}, 10, 2 );
+```
 
 ## Development
 
