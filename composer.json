@@ -16,6 +16,7 @@
 		"setasign/fpdi": "^2.6"
 	},
 	"require-dev": {
+		"aws/aws-sdk-php": "^3",
 		"brain/monkey": "^2.6",
 		"humanmade/coding-standards": "^2.5",
 		"phpunit/phpunit": "^11",

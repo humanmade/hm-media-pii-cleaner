@@ -8,17 +8,18 @@ use HM\MediaPiiCleaner\Ooxml;
 use HM\MediaPiiCleaner\Pdf;
 use HM\MediaPiiCleaner\RenderGuard;
 use HM\MediaPiiCleaner\Status;
-use HM\MediaPiiCleaner\Tests\Stubs\FakeS3Client;
-use HM\MediaPiiCleaner\Tests\Stubs\FakeS3Exception;
+use HM\MediaPiiCleaner\Tests\Stubs\S3Mock;
 use HM\MediaPiiCleaner\Video;
 
-require_once __DIR__ . '/Stubs/S3UploadsPlugin.php';
+require_once __DIR__ . '/Stubs/S3Mock.php';
 
 /**
  * The `unavailable` status: attachments whose files can't be found, and
  * generated sizes that don't exist.
  */
 class UnavailableStatusTest extends TestCase {
+
+	use S3Mock;
 
 	/**
 	 * Post meta written during a test.
@@ -36,6 +37,7 @@ class UnavailableStatusTest extends TestCase {
 
 	protected function setUp() : void {
 		parent::setUp();
+		$this->set_up_s3();
 		$this->meta = [];
 		Functions\when( 'get_post_meta' )->justReturn( '' );
 		Functions\when( 'delete_post_meta' )->justReturn( true );
@@ -48,6 +50,8 @@ class UnavailableStatusTest extends TestCase {
 	}
 
 	protected function tearDown() : void {
+		$this->assert_s3_queue_used();
+		$this->tear_down_s3();
 		foreach ( $this->cleanup as $path ) {
 			@chmod( $path, 0600 );
 			@unlink( $path );
@@ -279,34 +283,34 @@ class UnavailableStatusTest extends TestCase {
 	}
 
 	public function test_s3_main_file_that_returns_403_is_flagged() : void {
-		FakeS3Client::reset();
-		FakeS3Client::instance()->failures['headObject'] = new FakeS3Exception( 'AccessDenied', 403 );
+		$this->queue_s3(
+			$this->s3_error( 'HeadObject', 'AccessDenied', 403 ),
+			$this->s3_error( 'HeadObject', 'AccessDenied', 403 )
+		);
 		$this->stub_quarantined();
 		Functions\when( 'get_attached_file' )->justReturn( 's3://bucket/uploads/a.gif' );
 
 		Images\sanitize_gif_attachment( 25, [ 'sizes' => [ 'thumbnail' => [ 'file' => 'a-150x150.gif' ] ] ] );
 
 		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $this->recorded_status() );
-		FakeS3Client::reset();
+		$this->assertSame( [ 'HeadObject', 'HeadObject' ], $this->s3_command_names(), 'The main file and its size are both looked up.' );
 	}
 
 	public function test_s3_main_file_that_is_missing_is_unavailable() : void {
-		FakeS3Client::reset();
+		$this->queue_s3( $this->s3_error( 'HeadObject', 'NoSuchKey', 404 ) );
 		Functions\when( 'get_attached_file' )->justReturn( 's3://bucket/uploads/missing.gif' );
 
 		Images\sanitize_gif_attachment( 26, [] );
 
 		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE, $this->recorded_status() );
-		$this->assertSame( 1, count( FakeS3Client::instance()->calls_to( 'headObject' ) ) );
-		FakeS3Client::reset();
+		$this->assertSame( [ 'HeadObject' ], $this->s3_command_names() );
 	}
 
 	public function test_s3_generated_size_that_returns_404_is_skipped_and_one_that_errors_is_not() : void {
-		FakeS3Client::reset();
-		$s3 = FakeS3Client::instance();
 		Functions\when( 'get_attached_file' )->justReturn( 's3://bucket/uploads/doc.pdf' );
 
 		// A size that returns 404 is skipped.
+		$this->queue_s3( $this->s3_error( 'HeadObject', 'NoSuchKey', 404 ) );
 		$result = Images\sanitize_pdf_preview_images(
 			27,
 			[ 'sizes' => [ 'full' => [ 'file' => 'absent.jpg', 'mime-type' => 'image/jpeg' ] ] ]
@@ -315,14 +319,14 @@ class UnavailableStatusTest extends TestCase {
 		$this->assertStringContainsString( '1 generated size file(s) not found; skipped.', $result['detail'] );
 
 		// A size whose HEAD fails with anything but a 404 is not treated as missing.
-		$s3->failures['headObject'] = new FakeS3Exception( 'InternalError', 500 );
+		$this->queue_s3( $this->s3_error( 'HeadObject', 'InternalError', 500 ) );
 		$result = Images\sanitize_pdf_preview_images(
 			27,
 			[ 'sizes' => [ 'full' => [ 'file' => 'broken.jpg', 'mime-type' => 'image/jpeg' ] ] ]
 		);
 		$this->assertFalse( $result['ok'] );
 		$this->assertStringContainsString( 'not readable', $result['detail'] );
-		FakeS3Client::reset();
+		$this->assertSame( [ 'HeadObject', 'HeadObject' ], $this->s3_command_names() );
 	}
 
 	/**

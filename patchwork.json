@@ -1,0 +1,9 @@
+{
+	"blacklist": [
+		"vendor/aws",
+		"vendor/guzzlehttp",
+		"vendor/psr",
+		"vendor/mtdowling",
+		"vendor/symfony"
+	]
+}

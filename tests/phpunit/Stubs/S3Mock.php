@@ -1,0 +1,205 @@
+<?php
+/**
+ * A real `Aws\S3\S3Client` that answers from the AWS SDK's `MockHandler`, and
+ * a record of the commands it was sent.
+ */
+
+namespace HM\MediaPiiCleaner\Tests\Stubs;
+
+use Aws\Command;
+use Aws\History;
+use Aws\Middleware;
+use Aws\MockHandler;
+use Aws\Result;
+use Aws\S3\Exception\S3Exception;
+use Aws\S3\S3Client;
+use GuzzleHttp\Psr7\Response;
+use GuzzleHttp\Psr7\Utils;
+
+require_once __DIR__ . '/S3UploadsPlugin.php';
+
+trait S3Mock {
+
+	protected MockHandler $s3_mock;
+
+	protected History $s3_history;
+
+	/**
+	 * Build the client S3 Uploads hands out, with an empty response queue.
+	 */
+	protected function set_up_s3() : void {
+		$this->s3_mock    = new MockHandler();
+		$this->s3_history = new History();
+		$client           = new S3Client(
+			[
+				'region'                      => 'us-east-1',
+				'version'                     => 'latest',
+				'credentials'                 => [
+					'key'    => 'dummy',
+					'secret' => 'dummy',
+				],
+				'handler'                     => $this->s3_mock,
+				'retries'                     => 0,
+				'use_aws_shared_config_files' => false,
+			]
+		);
+
+		$client->getHandlerList()->appendSign( Middleware::history( $this->s3_history ) );
+		\S3_Uploads\Plugin::$client = $client;
+	}
+
+	protected function tear_down_s3() : void {
+		\S3_Uploads\Plugin::$client = null;
+	}
+
+	/**
+	 * Fail unless the code under test used every response the test queued, and
+	 * never sent a command with nothing queued. The code under test catches the
+	 * SDK's error for an empty queue, so it would otherwise look like a failed request.
+	 */
+	protected function assert_s3_queue_used() : void {
+		$this->assertSame( 0, $this->s3_mock->count(), 'Every queued S3 response is used.' );
+
+		foreach ( $this->s3_history as $entry ) {
+			// The SDK throws for an empty queue before the command completes, so the entry has no result.
+			$this->assertFalse(
+				null === $entry['result'] && null === $entry['exception'],
+				'A ' . $entry['command']->getName() . ' command was sent with no S3 response queued.'
+			);
+		}
+	}
+
+	/**
+	 * Queue responses, each an `Aws\Result`, an exception or a callable.
+	 */
+	protected function queue_s3( mixed ...$responses ) : void {
+		$this->s3_mock->append( ...$responses );
+	}
+
+	/**
+	 * The commands sent so far, in order, as [ name, params ]. Params leave out the SDK's own `@` keys.
+	 *
+	 * @return array<int, array{0: string, 1: array}>
+	 */
+	protected function s3_commands() : array {
+		$commands = [];
+
+		foreach ( $this->s3_history as $entry ) {
+			$params     = array_filter( $entry['command']->toArray(), static fn( $key ) : bool => ! str_starts_with( (string) $key, '@' ), ARRAY_FILTER_USE_KEY );
+			$commands[] = [ $entry['command']->getName(), $params ];
+		}
+
+		return $commands;
+	}
+
+	/**
+	 * The names of the commands sent so far, in order.
+	 *
+	 * @return string[]
+	 */
+	protected function s3_command_names() : array {
+		return array_column( $this->s3_commands(), 0 );
+	}
+
+	/**
+	 * Params of every command of one name, in order.
+	 *
+	 * @return array<int, array>
+	 */
+	protected function s3_calls( string $name ) : array {
+		$calls = array_filter( $this->s3_commands(), static fn( array $command ) : bool => $name === $command[0] );
+
+		return array_values( array_column( $calls, 1 ) );
+	}
+
+	/**
+	 * An error answer, as the SDK throws it for a failed request.
+	 *
+	 * @param string $command AWS command name, such as `HeadObject`.
+	 * @param string $code    AWS error code, or an empty string for none.
+	 * @param int    $status  HTTP status, or 0 for no response.
+	 */
+	protected function s3_error( string $command, string $code, int $status ) : S3Exception {
+		$context = [ 'code' => $code ];
+
+		if ( $status > 0 ) {
+			$context['response'] = new Response( $status );
+		}
+
+		return new S3Exception( $code ?: 'Error', new Command( $command ), $context );
+	}
+
+	/**
+	 * A `headObject` answer for an object of the given size.
+	 */
+	protected function s3_head( int $length, array $headers = [] ) : Result {
+		return new Result( $headers + [ 'ContentLength' => $length ] );
+	}
+
+	/**
+	 * A `getObject` answer. The body can differ in length from `ContentLength`.
+	 */
+	protected function s3_body( string $body, ?int $length = null ) : Result {
+		return new Result(
+			[
+				'Body'          => Utils::streamFor( $body ),
+				'ContentLength' => $length ?? strlen( $body ),
+			]
+		);
+	}
+
+	/**
+	 * The two answers that read an object back: `headObject`, then `getObject`.
+	 *
+	 * @return Result[]
+	 */
+	protected function s3_read_back( string $body ) : array {
+		return [ $this->s3_head( strlen( $body ) ), $this->s3_body( $body ) ];
+	}
+
+	/**
+	 * A `getObjectAcl` answer for a canned ACL, or for the grants given.
+	 *
+	 * @param string     $acl    `public-read`, `authenticated-read` or `private`.
+	 * @param array|null $grants Grants to answer with instead.
+	 */
+	protected function s3_acl( string $acl = 'public-read', ?array $grants = null ) : Result {
+		$group = static fn( string $uri ) : array => [
+			'Grantee'    => [
+				'Type' => 'Group',
+				'URI'  => 'http://acs.amazonaws.com/groups/global/' . $uri,
+			],
+			'Permission' => 'READ',
+		];
+		$owner = [
+			'Grantee'    => [
+				'Type' => 'CanonicalUser',
+				'ID'   => 'owner',
+			],
+			'Permission' => 'FULL_CONTROL',
+		];
+
+		return new Result(
+			[
+				'Grants' => $grants ?? match ( $acl ) {
+					'public-read'        => [ $owner, $group( 'AllUsers' ) ],
+					'authenticated-read' => [ $owner, $group( 'AuthenticatedUsers' ) ],
+					default              => [ $owner ],
+				},
+			]
+		);
+	}
+
+	/**
+	 * Queue the answers `Storage\write()` needs for an existing object: its
+	 * headers, its ACL, the PUT, and the read-back that checks it.
+	 */
+	protected function queue_replacement( string $new_body, array $headers = [], string $acl = 'public-read', ?array $grants = null ) : void {
+		$this->queue_s3(
+			$this->s3_head( 8, $headers ),
+			$this->s3_acl( $acl, $grants ),
+			new Result( [] ),
+			...$this->s3_read_back( $new_body )
+		);
+	}
+}

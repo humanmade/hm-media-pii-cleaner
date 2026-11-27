@@ -6,11 +6,11 @@ use Brain\Monkey\Functions;
 use HM\MediaPiiCleaner\Files;
 use HM\MediaPiiCleaner\Images;
 use HM\MediaPiiCleaner\Storage;
-use HM\MediaPiiCleaner\Tests\Stubs\FakeS3Client;
-use HM\MediaPiiCleaner\Tests\Stubs\FakeS3Exception;
 use HM\MediaPiiCleaner\Tests\Stubs\MemoryStreamWrapper;
+use HM\MediaPiiCleaner\Tests\Stubs\S3Mock;
+use Aws\Result;
 
-require_once __DIR__ . '/Stubs/S3UploadsPlugin.php';
+require_once __DIR__ . '/Stubs/S3Mock.php';
 require_once __DIR__ . '/Stubs/MemoryStreamWrapper.php';
 
 /**
@@ -20,10 +20,10 @@ require_once __DIR__ . '/Stubs/MemoryStreamWrapper.php';
  */
 class RemoteDeletionTest extends TestCase {
 
+	use S3Mock;
+
 	private const FIRST  = 's3://bucket/uploads/2026/01/doc.pdf';
 	private const SECOND = 's3://bucket/uploads/2026/01/doc-150x150.jpg';
-
-	private FakeS3Client $s3;
 
 	/**
 	 * Post meta written during a test.
@@ -34,8 +34,7 @@ class RemoteDeletionTest extends TestCase {
 
 	protected function setUp() : void {
 		parent::setUp();
-		FakeS3Client::reset();
-		$this->s3   = FakeS3Client::instance();
+		$this->set_up_s3();
 		$this->meta = [];
 		// A registered `s3://` wrapper that would stat and unlink without reaching the bucket.
 		stream_wrapper_register( 's3', MemoryStreamWrapper::class );
@@ -43,8 +42,6 @@ class RemoteDeletionTest extends TestCase {
 			self::FIRST  => 'unsafe bytes',
 			self::SECOND => 'unsafe thumb',
 		];
-		$this->s3->seed( 'bucket', 'uploads/2026/01/doc.pdf', 'unsafe bytes' );
-		$this->s3->seed( 'bucket', 'uploads/2026/01/doc-150x150.jpg', 'unsafe thumb' );
 		Functions\when( 'wp_basename' )->alias( 'basename' );
 		Functions\when( 'update_post_meta' )->alias(
 			function ( int $attachment_id, string $key, string $value ) : void {
@@ -56,39 +53,58 @@ class RemoteDeletionTest extends TestCase {
 	protected function tearDown() : void {
 		stream_wrapper_unregister( 's3' );
 		MemoryStreamWrapper::$objects = [];
-		FakeS3Client::reset();
+		$this->assert_s3_queue_used();
+		$this->tear_down_s3();
 		parent::tearDown();
 	}
 
+	/**
+	 * Queue the answers for a delete that is confirmed: the delete, then a 404.
+	 *
+	 * @return array<int, Result|\Throwable>
+	 */
+	private function confirmed_delete() : array {
+		return [ new Result( [] ), $this->s3_error( 'HeadObject', 'NotFound', 404 ) ];
+	}
+
 	public function test_delete_goes_through_the_client_not_the_stream_wrapper() : void {
+		$this->queue_s3( ...$this->confirmed_delete() );
+
 		$this->assertTrue( Storage\delete( self::FIRST ) );
 
-		$this->assertSame( [ [ 'Bucket' => 'bucket', 'Key' => 'uploads/2026/01/doc.pdf' ] ], $this->s3->calls_to( 'deleteObject' ) );
+		$this->assertSame( [ [ 'Bucket' => 'bucket', 'Key' => 'uploads/2026/01/doc.pdf' ] ], $this->s3_calls( 'DeleteObject' ) );
+		$this->assertSame( [ 'DeleteObject', 'HeadObject' ], $this->s3_command_names() );
 		$this->assertArrayHasKey( self::FIRST, MemoryStreamWrapper::$objects, 'The wrapper is never asked to unlink.' );
 	}
 
 	public function test_a_delete_that_reports_success_but_leaves_the_object_is_not_confirmed() : void {
-		$this->s3->keeps_deleted_objects = true;
+		$this->queue_s3( new Result( [] ), $this->s3_head( 12 ) );
 
 		$this->assertFalse( Storage\delete( self::FIRST ) );
 	}
 
 	public function test_a_delete_is_not_confirmed_while_the_lookup_errors() : void {
-		$this->s3->failures['headObject'] = new FakeS3Exception( 'InternalError', 500 );
+		$this->queue_s3( new Result( [] ), $this->s3_error( 'HeadObject', 'InternalError', 500 ) );
 
 		$this->assertFalse( Storage\delete( self::FIRST ) );
 	}
 
 	public function test_a_confirmed_deletion_is_recorded() : void {
+		$this->queue_s3(
+			$this->s3_head( 12 ),
+			...$this->confirmed_delete(),
+			...[ $this->s3_head( 12 ), ...$this->confirmed_delete() ]
+		);
+
 		$result = Files\delete_unquarantinable_files( [ self::FIRST, self::SECOND ], 40 );
 
 		$this->assertTrue( $result['ok'] );
 		$this->assertSame( 'deleted', $this->meta[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
-		$this->assertSame( [], $this->s3->objects );
+		$this->assertCount( 2, $this->s3_calls( 'DeleteObject' ) );
 	}
 
 	public function test_a_delete_that_silently_fails_is_not_recorded() : void {
-		$this->s3->keeps_deleted_objects = true;
+		$this->queue_s3( $this->s3_head( 12 ), new Result( [] ), $this->s3_head( 12 ) );
 
 		$result = Files\delete_unquarantinable_files( [ self::FIRST ], 41 );
 
@@ -98,22 +114,29 @@ class RemoteDeletionTest extends TestCase {
 	}
 
 	public function test_an_unknown_file_is_not_deleted_and_nothing_is_recorded() : void {
-		$this->s3->failures['headObject'] = new FakeS3Exception( 'InternalError', 500 );
+		$this->queue_s3(
+			$this->s3_error( 'HeadObject', 'InternalError', 500 ),
+			$this->s3_error( 'HeadObject', 'InternalError', 500 )
+		);
 
 		$result = Files\delete_unquarantinable_files( [ self::FIRST, self::SECOND ], 43 );
 
 		$this->assertFalse( $result['ok'] );
 		$this->assertSame( [], $this->meta );
-		$this->assertSame( [], $this->s3->calls_to( 'deleteObject' ) );
+		$this->assertSame( [ 'HeadObject', 'HeadObject' ], $this->s3_command_names(), 'Nothing is deleted.' );
 	}
 
 	public function test_a_path_already_missing_is_skipped_without_a_delete() : void {
-		unset( $this->s3->objects['bucket/uploads/2026/01/doc-150x150.jpg'] );
+		$this->queue_s3(
+			$this->s3_head( 12 ),
+			...$this->confirmed_delete(),
+			...[ $this->s3_error( 'HeadObject', 'NotFound', 404 ) ]
+		);
 
 		$result = Files\delete_unquarantinable_files( [ self::FIRST, self::SECOND ], 44 );
 
 		$this->assertTrue( $result['ok'] );
-		$this->assertCount( 1, $this->s3->calls_to( 'deleteObject' ) );
+		$this->assertCount( 1, $this->s3_calls( 'DeleteObject' ) );
 		$this->assertSame( 'deleted', $this->meta[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
 	}
 
@@ -121,15 +144,22 @@ class RemoteDeletionTest extends TestCase {
 		Functions\when( 'get_attached_file' )->justReturn( self::FIRST );
 		$metadata = [ 'sizes' => [ 'full' => [ 'file' => 'doc-150x150.jpg', 'mime-type' => 'image/jpeg' ] ] ];
 
-		$this->s3->keeps_deleted_objects = true;
+		// The object is still there after the delete.
+		$this->queue_s3( $this->s3_head( 12 ), new Result( [] ), $this->s3_head( 12 ) );
 		$this->assertFalse( Images\remove_pdf_preview_images( 47, $metadata ) );
 
-		$this->s3->failures['headObject'] = new FakeS3Exception( 'InternalError', 500 );
+		// The lookups error, so the file is never confirmed gone.
+		$this->queue_s3(
+			$this->s3_error( 'HeadObject', 'InternalError', 500 ),
+			new Result( [] ),
+			$this->s3_error( 'HeadObject', 'InternalError', 500 )
+		);
 		$this->assertFalse( Images\remove_pdf_preview_images( 47, $metadata ) );
 
-		$this->s3->failures              = [];
-		$this->s3->keeps_deleted_objects = false;
+		$this->queue_s3( $this->s3_head( 12 ), ...$this->confirmed_delete() );
 		$this->assertTrue( Images\remove_pdf_preview_images( 47, $metadata ) );
+
+		$this->queue_s3( $this->s3_error( 'HeadObject', 'NotFound', 404 ) );
 		$this->assertTrue( Images\remove_pdf_preview_images( 47, $metadata ), 'A preview that is already missing counts as removed.' );
 	}
 
@@ -137,11 +167,13 @@ class RemoteDeletionTest extends TestCase {
 		Functions\when( 'get_attached_file' )->justReturn( self::FIRST );
 		Functions\when( 'wp_get_attachment_metadata' )->justReturn( [] );
 		Functions\when( 'get_post_meta' )->justReturn( [] );
-		$this->s3->objects = [];
+		$this->queue_s3(
+			$this->s3_error( 'HeadObject', 'NotFound', 404 ),
+			$this->s3_error( 'HeadObject', 'AccessDenied', 403 )
+		);
 
 		$this->assertNull( Images\find_residual_jpeg_metadata( 48 ) );
 
-		$this->s3->failures['headObject'] = new FakeS3Exception( 'AccessDenied', 403 );
 		$this->assertStringContainsString( self::FIRST, (string) Images\find_residual_jpeg_metadata( 48 ) );
 	}
 }

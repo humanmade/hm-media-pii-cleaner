@@ -2,32 +2,98 @@
 
 namespace HM\MediaPiiCleaner\Tests;
 
+use Aws\CommandInterface;
+use Aws\Result;
 use HM\MediaPiiCleaner\Files;
 use HM\MediaPiiCleaner\Storage;
-use HM\MediaPiiCleaner\Tests\Stubs\FakeS3Client;
-use HM\MediaPiiCleaner\Tests\Stubs\FakeS3Exception;
 use HM\MediaPiiCleaner\Tests\Stubs\FakeS3StreamWrapper;
+use HM\MediaPiiCleaner\Tests\Stubs\S3Mock;
 
 require_once __DIR__ . '/StorageBackendTestCase.php';
-require_once __DIR__ . '/Stubs/S3UploadsPlugin.php';
+require_once __DIR__ . '/Stubs/S3Mock.php';
 
 /**
  * `s3://` paths handled through S3 Uploads' S3 client, quarantined to a local
  * directory, which is the default setup.
+ *
+ * The matrix seeds and reads back whole buckets, so the mock handler answers
+ * every command from a list of object bodies instead of from a queue. The
+ * `s3://` stream wrapper shows the same bodies.
  */
 class StorageBackendClientTest extends StorageBackendTestCase {
 
-	private FakeS3Client $s3;
+	use S3Mock;
+
+	/**
+	 * Errors to answer with, keyed by command name.
+	 *
+	 * @var array<string, \Throwable>
+	 */
+	private array $failures = [];
+
+	/**
+	 * Whether a delete answers success and leaves the object in place.
+	 */
+	private bool $keeps_deleted_objects = false;
+
+	/**
+	 * The handler queued for every command, which queues itself again.
+	 *
+	 * @var callable
+	 */
+	private $responder;
 
 	protected function prepare_backend() : void {
-		FakeS3Client::reset();
-		$this->s3 = FakeS3Client::instance();
+		$this->failures              = [];
+		$this->keeps_deleted_objects = false;
+		$this->set_up_s3();
+		$this->responder = function ( CommandInterface $command ) {
+			$this->queue_s3( $this->responder );
+
+			return $this->answer( $command );
+		};
+		$this->queue_s3( $this->responder );
 		FakeS3StreamWrapper::register();
 	}
 
 	protected function release_backend() : void {
 		FakeS3StreamWrapper::unregister();
-		FakeS3Client::reset();
+		$this->tear_down_s3();
+	}
+
+	/**
+	 * Answer a command from the object bodies, as a bucket would.
+	 */
+	private function answer( CommandInterface $command ) : Result|\Throwable {
+		$name = $command->getName();
+		$key  = $command['Bucket'] . '/' . $command['Key'];
+
+		if ( isset( $this->failures[ $name ] ) ) {
+			return $this->failures[ $name ];
+		}
+
+		$body = FakeS3StreamWrapper::$objects[ $key ] ?? null;
+
+		switch ( $name ) {
+			case 'HeadObject':
+				return null === $body ? $this->s3_error( $name, 'NotFound', 404 ) : $this->s3_head( strlen( $body ) );
+			case 'GetObject':
+				return null === $body ? $this->s3_error( $name, 'NoSuchKey', 404 ) : $this->s3_body( $body );
+			case 'GetObjectAcl':
+				return $this->s3_acl( 'private' );
+			case 'PutObject':
+				FakeS3StreamWrapper::$objects[ $key ] = (string) $command['Body'];
+
+				return new Result( [] );
+			case 'DeleteObject':
+				if ( ! $this->keeps_deleted_objects ) {
+					unset( FakeS3StreamWrapper::$objects[ $key ] );
+				}
+
+				return new Result( [] );
+		}
+
+		throw new \LogicException( "Unexpected $name command." );
 	}
 
 	protected function path( string $name ) : string {
@@ -35,24 +101,21 @@ class StorageBackendClientTest extends StorageBackendTestCase {
 	}
 
 	protected function seed( string $path, string $data ) : void {
-		[ $bucket, $key ] = Storage\parse_s3_path( $path );
-		$this->s3->seed( $bucket, $key, $data );
+		FakeS3StreamWrapper::$objects[ substr( $path, 5 ) ] = $data;
 	}
 
 	protected function body( string $path ) : ?string {
-		[ $bucket, $key ] = Storage\parse_s3_path( $path );
-
-		return $this->s3->objects[ "$bucket/$key" ]['Body'] ?? null;
+		return FakeS3StreamWrapper::$objects[ substr( $path, 5 ) ] ?? null;
 	}
 
 	protected function make_unknown( string $path ) : bool {
-		$this->s3->failures['headObject'] = new FakeS3Exception( 'InternalError', 500 );
+		$this->failures['HeadObject'] = $this->s3_error( 'HeadObject', 'InternalError', 500 );
 
 		return true;
 	}
 
 	protected function restore_unknown() : void {
-		unset( $this->s3->failures['headObject'] );
+		unset( $this->failures['HeadObject'] );
 	}
 
 	public function test_an_s3_path_is_client_backed() : void {
@@ -61,21 +124,21 @@ class StorageBackendClientTest extends StorageBackendTestCase {
 
 	public function test_quarantine_stops_at_a_delete_that_is_not_confirmed() : void {
 		[ $main, $thumb ] = $this->seed_attachment();
-		$this->s3->keeps_deleted_objects = true;
+		$this->keeps_deleted_objects = true;
 
 		$result = Files\quarantine_attachment( $this->attachment_id );
 
 		$this->assertFalse( $result['ok'] );
 		$this->assertStringContainsString( $main, $result['detail'] );
 		$this->assertSame( [], $this->meta );
-		$this->assertCount( 1, $this->s3->calls_to( 'deleteObject' ), 'No further file is deleted after the first one fails.' );
+		$this->assertCount( 1, $this->s3_calls( 'DeleteObject' ), 'No further file is deleted after the first one fails.' );
 		$this->assertSame( 'unsafe thumb', $this->body( $thumb ) );
 	}
 
 	public function test_quarantine_stops_when_a_copy_cannot_be_read() : void {
 		[ $main, $thumb ] = $this->seed_attachment();
-		// The wrapper can't open the source while getObject fails.
-		$this->s3->failures['getObject'] = new FakeS3Exception( 'InternalError', 500 );
+		// The wrapper stats the source but can't open it.
+		FakeS3StreamWrapper::$unreadable = [ substr( $main, 5 ) ];
 
 		// copy() warns when the wrapper can't open the source.
 		set_error_handler( static fn() : bool => true );
@@ -88,7 +151,7 @@ class StorageBackendClientTest extends StorageBackendTestCase {
 
 		$this->assertFalse( $result['ok'] );
 		$this->assertSame( [], $this->meta );
-		$this->assertSame( [], $this->s3->calls_to( 'deleteObject' ), 'Nothing is deleted without a verified copy.' );
+		$this->assertSame( [], $this->s3_calls( 'DeleteObject' ), 'Nothing is deleted without a verified copy.' );
 		$this->assertSame( 'unsafe bytes', $this->body( $main ) );
 		$this->assertSame( 'unsafe thumb', $this->body( $thumb ) );
 	}
@@ -96,9 +159,10 @@ class StorageBackendClientTest extends StorageBackendTestCase {
 	public function test_a_delete_that_throws_is_still_checked_with_a_lookup() : void {
 		$path = $this->path( 'uploads/doc.pdf' );
 		$this->seed( $path, 'bytes' );
-		$this->s3->failures['deleteObject'] = new FakeS3Exception( 'AccessDenied', 403 );
+		$this->failures['DeleteObject'] = $this->s3_error( 'DeleteObject', 'AccessDenied', 403 );
 
 		$this->assertFalse( Storage\delete( $path ) );
 		$this->assertSame( 'bytes', $this->body( $path ) );
+		$this->assertSame( [ 'DeleteObject', 'HeadObject' ], $this->s3_command_names() );
 	}
 }
