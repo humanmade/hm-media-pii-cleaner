@@ -272,6 +272,7 @@ class StorageBackendClientTest extends StorageBackendTestCase {
 		$this->assertFalse( $result['ok'] );
 		$this->assertStringContainsString( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIR', $result['detail'] );
 		$this->assertStringContainsString( 'private s3:// location', $result['detail'] );
+		$this->assertStringNotContainsString( HM_MEDIA_PII_CLEANER_QUARANTINE_DIR, $result['detail'], 'The detail is visible to editors, so it does not name the quarantine directory.' );
 		$this->assertSame( [], $this->s3_calls( 'DeleteObject' ) );
 		$this->assertSame( [], $this->meta, 'No quarantine record is written.' );
 		$this->assertSame( 'unsafe bytes', $this->body( $main ) );

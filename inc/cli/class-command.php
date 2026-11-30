@@ -17,6 +17,7 @@
 
 namespace HM\MediaPiiCleaner\Cli;
 
+use HM\MediaPiiCleaner\Files;
 use HM\MediaPiiCleaner\Status;
 use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Images;
@@ -405,6 +406,14 @@ class Command extends \WP_CLI_Command {
 				);
 			},
 			$results
+		);
+
+		\WP_CLI::log(
+			sprintf(
+				'Quarantine directory: %s%s',
+				Files\quarantine_base_dir(),
+				Files\quarantine_dir_is_default_temp() ? ' (system temporary directory; it may not persist, so set a private, persistent location)' : ''
+			)
 		);
 
 		foreach ( $counts as $status => $count ) {

@@ -306,6 +306,11 @@ function render_admin_notice() : void {
 			count( $flagged )
 		);
 		echo ' <a href="' . esc_url( admin_url( 'upload.php' ) ) . '">' . esc_html__( 'Review in Media Library', 'hm-media-pii-cleaner' ) . '</a>';
+
+		if ( current_user_can( 'manage_options' ) && Files\quarantine_dir_is_default_temp() ) {
+			echo ' ' . esc_html__( 'Quarantined copies are in a temporary directory that may not persist; set a private, persistent location (see https://github.com/humanmade/hm-media-pii-cleaner#quarantine-location).', 'hm-media-pii-cleaner' );
+		}
+
 		echo '</p></div>';
 	}
 

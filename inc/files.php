@@ -111,10 +111,62 @@ function is_quarantined( int $attachment_id ) : bool {
 }
 
 /**
- * Move public files for an unsafe attachment outside the document root.
+ * Get the directory that holds the quarantine directories of newly quarantined attachments.
  *
- * The destination can be overridden by hosts with a dedicated private volume.
- * Each file is renamed into the quarantine when both paths are local. Otherwise
+ * It is the HM_MEDIA_PII_CLEANER_QUARANTINE_DIR constant when that is defined,
+ * and a directory in the system temporary directory otherwise. The
+ * `hm_media_pii_cleaner_quarantine_dir` filter can replace either.
+ *
+ * @return string Directory path or stream URL, without a trailing slash unless the host's setting has one.
+ */
+function quarantine_base_dir() : string {
+	$constant = defined( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIR' ) ? HM_MEDIA_PII_CLEANER_QUARANTINE_DIR : '';
+	$default  = is_string( $constant ) && '' !== $constant
+		? $constant
+		: trailingslashit( get_temp_dir() ) . HM_MEDIA_PII_CLEANER_QUARANTINE_DIRNAME;
+
+	/**
+	 * Filter the directory that holds quarantined files.
+	 *
+	 * Quarantined files still contain the metadata that was being removed, so use
+	 * a location that is private and persistent, and never one that is served
+	 * publicly, such as a directory under uploads. A `s3://` location in a private
+	 * bucket or prefix works with S3 Uploads. Attachments that are already
+	 * quarantined keep the directory recorded for them.
+	 *
+	 * @param string $directory Directory path or stream URL. The default is the HM_MEDIA_PII_CLEANER_QUARANTINE_DIR constant, or a directory in the system temporary directory when that is not defined.
+	 */
+	$directory = apply_filters( 'hm_media_pii_cleaner_quarantine_dir', $default );
+
+	if ( ! is_string( $directory ) || '' === $directory ) {
+		_doing_it_wrong(
+			'hm_media_pii_cleaner_quarantine_dir',
+			esc_html( 'The filter must return a non-empty string. The unfiltered quarantine directory is used.' ),
+			'1.0.0'
+		);
+
+		return $default;
+	}
+
+	return $directory;
+}
+
+/**
+ * Is quarantine using the system temporary directory because no location is configured?
+ *
+ * @return bool False when the constant or the `hm_media_pii_cleaner_quarantine_dir` filter sets the location.
+ */
+function quarantine_dir_is_default_temp() : bool {
+	$constant = defined( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIR' ) ? HM_MEDIA_PII_CLEANER_QUARANTINE_DIR : '';
+
+	return ( ! is_string( $constant ) || '' === $constant )
+		&& quarantine_base_dir() === trailingslashit( get_temp_dir() ) . HM_MEDIA_PII_CLEANER_QUARANTINE_DIRNAME;
+}
+
+/**
+ * Move public files for an unsafe attachment to the quarantine directory.
+ *
+ * The destination is set by `quarantine_base_dir()`. Each file is renamed into the quarantine when both paths are local. Otherwise
  * it is copied, and its public source is deleted only once the copy is verified.
  * The quarantine record is written only when every public file is confirmed gone.
  *
@@ -182,12 +234,9 @@ function quarantine_attachment( int $attachment_id ) : array {
 		];
 	}
 
-	$base_directory = defined( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIR' )
-		? HM_MEDIA_PII_CLEANER_QUARANTINE_DIR
-		: dirname( ABSPATH ) . '/hm-media-pii-cleaner-quarantine';
-	$directory      = trailingslashit( $base_directory ) . $attachment_id;
-	$handler        = Storage\handler_for( $directory );
-	$unsupported    = $handler->unsupported_reason( $directory );
+	$directory   = trailingslashit( quarantine_base_dir() ) . $attachment_id;
+	$handler     = Storage\handler_for( $directory );
+	$unsupported = $handler->unsupported_reason( $directory );
 
 	if ( '' !== $unsupported ) {
 		return [
@@ -201,7 +250,7 @@ function quarantine_attachment( int $attachment_id ) : array {
 			if ( ! Storage\handler_for( $path )->can_delete_without_copy( $path ) ) {
 				return [
 					'ok'     => false,
-					'detail' => sprintf( 'Could not create the quarantine directory %s, so the files were left in place and their URLs stay hidden. Set HM_MEDIA_PII_CLEANER_QUARANTINE_DIR to a private s3:// location, or disable quarantine.', $directory ) . not_files_note( $skipped ),
+					'detail' => 'Could not create the quarantine directory, so the files were left in place and their URLs stay hidden. Set the hm_media_pii_cleaner_quarantine_dir filter or HM_MEDIA_PII_CLEANER_QUARANTINE_DIR to a private s3:// location, or disable quarantine.' . not_files_note( $skipped ),
 				];
 			}
 		}

@@ -27,6 +27,9 @@ define( 'HM_MEDIA_PII_CLEANER_UNAVAILABLE_DETAIL', 'Attachment file not found; n
 // Detail recorded when an attachment's main file is on an s3:// path that can't be handled safely.
 define( 'HM_MEDIA_PII_CLEANER_UNSUPPORTED_S3_DETAIL', 's3:// storage is not supported without humanmade/s3-uploads 3.0 or later; file not processed.' );
 
+// Name of the default quarantine directory inside the system temporary directory.
+define( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIRNAME', 'hm-media-pii-cleaner-quarantine' );
+
 // Whether flagged and failed attachments have their files moved out of the document root.
 // Hosts may define this as false in wp-config.php before WordPress loads the plugin.
 defined( 'HM_MEDIA_PII_CLEANER_QUARANTINE' ) || define( 'HM_MEDIA_PII_CLEANER_QUARANTINE', true );

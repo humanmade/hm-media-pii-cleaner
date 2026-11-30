@@ -101,9 +101,6 @@ class QuarantineSettingTest extends TestCase {
 		Functions\when( 'wp_get_attachment_metadata' )->justReturn( [] );
 		Functions\when( 'wp_mkdir_p' )->justReturn( false );
 		Functions\when( 'trailingslashit' )->alias( static fn( $path ) => rtrim( $path, '/' ) . '/' );
-		if ( ! defined( 'ABSPATH' ) ) {
-			define( 'ABSPATH', sys_get_temp_dir() . '/hmpc-quarantine-public/' );
-		}
 
 		try {
 			$result = Files\quarantine_attachment( 27 );
@@ -129,9 +126,6 @@ class QuarantineSettingTest extends TestCase {
 		Functions\when( 'wp_get_attachment_metadata' )->justReturn( [] );
 		Functions\when( 'wp_mkdir_p' )->justReturn( false );
 		Functions\when( 'trailingslashit' )->alias( static fn( $path ) => rtrim( $path, '/' ) . '/' );
-		if ( ! defined( 'ABSPATH' ) ) {
-			define( 'ABSPATH', sys_get_temp_dir() . '/hmpc-quarantine-public/' );
-		}
 
 		try {
 			$this->assertSame( 'present', Storage\state( $path ) );
@@ -204,7 +198,7 @@ class QuarantineSettingTest extends TestCase {
 	public function test_enabled_quarantine_moves_the_files() : void {
 		$directory = sys_get_temp_dir() . '/hmpc-quarantine-' . wp_generate_uuid4();
 		mkdir( $directory );
-		define( 'ABSPATH', $directory . '/public/' );
+		$GLOBALS['hm_test_temp_dir'] = $directory;
 		$path = $directory . '/doc.pdf';
 		file_put_contents( $path, 'unsafe bytes' );
 		Functions\when( 'get_attached_file' )->justReturn( $path );

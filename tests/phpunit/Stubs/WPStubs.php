@@ -170,6 +170,12 @@ if ( ! function_exists( 'wp_tempnam' ) ) {
 	}
 }
 
+if ( ! function_exists( 'get_temp_dir' ) ) {
+	function get_temp_dir() : string {
+		return rtrim( $GLOBALS['hm_test_temp_dir'] ?? sys_get_temp_dir(), '/' ) . '/';
+	}
+}
+
 if ( ! function_exists( 'wp_delete_file' ) ) {
 	function wp_delete_file( string $file ) : void {
 		if ( is_file( $file ) ) {
