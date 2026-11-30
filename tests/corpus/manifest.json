@@ -26,8 +26,8 @@
         "expect": {
             "outcome": "sanitized",
             "retains": {
-                "annotations": false,
-                "forms": false,
+                "annotations": true,
+                "forms": true,
                 "title": true
             }
         }

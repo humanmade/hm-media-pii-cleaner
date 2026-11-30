@@ -241,16 +241,18 @@ class PdfRewritePolicyTest extends PdfRewriteTestCase {
 
 	public function test_a_field_name_is_not_touched_but_a_markup_annotation_author_is() : void {
 		$objects    = $this->page_objects();
-		$objects[3] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Annots [6 0 R 7 0 R 8 0 R] >>';
+		$objects[3] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Annots [6 0 R 7 0 R 8 0 R 9 0 R] >>';
 		$objects[6] = '<< /Subtype /Widget /FT /Tx /T (KEPT-FIELD-NAME) /M (kept-field-date) /Rect [0 0 1 1] >>';
 		$objects[7] = '<< /Subtype /Highlight /T (HIGHLIGHT-AUTHOR) /M (D:2020) /Contents (kept) /Rect [0 0 1 1] >>';
 		$objects[8] = '<< /Type /Annot /Subtype /Stamp /T (STAMP-AUTHOR) >>';
+		$objects[9] = '<< /Type /Annot /Subtype /Popup /Parent 7 0 R /Rect [0 0 1 1] /T (POPUP-AUTHOR) >>';
 		$content    = $this->everything_in( $this->clean( $this->classic_pdf( $objects ) ) );
 
 		$this->assertStringContainsString( 'KEPT-FIELD-NAME', $content );
 		$this->assertStringContainsString( 'kept-field-date', $content );
 		$this->assertStringNotContainsString( 'HIGHLIGHT-AUTHOR', $content );
 		$this->assertStringNotContainsString( 'STAMP-AUTHOR', $content );
+		$this->assertStringNotContainsString( 'POPUP-AUTHOR', $content );
 	}
 
 	public function test_a_script_hidden_where_the_policy_does_not_look_fails_verification() : void {

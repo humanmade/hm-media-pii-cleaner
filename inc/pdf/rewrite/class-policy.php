@@ -49,7 +49,7 @@ final class Policy {
 	/**
 	 * Annotation subtypes that carry an author name (/T) and a modification date (/M).
 	 */
-	private const MARKUP_SUBTYPES = [ 'Text', 'FreeText', 'Line', 'Square', 'Circle', 'Polygon', 'PolyLine', 'Highlight', 'Underline', 'Squiggly', 'StrikeOut', 'Stamp', 'Caret', 'Ink', 'Sound', 'Redact' ];
+	private const MARKUP_SUBTYPES = [ 'Text', 'FreeText', 'Line', 'Square', 'Circle', 'Polygon', 'PolyLine', 'Highlight', 'Underline', 'Squiggly', 'StrikeOut', 'Stamp', 'Caret', 'Ink', 'Sound', 'Redact', 'Popup' ];
 
 	/**
 	 * Most actions followed along a /Next chain.
