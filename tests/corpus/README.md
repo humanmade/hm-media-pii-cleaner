@@ -27,8 +27,9 @@ Each fixture is copied to a temporary directory and sanitized in its own PHP pro
 
 For a file that is sanitized, the test checks that:
 
-- no marker appears in the file or in `qpdf --qdf --object-streams=disable` output, in plain, hex-string or UTF-16BE form;
-- exiftool shows no value for Author, Creator, Producer, CreatorTool or MSIP fields;
+- no marker appears in the file, in `qpdf --qdf --object-streams=disable` output or in any stream body (Flate streams are inflated, so objects of a superseded revision are covered), in plain, hex-string or UTF-16BE form. A `MSIP_Label_` key counts as a leak too;
+- exiftool shows no value for the personal fields the plugin's verifier rejects (Author, Creator, Producer, CreatorTool, Subject, Keywords), their XMP equivalents (dc:creator, dc:subject, xmp:CreatorTool, pdf:Producer, pdf:Keywords) or MSIP fields. exiftool reads only the latest revision;
+- the output has one revision (one `startxref`, not counting the first-page section of a linearized file) and nothing else is left beside it;
 - `qpdf --check` passes with no warnings;
 - the page count matches the original;
 - every string in `text` is in the output. A missing string always fails, like a marker leak, unless `expect.broken` is true. Then the matrix shows the file as BROKEN and the test fails once the output is no longer broken, so you set `broken` back to false;
@@ -55,10 +56,10 @@ This rewrites `expect` in `manifest.json` after a full run. Review the diff.
 ## Regenerating the fixtures
 
 ```
-uv run --with pikepdf --with pyhanko --with pyhanko-certvalidator python -I tests/corpus/generate/generate.py
+uv run --with pikepdf==10.18.3 --with pyhanko==0.38.2 --with pyhanko-certvalidator==0.33.0 python -I tests/corpus/generate/generate.py
 ```
 
-The script needs `qpdf`. It checks that each file has the structure its name says, and rewrites the `file`, `features` and `markers` of its entries in `manifest.json`, keeping their `expect`. Output is equivalent from run to run but not byte-identical: the signed and encrypted files contain fresh random values, and the signing key is generated in memory and never stored.
+The script needs `qpdf`. It also writes `fixtures/harness/superseded-revision-leak.pdf`, a test-only file with markers in compressed objects of a superseded revision. `test_harness_reports_a_leak_hidden_in_a_superseded_revision` runs the leak checks on it and expects both the leak and the extra revision to be reported. It is not in the manifest and the sanitizer never runs on it. It checks that each file has the structure its name says, and rewrites the `file`, `features` and `markers` of its entries in `manifest.json`, keeping their `expect`. Output is equivalent from run to run but not byte-identical: the signed and encrypted files contain fresh random values, and the signing key is generated in memory and never stored.
 
 ## Adding a fixture
 
@@ -70,7 +71,7 @@ The script needs `qpdf`. It checks that each file has the structure its name say
 
 ## Extra files
 
-`HM_PII_CORPUS_EXTRA=/some/dir` also sanitizes every PDF under that directory, for example a folder of private samples that must not be committed. These files get only the generic checks: the sanitizer must not crash, a sanitized file must show no Author, Creator, Producer, CreatorTool or MSIP value in exiftool, the page count must match, and `qpdf --check` must pass on the output when it passes on the input. When the input already fails `qpdf --check`, the output isn't held to it and the report says "input already damaged". The results go to `tests/corpus/report-extra.md`.
+`HM_PII_CORPUS_EXTRA=/some/dir` also sanitizes every PDF under that directory, for example a folder of private samples that must not be committed. These files get only the generic checks: the sanitizer must not crash, a sanitized file must show no personal field in exiftool (the list above), have one revision, leave no other file beside it and keep its page count must match, and `qpdf --check` must pass on the output when it passes on the input. When the input already fails `qpdf --check`, the output isn't held to it and the report says "input already damaged". The results go to `tests/corpus/report-extra.md`.
 
 ```
 HM_PII_CORPUS_EXTRA=/some/dir composer test:corpus

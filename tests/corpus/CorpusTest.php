@@ -35,6 +35,8 @@ final class CorpusTest extends TestCase {
 			'1' === getenv( 'HM_PII_REQUIRE_TOOLS' ) ? self::fail( $message ) : self::markTestSkipped( $message . ' Set HM_PII_REQUIRE_TOOLS=1 to make this a failure.' );
 		}
 
+		ini_set( 'memory_limit', '1G' ); // The stream scan reads each output into memory.
+
 		self::$scratch = sys_get_temp_dir() . '/hm-pii-corpus-' . getmypid() . '-' . bin2hex( random_bytes( 3 ) );
 		mkdir( self::$scratch, 0777, true );
 	}
@@ -100,10 +102,10 @@ final class CorpusTest extends TestCase {
 		$listed = array_column( self::load_manifest(), 'file' );
 		$found  = [];
 
-		foreach ( glob( __DIR__ . '/fixtures/*/*.pdf' ) as $path ) {
+		foreach ( glob( __DIR__ . '/fixtures/generated/*.pdf' ) as $path ) {
 			$found[] = substr( $path, strlen( __DIR__ . '/fixtures/' ) );
 		}
-		foreach ( glob( __DIR__ . '/fixtures/*/*/*.pdf' ) as $path ) {
+		foreach ( glob( __DIR__ . '/fixtures/third-party/*/*.pdf' ) as $path ) {
 			$found[] = substr( $path, strlen( __DIR__ . '/fixtures/' ) );
 		}
 
@@ -134,6 +136,31 @@ final class CorpusTest extends TestCase {
 		unlink( $file );
 	}
 
+	public function test_harness_reports_a_leak_hidden_in_a_superseded_revision() : void {
+		$markers = [ 'PIIMARK-AUTHOR-Q7X', 'PIIMARK-XMPCREATOR-Q7X' ];
+		$dir     = self::$scratch . '/' . bin2hex( random_bytes( 4 ) );
+		$copy    = $dir . '/superseded-revision-leak.pdf';
+		$qdf     = $copy . '.qdf';
+
+		mkdir( $dir, 0777 );
+		copy( __DIR__ . '/fixtures/harness/superseded-revision-leak.pdf', $copy );
+		$this->assertTrue( Tools::qdf( $copy, $qdf ), 'qpdf must be able to read the file.' );
+
+		$this->assertSame( [], Tools::find_markers( $markers, [ $copy, $qdf ] ), 'The raw bytes and the QDF view must not show the markers.' );
+		$this->assertSame( [], Tools::personal_tags( (array) Tools::exiftool( $copy ) ), 'exiftool must not show the markers.' );
+
+		$failures = [];
+		$row      = self::new_row( 'superseded-revision-leak.pdf' );
+		$this->check_sanitized( $copy, $copy, '', $markers, [ 'features' => [] ], $row, $failures );
+
+		foreach ( $markers as $marker ) {
+			$this->assertContains( "Marker leaked into the output: $marker.", $failures );
+		}
+		$this->assertCount( 1, array_filter( $failures, static fn( string $failure ) : bool => str_contains( $failure, '2 revisions' ) ) );
+
+		self::remove_directory( $dir );
+	}
+
 	/**
 	 * The scanners must see in the original what they are meant to find in the
 	 * output, otherwise a clean result proves nothing.
@@ -149,7 +176,7 @@ final class CorpusTest extends TestCase {
 		$this->assertTrue( Tools::qdf( $source, $qdf, $password ), 'qpdf must be able to read the original.' );
 
 		$markers = $entry['markers'];
-		$found   = Tools::find_markers( $markers, [ $source, $qdf ] );
+		$found   = Tools::leaks( $markers, $source, $qdf );
 		sort( $markers );
 		sort( $found );
 		$this->assertSame( $markers, $found, 'Every listed marker must be in the original.' );
@@ -170,6 +197,8 @@ final class CorpusTest extends TestCase {
 		}
 
 		$readable = [] === array_intersect( $entry['features'], [ 'encrypted', 'damaged_xref', 'junk_header', 'trailing_garbage' ] );
+		// exiftool reads only the latest revision, which is clean in the incremental fixture.
+		$readable = $readable && ( ! in_array( 'incremental', $entry['features'], true ) || in_array( 'signed', $entry['features'], true ) );
 		$tags     = Tools::exiftool( $source );
 		if ( [] !== $markers && $readable ) {
 			$this->assertNotNull( $tags, 'exiftool must be able to read the original.' );
@@ -217,25 +246,14 @@ final class CorpusTest extends TestCase {
 
 		$run    = Tools::run( [ PHP_BINARY, '-d', 'memory_limit=256M', '-d', 'display_errors=stderr', '-d', 'error_reporting=-1', __DIR__ . '/worker.php', $copy ], 180 );
 		$result = json_decode( $run['stdout'], true );
-		$row    = [
-			'file'    => $label,
-			'outcome' => '',
-			'check'   => '-',
-			'pages'   => '-',
-			'kept'    => [],
-			'lost'    => [],
-			'ratio'   => '-',
-			'text'    => '-',
-			'broken'  => false,
-			'reason'  => '',
-		];
+		$row    = self::new_row( $label );
 
 		$failures = [];
 
 		if ( $run['timed_out'] ) {
 			$row['outcome'] = 'timeout';
 			$failures[]     = 'The sanitizer did not finish within 180 seconds.';
-		} elseif ( ! is_array( $result ) ) {
+		} elseif ( ! is_array( $result ) || 0 !== $run['exit'] ) {
 			$row['outcome'] = 'crash';
 			$row['reason']  = self::one_line( 'exit ' . $run['exit'] . ': ' . $run['stderr'] );
 			$failures[]     = 'The sanitizer process died (exit ' . $run['exit'] . '): ' . self::one_line( $run['stderr'] );
@@ -251,12 +269,15 @@ final class CorpusTest extends TestCase {
 		$retains = null;
 
 		if ( 'sanitized' === $row['outcome'] ) {
+			if ( self::has_other_files( $copy_dir, $source ) ) {
+				$failures[] = 'Files were left beside the sanitized output.';
+			}
 			$retains = $this->check_sanitized( $source, $copy, $password, $markers, $entry, $row, $failures );
 		} elseif ( ! in_array( $row['outcome'], [ 'timeout', 'crash' ], true ) ) {
 			if ( hash_file( 'sha256', $copy ) !== $hash_before ) {
 				$failures[] = 'A flagged file was changed in place.';
 			}
-			if ( [ basename( $source ) ] !== array_values( array_diff( scandir( $copy_dir ), [ '.', '..' ] ) ) ) {
+			if ( self::has_other_files( $copy_dir, $source ) ) {
 				$failures[] = 'Files were written next to a flagged file.';
 			}
 			if ( ! empty( $result['quarantine_recorded'] ) ) {
@@ -324,8 +345,14 @@ final class CorpusTest extends TestCase {
 			$failures[] = 'qpdf could not produce a QDF view of the output.';
 		}
 
-		foreach ( Tools::find_markers( $markers, $qdf_ready ? [ $copy, $qdf ] : [ $copy ] ) as $marker ) {
+		// An MSIP label key in the output is a leak whatever its value is.
+		foreach ( Tools::leaks( array_merge( $markers, [ 'MSIP_Label_' ] ), $copy, $qdf_ready ? $qdf : null ) as $marker ) {
 			$failures[] = "Marker leaked into the output: $marker.";
+		}
+
+		$revisions = Tools::revisions( $copy );
+		if ( $revisions > 1 ) {
+			$failures[] = "The output has $revisions revisions, so superseded objects may still hold removed data.";
 		}
 
 		$tags = Tools::exiftool( $copy );
@@ -400,6 +427,31 @@ final class CorpusTest extends TestCase {
 		}
 
 		return $retained;
+	}
+
+	/**
+	 * @return array<string, mixed>
+	 */
+	private static function new_row( string $label ) : array {
+		return [
+			'file'    => $label,
+			'outcome' => '',
+			'check'   => '-',
+			'pages'   => '-',
+			'kept'    => [],
+			'lost'    => [],
+			'ratio'   => '-',
+			'text'    => '-',
+			'broken'  => false,
+			'reason'  => '',
+		];
+	}
+
+	/**
+	 * Whether anything other than the file itself is in its directory.
+	 */
+	private static function has_other_files( string $directory, string $source ) : bool {
+		return [ basename( $source ) ] !== array_values( array_diff( scandir( $directory ), [ '.', '..' ] ) );
 	}
 
 	/**

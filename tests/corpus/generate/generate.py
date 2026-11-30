@@ -7,12 +7,13 @@ an allowed title that must survive.
 
 Run from the repository root:
 
-    uv run --with pikepdf --with pyhanko --with pyhanko-certvalidator python -I tests/corpus/generate/generate.py
+    uv run --with pikepdf==10.18.3 --with pyhanko==0.38.2 --with pyhanko-certvalidator==0.33.0 python -I tests/corpus/generate/generate.py
 
 Needs the `qpdf` command line tool. Output is equivalent from run to run, not
 byte-identical: the signed and encrypted fixtures contain fresh random values.
-The script also updates tests/corpus/manifest.json (file, features, markers),
-keeping each entry's recorded `expect` and any entry it doesn't generate.
+The script also writes fixtures/harness/superseded-revision-leak.pdf, a test-only file for the
+harness self-test that is not in the manifest, and updates tests/corpus/manifest.json (file,
+features, markers, text), keeping each entry's recorded `expect` and any entry it doesn't generate.
 """
 
 import datetime
@@ -32,6 +33,7 @@ from pikepdf import Array, Dictionary, Name, Pdf, String
 CORPUS = Path(__file__).resolve().parents[1]
 FIXTURES = CORPUS / 'fixtures'
 OUT = FIXTURES / 'generated'
+HARNESS = FIXTURES / 'harness'
 MANIFEST = CORPUS / 'manifest.json'
 
 TITLE = 'Test bed title'
@@ -215,13 +217,16 @@ def make_linearized(path, tmp):
 
 
 def make_hybrid(path):
-    """Classic xref table plus /XRefStm. The Info dictionary and font live in an object stream."""
+    """Classic xref table plus /XRefStm. Only the Info dictionary lives in an object stream.
+
+    The classic table leaves the Info object out, and the xref stream that /XRefStm points to
+    finds it. A reader that ignores /XRefStm sees no Info dictionary but a complete page.
+    """
     info = '<< ' + ' '.join(
         f'/{key} ({value})' for key, value in info_entries()
     ) + ' >>'
-    font = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
-    header = f'6 0 7 {len(info) + 1} '
-    object_stream = (header + info + '\n' + font).encode()
+    header = '6 0 '
+    object_stream = (header + info).encode()
     content = flate(page_text(body_text(1)))
     xmp = document_xmp()
 
@@ -241,16 +246,17 @@ def make_hybrid(path):
     add(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>')
     add(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 7 0 R >> >> >>')
     add(4, '<< /Filter /FlateDecode /Length LEN >>', content)
-    add(5, f'<< /Type /ObjStm /N 2 /First {len(header)} /Filter /FlateDecode /Length LEN >>', flate(object_stream))
+    add(5, f'<< /Type /ObjStm /N 1 /First {len(header)} /Filter /FlateDecode /Length LEN >>', flate(object_stream))
+    add(7, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
     add(8, '<< /Type /Metadata /Subtype /XML /Length LEN >>', xmp)
-    # Objects 6 and 7 are in the object stream: free in the table, found through /XRefStm.
-    xref_stream = bytes([2, 0, 5, 0, 2, 0, 5, 1])
-    add(9, '<< /Type /XRef /Size 10 /W [1 2 1] /Index [6 2] /Length LEN >>', xref_stream)
+    # Object 6 is in the object stream. It has no table entry and is found through /XRefStm.
+    xref_stream = bytes([2, 0, 5, 0])
+    add(9, '<< /Type /XRef /Size 10 /W [1 2 1] /Index [6 1] /Length LEN >>', xref_stream)
 
     table_offset = buffer.tell()
     lines = ['xref', '0 6', '0000000000 65535 f ']
     lines += [f'{offsets[number]:010d} 00000 n ' for number in range(1, 6)]
-    lines += ['8 2'] + [f'{offsets[number]:010d} 00000 n ' for number in (8, 9)]
+    lines += ['7 3'] + [f'{offsets[number]:010d} 00000 n ' for number in (7, 8, 9)]
     buffer.write(('\n'.join(lines) + '\n').encode())
     buffer.write(
         f'trailer\n<< /Size 10 /Root 1 0 R /Info 6 0 R /XRefStm {offsets[9]} '
@@ -261,29 +267,101 @@ def make_hybrid(path):
 
 
 def make_incremental(path):
-    """Revision 1 has marker metadata and an old title; an appended update changes /Title."""
-    raw = classic_bytes(build_base(title='Superseded title (first revision)'))
+    """Revision 1 carries the marker metadata (Info plus compressed XMP). Revision 2 replaces both with clean objects."""
+    raw = deflate_root_metadata(classic_bytes(build_base(title='Superseded title (first revision)')))
     with Pdf.open(io.BytesIO(raw)) as pdf:
-        info_number = pdf.trailer.Info.objgen[0]
+        numbers = sorted([(pdf.trailer.Info.objgen[0], 'info'), (pdf.Root.Metadata.objgen[0], 'xmp')])
         root_number = pdf.Root.objgen[0]
+        info_number = pdf.trailer.Info.objgen[0]
         size = int(pdf.trailer.Size)
         identifier = ''.join(bytes(part).hex() for part in pdf.trailer.ID[:1])
     previous = int(re.findall(rb'startxref\s+(\d+)', raw)[-1])
+
+    clean_xmp = (
+        '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>\n'
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        f'<dc:title><rdf:Alt><rdf:li xml:lang="x-default">{TITLE}</rdf:li></rdf:Alt></dc:title>'
+        '</rdf:Description></rdf:RDF></x:xmpmeta>\n<?xpacket end="w"?>'
+    ).encode('utf-8')
+    bodies = {
+        'info': f'<< /Title ({TITLE}) >>'.encode(),
+        'xmp': b'<< /Type /Metadata /Subtype /XML /Length %d >>\nstream\n%s\nendstream' % (len(clean_xmp), clean_xmp),
+    }
 
     update = io.BytesIO()
     update.write(raw)
     if not raw.endswith(b'\n'):
         update.write(b'\n')
-    offset = update.tell()
-    info = '<< ' + ' '.join(f'/{key} ({value})' for key, value in info_entries()) + ' >>'
-    update.write(f'{info_number} 0 obj\n{info}\nendobj\n'.encode())
+    offsets = {}
+    for number, kind in numbers:
+        offsets[number] = update.tell()
+        update.write(f'{number} 0 obj\n'.encode() + bodies[kind] + b'\nendobj\n')
     table = update.tell()
+    sections = ''.join(f'{number} 1\n{offsets[number]:010d} 00000 n \n' for number, _ in numbers)
     update.write(
-        f'xref\n{info_number} 1\n{offset:010d} 00000 n \n'
+        f'xref\n{sections}'
         f'trailer\n<< /Size {size} /Root {root_number} 0 R /Info {info_number} 0 R /Prev {previous} '
         f'/ID [<{identifier}><{identifier}>] >>\nstartxref\n{table}\n%%EOF\n'.encode()
     )
     path.write_bytes(update.getvalue())
+
+
+def make_superseded_leak(path):
+    """Test-only file for the harness: Info and XMP markers sit only in compressed objects of revision 1.
+
+    Revision 2 replaces them with clean objects of the same numbers, so qpdf --qdf and exiftool
+    show a clean file while the markers are still in the bytes.
+    """
+    buffer = io.BytesIO()
+    offsets = {}
+
+    def add(number, dictionary, stream=None):
+        offsets[number] = buffer.tell()
+        buffer.write(f'{number} 0 obj\n'.encode())
+        if stream is None:
+            buffer.write(dictionary.encode() + b'\nendobj\n')
+        else:
+            buffer.write(dictionary.replace('LEN', str(len(stream))).encode() + b'\nstream\n' + stream + b'\nendstream\nendobj\n')
+
+    def xref_stream(number, entries, size, index, extra):
+        rows = b''.join(bytes([kind]) + field.to_bytes(4, 'big') + bytes([generation]) for kind, field, generation in entries)
+        spans = ' '.join(f'{first} {count}' for first, count in index)
+        offsets[number] = buffer.tell()
+        buffer.write(
+            f'{number} 0 obj\n<< /Type /XRef /Size {size} /W [1 4 1] /Index [{spans}] /Root 1 0 R /Info 7 0 R {extra} /Length {len(rows)} >>\n'
+            .encode() + b'stream\n' + rows + b'\nendstream\nendobj\n'
+        )
+
+    xmp = (
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        f'<dc:creator><rdf:Seq><rdf:li>{MARKERS["xmp_creator"]}</rdf:li></rdf:Seq></dc:creator>'
+        '</rdf:Description></rdf:RDF></x:xmpmeta>'
+    ).encode()
+    header = '7 0 '
+    info = f'<< /Title ({TITLE}) /Author ({MARKERS["author"]}) >>'
+
+    buffer.write(b'%PDF-1.5\n%\xe2\xe3\xcf\xd3\n')
+    add(1, '<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R >>')
+    add(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>')
+    add(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>')
+    add(4, '<< /Filter /FlateDecode /Length LEN >>', flate(page_text(body_text(1))))
+    add(5, '<< /Type /Metadata /Subtype /XML /Filter /FlateDecode /Length LEN >>', flate(xmp))
+    add(6, f'<< /Type /ObjStm /N 1 /First {len(header)} /Filter /FlateDecode /Length LEN >>', flate((header + info).encode()))
+    first = buffer.tell()
+    entries = [(0, 0, 255)] + [(1, offsets[number], 0) for number in range(1, 7)] + [(2, 6, 0), (1, first, 0)]
+    xref_stream(8, entries, 9, [(0, 9)], '')
+    buffer.write(f'startxref\n{first}\n%%EOF\n'.encode())
+
+    add(1, '<< /Type /Catalog /Pages 2 0 R >>')
+    add(5, '<< /Type /Metadata /Subtype /XML /Length 0 >>', b'')
+    add(7, f'<< /Title ({TITLE}) >>')
+    second = buffer.tell()
+    entries = [(1, offsets[1], 0), (1, offsets[5], 0), (1, offsets[7], 0), (1, second, 0)]
+    xref_stream(10, entries, 11, [(1, 1), (5, 1), (7, 1), (10, 1)], f'/Prev {first}')
+    buffer.write(f'startxref\n{second}\n%%EOF\n'.encode())
+    path.write_bytes(buffer.getvalue())
 
 
 def image_xobject(pdf, compressed_xmp):
@@ -483,7 +561,7 @@ CHECKS = {
     'object-streams.pdf': lambda raw, qdf: has(raw, b'/Type /ObjStm', b'/Type /XRef') and b'\nxref\n' not in raw,
     'hybrid-xref.pdf': lambda raw, qdf: has(raw, b'\nxref\n', b'/XRefStm', b'/Type /ObjStm'),
     'linearized.pdf': lambda raw, qdf: b'/Linearized' in raw[:1024],
-    'incremental-update.pdf': lambda raw, qdf: raw.count(b'%%EOF') == 2 and raw.count(b'/Prev') == 1 and b'Superseded title' in raw,
+    'incremental-update.pdf': lambda raw, qdf: raw.count(b'%%EOF') == 2 and raw.count(b'/Prev') == 1 and b'Superseded title' in raw and MARKERS['xmp_creator'].encode() not in raw,
     'image-xmp.pdf': lambda raw, qdf: IMAGE_MARKERS['image_creator'].encode() in raw and b'/Subtype /Image' in raw,
     'image-xmp-compressed.pdf': lambda raw, qdf: IMAGE_MARKERS['image_creator'].encode() not in raw and IMAGE_MARKERS['image_creator'].encode() in qdf.encode('latin-1'),
     'outlines.pdf': lambda raw, qdf: has(qdf.encode('latin-1'), b'/Outlines', b'Section 1.1.1'),
@@ -570,6 +648,17 @@ def decrypted_qdf(path, password=''):
     return result.stdout.decode('latin-1')
 
 
+def inflated_streams(raw):
+    """The inflated body of every Flate stream in the file, including objects no longer referenced."""
+    bodies = []
+    for match in re.finditer(rb'stream\r?\n(.*?)\r?\nendstream', raw, re.DOTALL):
+        try:
+            bodies.append(zlib.decompress(match.group(1)))
+        except zlib.error:
+            pass
+    return bodies
+
+
 def verify(name, markers):
     path = OUT / name
     raw = path.read_bytes()
@@ -578,7 +667,8 @@ def verify(name, markers):
     qdf = decrypted_qdf(path, USER_PASSWORD if name == 'encrypted-user.pdf' else '')
     if not CHECKS[name](raw, qdf):
         raise SystemExit(f'{name}: the file does not have the structure this variant is meant to have')
-    present = [marker for marker in markers if marker in qdf or marker.encode() in raw]
+    haystacks = [raw, qdf.encode('latin-1')] + inflated_streams(raw)
+    present = [marker for marker in markers if any(marker.encode() in haystack for haystack in haystacks)]
     # pyHanko rewrites /Producer and pdf:Producer when it signs, so the signed file keeps fewer markers.
     if name != 'signed.pdf' and present != markers:
         raise SystemExit(f'{name}: markers missing: {sorted(set(markers) - set(present))}')
@@ -614,8 +704,10 @@ def main():
     if shutil.which('qpdf') is None:
         raise SystemExit('qpdf is required to generate the fixtures.')
     OUT.mkdir(parents=True, exist_ok=True)
-    for stale in OUT.glob('*.pdf'):
+    HARNESS.mkdir(parents=True, exist_ok=True)
+    for stale in [*OUT.glob('*.pdf'), *HARNESS.glob('*.pdf')]:
         stale.unlink()
+    make_superseded_leak(HARNESS / 'superseded-revision-leak.pdf')
     with tempfile.TemporaryDirectory() as directory:
         names = build_all(Path(directory))
     markers_by_name = {}
@@ -624,6 +716,12 @@ def main():
         markers_by_name[name] = verify(name, expected)
         print(f'{name}: {(OUT / name).stat().st_size} bytes, {len(markers_by_name[name])} markers')
     update_manifest(names, markers_by_name)
+    leak = (HARNESS / 'superseded-revision-leak.pdf').read_bytes()
+    streams = inflated_streams(leak)
+    if not all(any(marker.encode() in body for body in streams) for marker in (MARKERS['author'], MARKERS['xmp_creator'])):
+        raise SystemExit('superseded-revision-leak.pdf: the markers are not in its compressed objects')
+    if any(marker in decrypted_qdf(HARNESS / 'superseded-revision-leak.pdf') for marker in MARKERS.values()):
+        raise SystemExit('superseded-revision-leak.pdf: qpdf --qdf still shows a marker')
 
 
 if __name__ == '__main__':

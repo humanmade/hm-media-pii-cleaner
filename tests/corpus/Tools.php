@@ -25,9 +25,11 @@ class Tools {
 	];
 
 	/**
-	 * Exiftool tag names (without the group) that must never carry a value after sanitizing.
+	 * Exiftool tag names (without the group) that must never carry a value after sanitizing:
+	 * the personal /Info keys the plugin's verifier rejects and their XMP equivalents (dc:creator,
+	 * dc:subject, xmp:CreatorTool, pdf:Producer, pdf:Keywords), plus MSIP labels.
 	 */
-	private const PERSONAL_TAG_PATTERN = '/^(?:Author|Creator|Producer|CreatorTool|MSIP)/i';
+	private const PERSONAL_TAG_PATTERN = '/^(?:(?:Author|Creator|Producer|CreatorTool|Subject|Keywords)$|MSIP)/i';
 
 	/**
 	 * Whether a command is on the PATH.
@@ -188,7 +190,9 @@ class Tools {
 	}
 
 	/**
-	 * Every tag exiftool reads from a file, including earlier revisions, keyed `Group:Tag`.
+	 * The tags exiftool reads from the latest revision of a file, keyed `Group:Tag`. Duplicate
+	 * tags within that revision are kept (`-a`). Earlier revisions of an incrementally updated
+	 * file are not read.
 	 *
 	 * @return array<string, mixed>|null Null when exiftool fails.
 	 */
@@ -235,33 +239,157 @@ class Tools {
 	 * @return string[] The markers that appear in any of them.
 	 */
 	public static function find_markers( array $markers, array $files ) : array {
-		$needles = [];
-		foreach ( $markers as $marker ) {
-			$needles[ $marker ] = self::needles( $marker );
-		}
+		$needles = self::needle_map( $markers );
+		$found   = [];
 
-		$found = [];
 		foreach ( $files as $file ) {
 			self::scan(
 				$file,
-				max( array_map( 'strlen', array_merge( [ '' ], ...array_values( $needles ) ) ) ),
+				self::longest( $needles ),
 				static function ( string $buffer ) use ( &$needles, &$found ) : bool {
-					foreach ( $needles as $marker => $forms ) {
-						foreach ( $forms as $form ) {
-							if ( str_contains( $buffer, $form ) ) {
-								$found[]  = $marker;
-								unset( $needles[ $marker ] );
-								break;
-							}
-						}
-					}
-
-					return [] !== $needles;
+					return self::match_needles( $buffer, $needles, $found );
 				}
 			);
 		}
 
 		return $found;
+	}
+
+	/**
+	 * Markers found in the body of every `stream ... endstream` in a file, inflating Flate
+	 * streams. This reaches compressed objects that qpdf --qdf and exiftool never show, such as
+	 * objects of a superseded revision.
+	 *
+	 * @param string[] $markers Marker strings.
+	 * @return string[] The markers found.
+	 */
+	public static function find_markers_in_streams( array $markers, string $file ) : array {
+		$needles = self::needle_map( $markers );
+		$overlap = self::longest( $needles );
+		$found   = [];
+		$data    = (string) file_get_contents( $file );
+		$offset  = 0;
+
+		while ( [] !== $needles && false !== ( $at = strpos( $data, 'stream', $offset ) ) ) {
+			$offset = $at + 6;
+			if ( $at >= 3 && 'end' === substr( $data, $at - 3, 3 ) ) {
+				continue;
+			}
+
+			$start = $offset;
+			if ( "\r\n" === substr( $data, $start, 2 ) ) {
+				$start += 2;
+			} elseif ( "\n" === substr( $data, $start, 1 ) || "\r" === substr( $data, $start, 1 ) ) {
+				++$start;
+			} else {
+				continue;
+			}
+
+			$end = strpos( $data, 'endstream', $start );
+			if ( false === $end ) {
+				break;
+			}
+
+			$body   = substr( $data, $start, $end - $start );
+			$offset = $end + 9;
+
+			self::match_needles( $body, $needles, $found );
+
+			$context = [] !== $needles ? @inflate_init( ZLIB_ENCODING_DEFLATE ) : false;
+			if ( false === $context ) {
+				continue;
+			}
+
+			$carry = '';
+			$total = 0;
+			foreach ( str_split( $body, 65536 ) as $part ) {
+				$inflated = @inflate_add( $context, $part );
+				if ( false === $inflated ) {
+					break;
+				}
+
+				$total += strlen( $inflated );
+				$buffer = $carry . $inflated;
+				if ( ! self::match_needles( $buffer, $needles, $found ) || $total > 67108864 ) {
+					break;
+				}
+
+				$carry = substr( $buffer, -max( 1, $overlap - 1 ) );
+			}
+		}
+
+		return $found;
+	}
+
+	/**
+	 * Markers found anywhere in a PDF: its raw bytes, its QDF view and its stream bodies.
+	 *
+	 * @param string[]    $markers Marker strings.
+	 * @param string      $file    The PDF.
+	 * @param string|null $qdf     Its QDF view, when qpdf could write one.
+	 * @return string[]
+	 */
+	public static function leaks( array $markers, string $file, ?string $qdf ) : array {
+		return array_values(
+			array_unique(
+				array_merge(
+					self::find_markers( $markers, null === $qdf ? [ $file ] : [ $file, $qdf ] ),
+					self::find_markers_in_streams( $markers, $file )
+				)
+			)
+		);
+	}
+
+	/**
+	 * Number of revisions in a file: its `startxref` sections, not counting the first-page
+	 * section of a linearized file.
+	 */
+	public static function revisions( string $file ) : int {
+		$data  = (string) file_get_contents( $file );
+		$count = preg_match_all( '/startxref\s+\d+/', $data );
+
+		return max( 1, $count - ( str_contains( substr( $data, 0, 1024 ), '/Linearized' ) ? 1 : 0 ) );
+	}
+
+	/**
+	 * @param string[] $markers Marker strings.
+	 * @return array<string, string[]> Byte patterns for each marker.
+	 */
+	private static function needle_map( array $markers ) : array {
+		$needles = [];
+		foreach ( $markers as $marker ) {
+			$needles[ $marker ] = self::needles( $marker );
+		}
+
+		return $needles;
+	}
+
+	/**
+	 * @param array<string, string[]> $needles Byte patterns for each marker.
+	 */
+	private static function longest( array $needles ) : int {
+		return max( array_map( 'strlen', array_merge( [ '' ], ...array_values( $needles ) ) ) );
+	}
+
+	/**
+	 * Move every marker found in a buffer from $needles to $found.
+	 *
+	 * @param array<string, string[]> $needles Byte patterns for the markers still to find.
+	 * @param string[]                $found   Markers found so far.
+	 * @return bool Whether any marker is still to be found.
+	 */
+	private static function match_needles( string $buffer, array &$needles, array &$found ) : bool {
+		foreach ( $needles as $marker => $forms ) {
+			foreach ( $forms as $form ) {
+				if ( str_contains( $buffer, $form ) ) {
+					$found[] = $marker;
+					unset( $needles[ $marker ] );
+					break;
+				}
+			}
+		}
+
+		return [] !== $needles;
 	}
 
 	/**

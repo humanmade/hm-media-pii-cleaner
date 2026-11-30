@@ -182,8 +182,7 @@
             "outcome": "sanitized",
             "retains": {
                 "title": false
-            },
-            "broken": true
+            }
         }
     },
     {
