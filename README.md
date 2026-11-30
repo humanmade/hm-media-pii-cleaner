@@ -247,6 +247,8 @@ composer test
 composer lint
 ```
 
+`tests/corpus/` runs the PDF sanitizer over many PDF structures and records the results; see [tests/corpus/README.md](tests/corpus/README.md).
+
 `bin/build-zip.sh` builds the installable zip into `build/`, with production `vendor/` included.
 
 ### Running tests
