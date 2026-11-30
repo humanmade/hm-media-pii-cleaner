@@ -14,6 +14,9 @@ require_once __DIR__ . '/Stubs/FakeWpdb.php';
 
 require_once __DIR__ . '/../../vendor/autoload.php';
 
+// Patchwork is loaded here, before the plugin files, so that it can redefine the internal functions that patchwork.json lists.
+require_once __DIR__ . '/../../vendor/antecedent/patchwork/Patchwork.php';
+
 require_once __DIR__ . '/TestCase.php';
 
 $plugin_dir = dirname( __DIR__, 2 );

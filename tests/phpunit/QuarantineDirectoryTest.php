@@ -183,7 +183,7 @@ class QuarantineDirectoryTest extends TestCase {
 		chmod( $base, 0777 );
 
 		try {
-			$this->assertTrue( Storage\default_handler()->prepare_directory( $base . '/51' ) );
+			$this->assertSame( 'ok', Storage\default_handler()->prepare_directory( $base . '/51' ) );
 			$this->assertSame( 0700, fileperms( $base ) & 0777 );
 			$this->assertSame( 0700, fileperms( $base . '/51' ) & 0777 );
 		} finally {
@@ -199,7 +199,7 @@ class QuarantineDirectoryTest extends TestCase {
 		symlink( $real, $link );
 
 		try {
-			$this->assertFalse( Storage\default_handler()->prepare_directory( $link . '/52' ) );
+			$this->assertSame( 'unsafe:its parent directory is a symbolic link', Storage\default_handler()->prepare_directory( $link . '/52' ) );
 			$this->assertSame( 0700, fileperms( $real ) & 0777 );
 		} finally {
 			unlink( $link );
@@ -216,7 +216,7 @@ class QuarantineDirectoryTest extends TestCase {
 		symlink( $target, $base . '/53' );
 
 		try {
-			$this->assertFalse( Storage\default_handler()->prepare_directory( $base . '/53' ) );
+			$this->assertSame( 'unsafe:the directory is a symbolic link', Storage\default_handler()->prepare_directory( $base . '/53' ) );
 			$this->assertSame( 0755, fileperms( $target ) & 0777, 'The link target is left alone.' );
 		} finally {
 			unlink( $base . '/53' );
@@ -234,8 +234,173 @@ class QuarantineDirectoryTest extends TestCase {
 
 		Functions\when( 'wp_mkdir_p' )->justReturn( true );
 
-		$this->assertFalse( Storage\default_handler()->prepare_directory( $base . '/hmpc-not-created' ) );
+		$this->assertSame( 'unsafe:its parent directory belongs to another user', Storage\default_handler()->prepare_directory( $base . '/hmpc-not-created' ) );
 		$this->assertSame( 0, fileowner( $base ), 'The directory is left alone.' );
+	}
+
+	public function test_a_configured_directory_that_cannot_be_made_private_fails_the_mode_check_even_without_the_owner_check() : void {
+		$base = realpath( '/tmp' );
+
+		if ( ! function_exists( 'posix_geteuid' ) || 0 === posix_geteuid() || false === $base || is_link( $base ) || 0 !== fileowner( $base ) ) {
+			$this->markTestSkipped( 'Needs a directory owned by root and a process that is not root.' );
+		}
+
+		Functions\when( 'wp_mkdir_p' )->justReturn( true );
+
+		$this->assertSame( 'unsafe:its parent directory does not have mode 0700', Storage\default_handler()->prepare_directory( $base . '/hmpc-not-created', false ) );
+		$this->assertSame( 0, fileowner( $base ), 'The directory is left alone.' );
+	}
+
+	/**
+	 * Make the directory owner check see a directory as belonging to another user.
+	 *
+	 * @param string $directory A directory the process owns.
+	 */
+	private function pretend_directories_belong_to_another_user( string $directory ) : void {
+		Functions\when( 'posix_geteuid' )->justReturn( fileowner( $directory ) + 1 );
+	}
+
+	public function test_the_owner_check_applies_only_when_it_is_asked_for() : void {
+		$this->mkdir_p_stand_in();
+		$base = $this->scratch_directory();
+		mkdir( $base, 0700 );
+		$this->pretend_directories_belong_to_another_user( $base );
+
+		try {
+			$this->assertSame( 'unsafe:its parent directory belongs to another user', Storage\default_handler()->prepare_directory( $base . '/54', true ) );
+			$this->assertSame( 'ok', Storage\default_handler()->prepare_directory( $base . '/54', false ), 'A configured directory is accepted when it is private and can be written to.' );
+		} finally {
+			$this->remove_directory( $base );
+		}
+	}
+
+	public function test_a_directory_that_cannot_be_created_under_a_link_is_unsafe_not_uncreatable() : void {
+		$real = $this->scratch_directory();
+		$link = $real . '-link';
+		mkdir( $real, 0700 );
+		symlink( $real, $link );
+		Functions\when( 'wp_mkdir_p' )->justReturn( false );
+
+		try {
+			$this->assertSame( 'unsafe:its parent directory is a symbolic link', Storage\default_handler()->prepare_directory( $link . '/55' ) );
+		} finally {
+			unlink( $link );
+			$this->remove_directory( $real );
+		}
+	}
+
+	public function test_a_directory_that_cannot_be_created_under_a_missing_parent_is_uncreatable() : void {
+		Functions\when( 'wp_mkdir_p' )->justReturn( false );
+
+		$this->assertSame( 'uncreatable', Storage\default_handler()->prepare_directory( $this->scratch_directory() . '/56' ) );
+	}
+
+	/**
+	 * Point quarantine at a directory through the filter, and give an attachment a local file to move there.
+	 *
+	 * @param string $base Directory that holds the quarantine directories, or an empty string to keep the default.
+	 * @return string The attachment's file.
+	 */
+	private function attachment_to_quarantine( string $base ) : string {
+		$path = $this->attachment_file( 'hmpc-quarantine-flow-' );
+		Functions\when( 'wp_basename' )->alias( 'basename' );
+		Functions\when( 'wp_unique_filename' )->alias( static fn( string $directory, string $name ) : string => $name );
+
+		if ( '' !== $base ) {
+			Filters\expectApplied( 'hm_media_pii_cleaner_quarantine_dir' )->andReturn( $base );
+		}
+
+		return $path;
+	}
+
+	public function test_a_file_is_left_in_place_when_the_quarantine_directory_is_a_link() : void {
+		$real = $this->scratch_directory();
+		$link = $real . '-link';
+		mkdir( $real, 0700 );
+		symlink( $real, $link );
+		$path = $this->attachment_to_quarantine( $link );
+		$meta = &$this->record_meta();
+
+		try {
+			$result = Files\quarantine_attachment( 33 );
+
+			$this->assertFalse( $result['ok'] );
+			$this->assertSame( 'Quarantine directory failed a safety check (its parent directory is a symbolic link); quarantine will be retried.', $result['detail'] );
+			$this->assertFileExists( $path );
+			$this->assertSame( [], $meta, 'No quarantine record is written.' );
+		} finally {
+			@unlink( $path );
+			unlink( $link );
+			$this->remove_directory( $real );
+		}
+	}
+
+	public function test_a_file_is_left_in_place_when_the_directory_under_a_link_cannot_be_created() : void {
+		$real = $this->scratch_directory();
+		$link = $real . '-link';
+		mkdir( $real, 0700 );
+		symlink( $real, $link );
+		$path = $this->attachment_to_quarantine( $link );
+		Functions\when( 'wp_mkdir_p' )->justReturn( false );
+		$meta = &$this->record_meta();
+
+		try {
+			$result = Files\quarantine_attachment( 34 );
+
+			$this->assertFalse( $result['ok'] );
+			$this->assertStringContainsString( 'failed a safety check (its parent directory is a symbolic link)', $result['detail'] );
+			$this->assertFileExists( $path );
+			$this->assertSame( [], $meta );
+		} finally {
+			@unlink( $path );
+			unlink( $link );
+			$this->remove_directory( $real );
+		}
+	}
+
+	public function test_a_file_is_left_in_place_when_the_default_temporary_location_belongs_to_another_user() : void {
+		$temp                        = $this->scratch_directory();
+		$GLOBALS['hm_test_temp_dir'] = $temp;
+		mkdir( $temp, 0700 );
+		$this->pretend_directories_belong_to_another_user( $temp );
+		$path = $this->attachment_to_quarantine( '' );
+		$meta = &$this->record_meta();
+
+		try {
+			$this->assertTrue( Files\quarantine_dir_is_default_temp() );
+
+			$result = Files\quarantine_attachment( 35 );
+
+			$this->assertFalse( $result['ok'] );
+			$this->assertSame( 'Quarantine directory failed a safety check (its parent directory belongs to another user); quarantine will be retried.', $result['detail'] );
+			$this->assertFileExists( $path );
+			$this->assertSame( [], $meta );
+		} finally {
+			@unlink( $path );
+			$this->remove_directory( $temp );
+		}
+	}
+
+	public function test_a_configured_directory_that_belongs_to_another_user_is_used_when_it_can_be_written_to() : void {
+		$base = $this->scratch_directory();
+		mkdir( $base, 0700 );
+		$this->pretend_directories_belong_to_another_user( $base );
+		$path = $this->attachment_to_quarantine( $base );
+		$meta = &$this->record_meta();
+
+		try {
+			$this->assertFalse( Files\quarantine_dir_is_default_temp() );
+
+			$result = Files\quarantine_attachment( 36 );
+
+			$this->assertTrue( $result['ok'], $result['detail'] );
+			$this->assertFileDoesNotExist( $path );
+			$this->assertSame( $base . '/36', $meta[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
+			$this->assertSame( 'unsafe bytes', file_get_contents( $base . '/36/' . basename( $path ) ) );
+		} finally {
+			@unlink( $path );
+			$this->remove_directory( $base );
+		}
 	}
 
 	public function test_the_constant_replaces_the_default() : void {

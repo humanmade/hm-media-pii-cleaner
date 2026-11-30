@@ -316,11 +316,12 @@ class S3_Uploads_Handler extends Handler {
 	/**
 	 * A bucket has no directories to create, so the quarantine prefix needs no preparation.
 	 *
-	 * @param string $dir `s3://bucket/prefix` URL.
-	 * @return bool
+	 * @param string $dir         `s3://bucket/prefix` URL.
+	 * @param bool   $check_owner Not used.
+	 * @return string `ok`, or `uncreatable` when S3 Uploads 3 isn't active.
 	 */
-	public function prepare_directory( string $dir ) : bool {
-		return $this->has_client();
+	public function prepare_directory( string $dir, bool $check_owner = true ) : string {
+		return $this->has_client() ? 'ok' : 'uncreatable';
 	}
 
 	/**

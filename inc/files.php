@@ -298,12 +298,17 @@ function quarantine_dir_is_default_temp() : bool {
  * it is never created, and its files keep their basenames: they share one
  * directory, where basenames are unique.
  *
- * If the quarantine directory can't be created or isn't private, or there is no
- * directory to use, public files whose handler allows it are deleted without a copy: leaving a known unsafe file at its
- * uploads URL is worse than requiring restoration from a backup. Other files,
- * such as S3 Uploads objects, are left in place and no record is written,
- * because deleting one without a copy can't be undone and the render guard
- * keeps its URL hidden.
+ * If the quarantine directory can't be created, or there is no directory to
+ * use, public files whose handler allows it are deleted without a copy: leaving
+ * a known unsafe file at its uploads URL is worse than requiring restoration
+ * from a backup. Other files, such as S3 Uploads objects, are left in place and
+ * no record is written, because deleting one without a copy can't be undone and
+ * the render guard keeps its URL hidden.
+ *
+ * A local quarantine directory that exists but fails a safety check, such as a
+ * link, a directory that belongs to another user in the default temporary
+ * location, or one that can't be made private, never leads to a deletion. Every
+ * file is left in place, no record is written, and the next run tries again.
  *
  * @param int $attachment_id Attachment post ID.
  * @return array{ok: bool, detail: string}
@@ -364,7 +369,16 @@ function quarantine_attachment( int $attachment_id ) : array {
 		}
 	}
 
-	if ( null === $handler || ! $handler->prepare_directory( $directory ) ) {
+	$prepared = null === $handler ? 'uncreatable' : $handler->prepare_directory( $directory, quarantine_dir_is_default_temp() );
+
+	if ( str_starts_with( $prepared, 'unsafe:' ) ) {
+		return [
+			'ok'     => false,
+			'detail' => sprintf( 'Quarantine directory failed a safety check (%s); quarantine will be retried.', substr( $prepared, 7 ) ) . not_files_note( $skipped ),
+		];
+	}
+
+	if ( null === $handler || 'ok' !== $prepared ) {
 		foreach ( $paths as $path ) {
 			if ( ! Storage\handler_for( $path )->can_delete_without_copy( $path ) ) {
 				return [

@@ -36,10 +36,10 @@ class HmpcxHandler extends Handler {
 		return str_contains( $path, 'flaky' ) ? 'unknown' : parent::state( $path );
 	}
 
-	public function prepare_directory( string $dir ) : bool {
+	public function prepare_directory( string $dir, bool $check_owner = true ) : string {
 		$this->prepared[] = $dir;
 
-		return true;
+		return 'ok';
 	}
 
 	public function unique_destination( string $dir, string $path ) : string {
