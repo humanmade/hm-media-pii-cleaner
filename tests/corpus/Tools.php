@@ -257,9 +257,10 @@ class Tools {
 	}
 
 	/**
-	 * Markers found in the body of every `stream ... endstream` in a file, inflating Flate
-	 * streams. This reaches compressed objects that qpdf --qdf and exiftool never show, such as
-	 * objects of a superseded revision.
+	 * Markers found in zlib-compressed data anywhere in a file. Inflation is tried at every byte
+	 * pair that can start a zlib stream, so it does not depend on where the PDF says its streams
+	 * are. This reaches compressed objects that qpdf --qdf and exiftool never show, such as objects
+	 * of a superseded revision.
 	 *
 	 * @param string[] $markers Marker strings.
 	 * @return string[] The markers found.
@@ -269,49 +270,26 @@ class Tools {
 		$overlap = self::longest( $needles );
 		$found   = [];
 		$data    = (string) file_get_contents( $file );
+		$size    = strlen( $data );
 		$offset  = 0;
 
-		while ( [] !== $needles && false !== ( $at = strpos( $data, 'stream', $offset ) ) ) {
-			$offset = $at + 6;
-			if ( $at >= 3 && 'end' === substr( $data, $at - 3, 3 ) ) {
-				continue;
-			}
+		while ( [] !== $needles && 1 === preg_match( self::zlib_header_pattern(), $data, $match, PREG_OFFSET_CAPTURE, $offset ) ) {
+			$start   = $match[0][1];
+			$offset  = $start + 1;
+			$context = inflate_init( ZLIB_ENCODING_DEFLATE );
+			$carry   = '';
+			$total   = 0;
 
-			$start = $offset;
-			if ( "\r\n" === substr( $data, $start, 2 ) ) {
-				$start += 2;
-			} elseif ( "\n" === substr( $data, $start, 1 ) || "\r" === substr( $data, $start, 1 ) ) {
-				++$start;
-			} else {
-				continue;
-			}
-
-			$end = strpos( $data, 'endstream', $start );
-			if ( false === $end ) {
-				break;
-			}
-
-			$body   = substr( $data, $start, $end - $start );
-			$offset = $end + 9;
-
-			self::match_needles( $body, $needles, $found );
-
-			$context = [] !== $needles ? @inflate_init( ZLIB_ENCODING_DEFLATE ) : false;
-			if ( false === $context ) {
-				continue;
-			}
-
-			$carry = '';
-			$total = 0;
-			foreach ( str_split( $body, 65536 ) as $part ) {
-				$inflated = @inflate_add( $context, $part );
+			// A small first piece keeps a false start cheap.
+			for ( $at = $start, $step = 256; false !== $context && $at < $size; $at += $step, $step = 65536 ) {
+				$inflated = @inflate_add( $context, substr( $data, $at, $step ) );
 				if ( false === $inflated ) {
 					break;
 				}
 
 				$total += strlen( $inflated );
 				$buffer = $carry . $inflated;
-				if ( ! self::match_needles( $buffer, $needles, $found ) || $total > 67108864 ) {
+				if ( ! self::match_needles( $buffer, $needles, $found ) || $total > 67108864 || ZLIB_STREAM_END === inflate_get_status( $context ) ) {
 					break;
 				}
 
@@ -323,7 +301,31 @@ class Tools {
 	}
 
 	/**
-	 * Markers found anywhere in a PDF: its raw bytes, its QDF view and its stream bodies.
+	 * Regex for the two bytes a zlib stream can start with: a deflate method byte with a window of
+	 * up to 32 KB, then a flag byte that passes the header check and names no preset dictionary.
+	 */
+	private static function zlib_header_pattern() : string {
+		static $pattern = null;
+
+		if ( null === $pattern ) {
+			$pairs = [];
+			for ( $method = 0x08; $method <= 0x78; $method += 0x10 ) {
+				$flags = '';
+				for ( $flag = 0; $flag < 256; $flag++ ) {
+					if ( 0 === ( $flag & 0x20 ) && 0 === ( $method * 256 + $flag ) % 31 ) {
+						$flags .= sprintf( '\\x%02X', $flag );
+					}
+				}
+				$pairs[] = sprintf( '\\x%02X[%s]', $method, $flags );
+			}
+			$pattern = '/' . implode( '|', $pairs ) . '/';
+		}
+
+		return $pattern;
+	}
+
+	/**
+	 * Markers found anywhere in a PDF: its raw bytes, its QDF view and its zlib-compressed data.
 	 *
 	 * @param string[]    $markers Marker strings.
 	 * @param string      $file    The PDF.
@@ -342,53 +344,23 @@ class Tools {
 	}
 
 	/**
-	 * Number of revisions in a file: its `startxref` sections outside stream bodies, not counting
-	 * the first-page section of a linearized file.
+	 * Number of revisions in a file: the cross-reference sections a reader visits from the last
+	 * `startxref` through each `/Prev`, not counting the first-page section of a linearized file.
 	 *
-	 * That section is discounted when qpdf reports the file as linearized. A linearized file with an
-	 * update appended is no longer reported as linearized, so it is also discounted when the first
-	 * `startxref` is 0, as in a linearized file, and there are at least three sections. A forged
-	 * file can therefore hide at most one of three or more revisions, which still counts as several.
+	 * @return int|null Null when the chain can't be followed, or qpdf reads it differently.
 	 */
-	public static function revisions( string $file ) : int {
-		$data = self::without_stream_bodies( (string) file_get_contents( $file ) );
-
-		if ( ! preg_match_all( '/startxref\s+(\d+)/', $data, $matches ) ) {
-			return 1;
-		}
-
-		$count      = count( $matches[1] );
-		$linearized = 1 === preg_match( '/^File is linearized/m', self::run( [ 'qpdf', '--check', $file ] )['stdout'] )
-			|| ( $count >= 3 && '0' === $matches[1][0] && str_contains( substr( $data, 0, 1024 ), '/Linearized' ) );
-
-		return max( 1, $count - ( $linearized ? 1 : 0 ) );
+	public static function revisions( string $file ) : ?int {
+		return ( new Structure( $file ) )->revisions();
 	}
 
 	/**
-	 * A file's bytes with the body of every `stream ... endstream` removed.
+	 * Reasons a file holds more than the document qpdf reads from it, such as an object that is no
+	 * longer in use, bytes between objects, an unreferenced object or a comment.
+	 *
+	 * @return string[] Empty when every byte is accounted for.
 	 */
-	private static function without_stream_bodies( string $data ) : string {
-		$kept   = '';
-		$offset = 0;
-
-		while ( false !== ( $at = strpos( $data, 'stream', $offset ) ) ) {
-			$start = $at + 6;
-			if ( ( $at >= 3 && 'end' === substr( $data, $at - 3, 3 ) ) || ! in_array( substr( $data, $start, 1 ), [ "\r", "\n" ], true ) ) {
-				$kept  .= substr( $data, $offset, $start - $offset );
-				$offset = $start;
-				continue;
-			}
-
-			$end = strpos( $data, 'endstream', $start );
-			if ( false === $end ) {
-				break;
-			}
-
-			$kept  .= substr( $data, $offset, $start - $offset );
-			$offset = $end;
-		}
-
-		return $kept . substr( $data, $offset );
+	public static function leftovers( string $file ) : array {
+		return ( new Structure( $file ) )->leftovers();
 	}
 
 	/**

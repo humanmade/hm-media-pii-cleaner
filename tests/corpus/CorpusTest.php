@@ -11,6 +11,7 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/Tools.php';
+require_once __DIR__ . '/Structure.php';
 
 final class CorpusTest extends TestCase {
 
@@ -158,8 +159,17 @@ final class CorpusTest extends TestCase {
 			$this->assertContains( "Marker leaked into the output: $marker.", $failures );
 		}
 		$this->assertCount( 1, array_filter( $failures, static fn( string $failure ) : bool => str_contains( $failure, '2 revisions' ) ) );
+		$this->assertCount( 1, array_filter( $failures, static fn( string $failure ) : bool => str_contains( $failure, 'more than the current document' ) ) );
 
 		self::remove_directory( $dir );
+	}
+
+	public function test_stream_scan_finds_a_marker_behind_a_stream_keyword_in_a_string() : void {
+		$file   = __DIR__ . '/fixtures/harness/stream-keyword-in-string.pdf';
+		$marker = 'PIIMARK-XMPCREATOR-Q7X';
+
+		$this->assertSame( [], Tools::find_markers( [ $marker ], [ $file ] ), 'The raw bytes must not show the marker.' );
+		$this->assertSame( [ $marker ], Tools::find_markers_in_streams( [ $marker ], $file ) );
 	}
 
 	public function test_personal_tags_match_by_prefix() : void {
@@ -171,20 +181,74 @@ final class CorpusTest extends TestCase {
 	}
 
 	/**
-	 * @return array<string, array{0: string, 1: int}>
+	 * @return array<string, array{0: string, 1: ?int}>
 	 */
 	public static function revision_files() : array {
 		return [
 			'a linearized file'                          => [ 'linearized.pdf', 1 ],
 			'a linearized file with an update appended' => [ 'linearized-update.pdf', 2 ],
+			'a linearized file with an update and a matching /L' => [ 'linearized-update-full-length.pdf', 2 ],
 			'a stale linearization dictionary and an update' => [ 'stale-linearization-update.pdf', 2 ],
+			'a forged linearization dictionary over two revisions' => [ 'forged-linearization.pdf', 2 ],
 			'startxref in page text'                     => [ 'startxref-in-page-text.pdf', 1 ],
+			'a stream keyword inside a string'           => [ 'stream-keyword-in-string.pdf', 2 ],
+			'an old object left without a cross-reference entry' => [ 'orphaned-objects.pdf', 1 ],
+			'bytes after the last %%EOF'                 => [ '../generated/trailing-garbage.pdf', null ],
 		];
 	}
 
 	#[DataProvider( 'revision_files' )]
-	public function test_revisions_are_counted_correctly( string $file, int $revisions ) : void {
+	public function test_revisions_are_counted_correctly( string $file, ?int $revisions ) : void {
 		$this->assertSame( $revisions, Tools::revisions( __DIR__ . '/fixtures/harness/' . $file ) );
+	}
+
+	public function test_a_cross_reference_chain_that_cannot_be_followed_fails() : void {
+		$dir  = self::$scratch . '/' . bin2hex( random_bytes( 4 ) );
+		$copy = $dir . '/trailing-garbage.pdf';
+		mkdir( $dir, 0777 );
+		copy( __DIR__ . '/fixtures/generated/trailing-garbage.pdf', $copy );
+
+		$row      = self::new_row( 'trailing-garbage.pdf' );
+		$failures = [];
+		$this->check_sanitized( $copy, $copy, '', [], [ 'features' => [] ], $row, $failures );
+
+		$this->assertCount( 1, array_filter( $failures, static fn( string $failure ) : bool => str_contains( $failure, 'could not be followed' ) ) );
+
+		self::remove_directory( $dir );
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: ?string}> A file under fixtures/, and part of the one reason it must be reported for, or null when it is clean.
+	 */
+	public static function leftover_files() : array {
+		return [
+			'a single revision'                           => [ 'harness/startxref-in-page-text.pdf', null ],
+			'a linearized file'                           => [ 'harness/linearized.pdf', null ],
+			'object streams and a cross-reference stream' => [ 'generated/object-streams.pdf', null ],
+			'a hybrid cross-reference table'              => [ 'generated/hybrid-xref.pdf', null ],
+			'a stream length that qpdf recovers'          => [ 'harness/wrong-stream-length.pdf', null ],
+			'bytes after a recovered endstream'           => [ 'harness/bytes-after-endstream.pdf', 'does not end with endobj' ],
+			'a superseded revision'                       => [ 'harness/superseded-revision-leak.pdf', 'not part of the document' ],
+			'an update to a linearized file'              => [ 'harness/linearized-update.pdf', 'not part of the document' ],
+			'a forged linearization dictionary'           => [ 'harness/forged-linearization.pdf', 'not part of the document' ],
+			'a stream keyword inside a string'            => [ 'harness/stream-keyword-in-string.pdf', 'not part of the document' ],
+			'an old object left without a cross-reference entry' => [ 'harness/orphaned-objects.pdf', 'not part of the document' ],
+			'an object nothing refers to'                 => [ 'harness/unreferenced-object.pdf', 'not referenced' ],
+			'an old copy in an object stream'             => [ 'harness/dead-object-stream-member.pdf', 'not the one in use' ],
+			'a comment inside an object'                  => [ 'harness/comment-in-object.pdf', 'comment' ],
+		];
+	}
+
+	#[DataProvider( 'leftover_files' )]
+	public function test_leftovers_are_reported( string $file, ?string $reason ) : void {
+		$leftovers = Tools::leftovers( __DIR__ . '/fixtures/' . $file );
+
+		if ( null === $reason ) {
+			$this->assertSame( [], $leftovers );
+		} else {
+			$this->assertCount( 1, $leftovers );
+			$this->assertStringContainsString( $reason, $leftovers[0] );
+		}
 	}
 
 	public function test_a_known_broken_output_is_reported_and_must_stay_broken() : void {
@@ -389,8 +453,14 @@ final class CorpusTest extends TestCase {
 		}
 
 		$revisions = Tools::revisions( $copy );
-		if ( $revisions > 1 ) {
+		if ( null === $revisions ) {
+			$failures[] = 'The cross-reference sections of the output could not be followed, so its revisions can\'t be counted.';
+		} elseif ( $revisions > 1 ) {
 			$failures[] = "The output has $revisions revisions, so superseded objects may still hold removed data.";
+		}
+
+		foreach ( Tools::leftovers( $copy ) as $leftover ) {
+			$failures[] = "The output holds more than the current document: $leftover";
 		}
 
 		$tags = Tools::exiftool( $copy );

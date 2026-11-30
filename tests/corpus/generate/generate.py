@@ -12,9 +12,10 @@ Run from the repository root:
 Needs the `qpdf` command line tool. Output is equivalent from run to run, not
 byte-identical: the signed and encrypted fixtures contain fresh random values.
 The script also writes test-only files in fixtures/harness/ for the harness self-tests (not in the
-manifest: a leak in a superseded revision, extra personal XMP fields and files with a known number
-of revisions), and updates tests/corpus/manifest.json (file,
-features, markers, text), keeping each entry's recorded `expect` and any entry it doesn't generate.
+manifest: a leak in a superseded revision, extra personal XMP fields, files with a known number
+of revisions and files with bytes left outside the current document), and updates
+tests/corpus/manifest.json (file, features, markers, text), keeping each entry's recorded `expect`
+and any entry it doesn't generate.
 """
 
 import datetime
@@ -365,7 +366,15 @@ def make_revision_files(directory, tmp):
     linearized = directory / 'linearized.pdf'
     qpdf_convert(base, linearized, '--linearize')
     update = lambda raw: append_update(raw, {info_number_of(raw): f'<< /Title ({TITLE}) >>'.encode()})
-    (directory / 'linearized-update.pdf').write_bytes(update(linearized.read_bytes()))
+    original = linearized.read_bytes()
+    updated = update(original)
+    (directory / 'linearized-update.pdf').write_bytes(updated)
+
+    # The same file with /L set to its new length, so qpdf still calls it linearized.
+    full_length = updated.replace(f'/L {len(original)} '.encode(), f'/L {len(updated)} '.encode())
+    if len(full_length) != len(updated) or full_length == updated:
+        raise SystemExit('linearized-update-full-length.pdf: /L could not be replaced in place')
+    (directory / 'linearized-update-full-length.pdf').write_bytes(full_length)
 
     stale = build_base()
     stale.Root.Stale = Dictionary(Linearized=1, L=1, H=[0, 0], O=3, E=0, N=1, T=0)
@@ -376,61 +385,175 @@ def make_revision_files(directory, tmp):
     save(text, directory / 'startxref-in-page-text.pdf')
 
 
+class RawFile:
+    """A PDF written byte by byte, so every object sits exactly where a test needs it."""
+
+    def __init__(self, version='1.5'):
+        self.buffer = io.BytesIO()
+        self.offsets = {}
+        self.buffer.write(f'%PDF-{version}\n'.encode() + b'%\xe2\xe3\xcf\xd3\n')
+
+    def add(self, number, dictionary, stream=None):
+        """Write an object and record its offset. `LEN` in the dictionary becomes the stream's length."""
+        self.offsets[number] = self.buffer.tell()
+        self.buffer.write(f'{number} 0 obj\n'.encode())
+        if stream is None:
+            self.buffer.write(dictionary.encode() + b'\nendobj\n')
+        else:
+            self.buffer.write(dictionary.replace('LEN', str(len(stream))).encode() + b'\nstream\n' + stream + b'\nendstream\nendobj\n')
+
+    def add_page_tree(self, catalog='<< /Type /Catalog /Pages 2 0 R >>', page_entries='', contents=None):
+        """Write objects 1 to 4: the catalog, the page tree, one page and its content stream."""
+        self.add(1, catalog)
+        self.add(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>')
+        self.add(3, f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R{page_entries} /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>')
+        self.add(4, *(contents or ('<< /Filter /FlateDecode /Length LEN >>', flate(page_text(body_text(1))))))
+
+    def xref_stream(self, number, entries, size, index, extra):
+        """Write a cross-reference stream with /Root 1 0 R and /Info 7 0 R, and its `startxref`."""
+        rows = b''.join(bytes([kind]) + field.to_bytes(4, 'big') + bytes([generation]) for kind, field, generation in entries)
+        spans = ' '.join(f'{first} {count}' for first, count in index)
+        offset = self.offsets[number] = self.buffer.tell()
+        self.buffer.write(
+            f'{number} 0 obj\n<< /Type /XRef /Size {size} /W [1 4 1] /Index [{spans}] /Root 1 0 R /Info 7 0 R {extra} /Length {len(rows)} >>\n'
+            .encode() + b'stream\n' + rows + b'\nendstream\nendobj\n'
+        )
+        self.buffer.write(f'startxref\n{offset}\n%%EOF\n'.encode())
+
+    def xref_table(self, numbers, size, previous=None):
+        """Write a classic table for the given objects, a trailer with /Root 1 0 R and /Info 5 0 R, and its `startxref`.
+
+        Returns the table's offset, for the /Prev of an update.
+        """
+        offset = self.buffer.tell()
+        rows = '0 1\n0000000000 65535 f \n' if previous is None else ''
+        rows += ''.join(f'{number} 1\n{self.offsets[number]:010d} 00000 n \n' for number in sorted(numbers))
+        prev = '' if previous is None else f' /Prev {previous}'
+        self.buffer.write(
+            f'xref\n{rows}trailer\n<< /Size {size} /Root 1 0 R /Info 5 0 R{prev} >>\nstartxref\n{offset}\n%%EOF\n'.encode()
+        )
+        return offset
+
+    def write(self, path):
+        path.write_bytes(self.buffer.getvalue())
+
+
+def creator_xmp():
+    """A short XMP packet whose only personal value is the dc:creator marker."""
+    return (
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        f'<dc:creator><rdf:Seq><rdf:li>{MARKERS["xmp_creator"]}</rdf:li></rdf:Seq></dc:creator>'
+        '</rdf:Description></rdf:RDF></x:xmpmeta>'
+    ).encode()
+
+
 def make_superseded_leak(path):
     """Test-only file for the harness: Info and XMP markers sit only in compressed objects of revision 1.
 
     Revision 2 replaces them with clean objects of the same numbers, so qpdf --qdf and exiftool
     show a clean file while the markers are still in the bytes.
     """
-    buffer = io.BytesIO()
-    offsets = {}
-
-    def add(number, dictionary, stream=None):
-        offsets[number] = buffer.tell()
-        buffer.write(f'{number} 0 obj\n'.encode())
-        if stream is None:
-            buffer.write(dictionary.encode() + b'\nendobj\n')
-        else:
-            buffer.write(dictionary.replace('LEN', str(len(stream))).encode() + b'\nstream\n' + stream + b'\nendstream\nendobj\n')
-
-    def xref_stream(number, entries, size, index, extra):
-        rows = b''.join(bytes([kind]) + field.to_bytes(4, 'big') + bytes([generation]) for kind, field, generation in entries)
-        spans = ' '.join(f'{first} {count}' for first, count in index)
-        offsets[number] = buffer.tell()
-        buffer.write(
-            f'{number} 0 obj\n<< /Type /XRef /Size {size} /W [1 4 1] /Index [{spans}] /Root 1 0 R /Info 7 0 R {extra} /Length {len(rows)} >>\n'
-            .encode() + b'stream\n' + rows + b'\nendstream\nendobj\n'
-        )
-
-    xmp = (
-        '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
-        '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">'
-        f'<dc:creator><rdf:Seq><rdf:li>{MARKERS["xmp_creator"]}</rdf:li></rdf:Seq></dc:creator>'
-        '</rdf:Description></rdf:RDF></x:xmpmeta>'
-    ).encode()
+    raw = RawFile()
     header = '7 0 '
     info = f'<< /Title ({TITLE}) /Author ({MARKERS["author"]}) >>'
 
-    buffer.write(b'%PDF-1.5\n%\xe2\xe3\xcf\xd3\n')
-    add(1, '<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R >>')
-    add(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>')
-    add(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>')
-    add(4, '<< /Filter /FlateDecode /Length LEN >>', flate(page_text(body_text(1))))
-    add(5, '<< /Type /Metadata /Subtype /XML /Filter /FlateDecode /Length LEN >>', flate(xmp))
-    add(6, f'<< /Type /ObjStm /N 1 /First {len(header)} /Filter /FlateDecode /Length LEN >>', flate((header + info).encode()))
-    first = buffer.tell()
-    entries = [(0, 0, 255)] + [(1, offsets[number], 0) for number in range(1, 7)] + [(2, 6, 0), (1, first, 0)]
-    xref_stream(8, entries, 9, [(0, 9)], '')
-    buffer.write(f'startxref\n{first}\n%%EOF\n'.encode())
+    raw.add_page_tree('<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R >>')
+    raw.add(5, '<< /Type /Metadata /Subtype /XML /Filter /FlateDecode /Length LEN >>', flate(creator_xmp()))
+    raw.add(6, f'<< /Type /ObjStm /N 1 /First {len(header)} /Filter /FlateDecode /Length LEN >>', flate((header + info).encode()))
+    first = raw.buffer.tell()
+    entries = [(0, 0, 255)] + [(1, raw.offsets[number], 0) for number in range(1, 7)] + [(2, 6, 0), (1, first, 0)]
+    raw.xref_stream(8, entries, 9, [(0, 9)], '')
 
-    add(1, '<< /Type /Catalog /Pages 2 0 R >>')
-    add(5, '<< /Type /Metadata /Subtype /XML /Length 0 >>', b'')
-    add(7, f'<< /Title ({TITLE}) >>')
-    second = buffer.tell()
-    entries = [(1, offsets[1], 0), (1, offsets[5], 0), (1, offsets[7], 0), (1, second, 0)]
-    xref_stream(10, entries, 11, [(1, 1), (5, 1), (7, 1), (10, 1)], f'/Prev {first}')
-    buffer.write(f'startxref\n{second}\n%%EOF\n'.encode())
-    path.write_bytes(buffer.getvalue())
+    raw.add(1, '<< /Type /Catalog /Pages 2 0 R >>')
+    raw.add(5, '<< /Type /Metadata /Subtype /XML /Length 0 >>', b'')
+    raw.add(7, f'<< /Title ({TITLE}) >>')
+    second = raw.buffer.tell()
+    entries = [(1, raw.offsets[1], 0), (1, raw.offsets[5], 0), (1, raw.offsets[7], 0), (1, second, 0)]
+    raw.xref_stream(10, entries, 11, [(1, 1), (5, 1), (7, 1), (10, 1)], f'/Prev {first}')
+    raw.write(path)
+
+
+def make_leftover_files(directory):
+    """Test-only files for the harness: each keeps bytes that are not part of the current document."""
+    clean_info = f'<< /Title ({TITLE}) >>'
+    author_info = f'<< /Title ({TITLE}) /Author ({MARKERS["author"]}) >>'
+
+    # Strings that hold the word "stream" and a line end, before a compressed marker and before
+    # the first cross-reference table. An update then replaces the Info and the metadata.
+    raw = RawFile('1.4')
+    raw.add_page_tree('<< /Type /Catalog /Pages 2 0 R /Metadata 6 0 R >>', ' /Annots [7 0 R]')
+    raw.add(5, f'<< /Title ({TITLE}) /Subject (Notes from the live stream\nand more) >>')
+    raw.add(6, '<< /Type /Metadata /Subtype /XML /Filter /FlateDecode /Length LEN >>', flate(creator_xmp()))
+    raw.add(7, '<< /Type /Annot /Subtype /Text /Rect [72 700 92 720] /Contents (Watch the stream\nagain later) >>')
+    first = raw.xref_table(range(1, 8), 8)
+    raw.add(5, clean_info)
+    raw.add(6, '<< /Type /Metadata /Subtype /XML /Length 0 >>', b'')
+    raw.xref_table([5, 6], 8, first)
+    raw.write(directory / 'stream-keyword-in-string.pdf')
+
+    # Two revisions behind a first object that claims the file is linearized.
+    raw = RawFile('1.4')
+    raw.add(6, '<< /Linearized 1 /L 0000000 /H [0 0] /O 3 /E 0 /N 1 /T 0 >>')
+    raw.add_page_tree()
+    raw.add(5, author_info)
+    first = raw.xref_table(range(1, 7), 7)
+    raw.add(5, clean_info)
+    raw.xref_table([5], 7, first)
+    forged = raw.buffer.getvalue()
+    forged = forged.replace(b'/L 0000000 ', b'/L %07d ' % len(forged))
+    (directory / 'forged-linearization.pdf').write_bytes(forged)
+
+    # One revision whose table points at a new Info, with the old one still in the bytes.
+    raw = RawFile('1.4')
+    raw.add_page_tree()
+    raw.add(5, author_info)
+    raw.add(5, clean_info)
+    raw.xref_table(range(1, 6), 6)
+    raw.write(directory / 'orphaned-objects.pdf')
+
+    # An object the table lists and nothing refers to.
+    raw = RawFile('1.4')
+    raw.add_page_tree()
+    raw.add(5, clean_info)
+    raw.add(6, f'<< /Author ({MARKERS["author"]}) >>')
+    raw.xref_table(range(1, 7), 7)
+    raw.write(directory / 'unreferenced-object.pdf')
+
+    # An object stream that still holds an old copy of the Info, next to a member in use.
+    raw = RawFile()
+    preferences = '<< /DisplayDocTitle true >>'
+    header = f'7 0 9 {len(author_info) + 1} '
+    raw.add_page_tree('<< /Type /Catalog /Pages 2 0 R /ViewerPreferences 9 0 R >>')
+    raw.add(6, f'<< /Type /ObjStm /N 2 /First {len(header)} /Filter /FlateDecode /Length LEN >>', flate(f'{header}{author_info} {preferences}'.encode()))
+    raw.add(7, clean_info)
+    table = raw.buffer.tell()
+    entries = [(0, 0, 255)] + [(1, raw.offsets[number], 0) for number in range(1, 5)]
+    entries += [(0, 0, 0), (1, raw.offsets[6], 0), (1, raw.offsets[7], 0), (1, table, 0), (2, 6, 1)]
+    raw.xref_stream(8, entries, 10, [(0, 10)], '')
+    raw.write(directory / 'dead-object-stream-member.pdf')
+
+    # A comment inside an object.
+    raw = RawFile('1.4')
+    raw.add_page_tree()
+    raw.add(5, f'<< /Title ({TITLE}) % {MARKERS["author"]}\n>>')
+    raw.xref_table(range(1, 6), 6)
+    raw.write(directory / 'comment-in-object.pdf')
+
+    # A stream whose /Length is wrong. Readers recover it up to `endstream`, and nothing else is left.
+    text = page_text(body_text(1))
+    raw = RawFile('1.4')
+    raw.add_page_tree(contents=('<< /Length 0 >>', text))
+    raw.add(5, clean_info)
+    raw.xref_table(range(1, 6), 6)
+    raw.write(directory / 'wrong-stream-length.pdf')
+
+    # The same, with more bytes after the `endstream` a reader recovers to.
+    raw = RawFile('1.4')
+    raw.add_page_tree(contents=('<< /Length 0 >>', text + f'endstream\n({MARKERS["author"]})'.encode()))
+    raw.add(5, clean_info)
+    raw.xref_table(range(1, 6), 6)
+    raw.write(directory / 'bytes-after-endstream.pdf')
 
 
 def image_xobject(pdf, compressed_xmp):
@@ -778,6 +901,7 @@ def main():
         stale.unlink()
     make_superseded_leak(HARNESS / 'superseded-revision-leak.pdf')
     make_personal_fields(HARNESS / 'personal-fields.pdf')
+    make_leftover_files(HARNESS)
     with tempfile.TemporaryDirectory() as directory:
         make_revision_files(HARNESS, Path(directory))
         names = build_all(Path(directory))
@@ -793,6 +917,9 @@ def main():
         raise SystemExit('superseded-revision-leak.pdf: the markers are not in its compressed objects')
     if any(marker in decrypted_qdf(HARNESS / 'superseded-revision-leak.pdf') for marker in MARKERS.values()):
         raise SystemExit('superseded-revision-leak.pdf: qpdf --qdf still shows a marker')
+    for name in ('forged-linearization.pdf', 'linearized-update-full-length.pdf'):
+        if b'File is linearized' not in qpdf('--check', str(HARNESS / name), check=False).stdout:
+            raise SystemExit(f'{name}: qpdf does not call the file linearized')
 
 
 if __name__ == '__main__':

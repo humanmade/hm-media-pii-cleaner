@@ -12,7 +12,7 @@ A test bed that runs the PDF sanitizer (`Pdf\sanitize_attachment()`) over many P
   - `text` lists strings that `pdftotext -layout` must find in the output. Generated fixtures have `Test bed page N body text` on each page. For veraPDF files it is the first line of the original's text, and it is empty for files with no extractable text.
   - `expect` records what the sanitizer does today: `outcome` (`sanitized` or `flagged`) and `retains`, which says for each structural feature, and for the title, whether it is still in the output. `broken: true` marks a known defect: the file is sanitized but its text is missing.
   - `password` is the user password of an encrypted fixture, used to read the original.
-- `CorpusTest.php`, `Tools.php` and `worker.php` are the harness.
+- `CorpusTest.php`, `Tools.php`, `Structure.php` and `worker.php` are the harness.
 - `fetch-external.sh` downloads extra PDFs for a sweep. They are never committed.
 
 ## Running
@@ -27,9 +27,11 @@ Each fixture is copied to a temporary directory and sanitized in its own PHP pro
 
 For a file that is sanitized, the test checks that:
 
-- no marker appears in the file, in `qpdf --qdf --object-streams=disable` output or in any stream body (Flate streams are inflated, so objects of a superseded revision are covered), in plain, hex-string or UTF-16BE form. A `MSIP_Label_` key counts as a leak too;
+- no marker appears in the file, in `qpdf --qdf --object-streams=disable` output or in zlib-compressed data anywhere in the file (so compressed objects of a superseded revision are covered), in plain, hex-string or UTF-16BE form. A `MSIP_Label_` key counts as a leak too;
 - exiftool shows no value for a tag whose name starts with Author, Creator, Producer, Subject, Keywords or MSIP. That covers the personal fields the plugin's verifier rejects, their XMP equivalents (dc:creator, dc:subject, xmp:CreatorTool, pdf:Producer, pdf:Keywords) and others such as CreatorWorkEmail and AuthorsPosition. exiftool reads only the latest revision;
-- the output has one revision (one `startxref` outside stream bodies, not counting the first-page section of a linearized file) and nothing else is left beside it;
+- the output has one revision: one cross-reference section on the chain a reader follows from the last `startxref`, not counting the first-page section of a linearized file;
+- the output holds nothing but the current document. Every byte is the header, an object in use, a cross-reference section or whitespace, every object can be reached from the trailer and there are no comments. See "Limits of the leak checks" for how this is read;
+- no other file is left beside the output;
 - `qpdf --check` passes with no warnings;
 - the page count matches the original;
 - every string in `text` is in the output. A missing string always fails, like a marker leak, unless `expect.broken` is true. Then the matrix shows the file as BROKEN and the test fails once the output is no longer broken, so you set `broken` back to false;
@@ -66,12 +68,31 @@ The script also writes test-only files to `fixtures/harness/`. They are not in t
 - `superseded-revision-leak.pdf` has markers only in compressed objects of a superseded revision. The leak checks must report them, and the extra revision.
 - `personal-fields.pdf` has personal XMP fields that match by prefix (CreatorWorkEmail, AuthorsPosition).
 - `linearized.pdf`, `linearized-update.pdf`, `stale-linearization-update.pdf` and `startxref-in-page-text.pdf` have a known number of revisions.
+- `linearized-update-full-length.pdf` is `linearized-update.pdf` with `/L` set to the new length, and `forged-linearization.pdf` has two revisions behind a first object that claims the file is linearized. qpdf calls both linearized. Both have two revisions.
+- `stream-keyword-in-string.pdf` has two revisions and strings that hold the word `stream` and a line end. One string sits before a compressed marker and one before the first cross-reference table.
+- `orphaned-objects.pdf`, `unreferenced-object.pdf`, `dead-object-stream-member.pdf` and `comment-in-object.pdf` have one revision and something left outside the current document: an old object no table lists, an object nothing refers to, an old copy of an object in an object stream, and a comment.
+- `wrong-stream-length.pdf` has a stream with a wrong `/Length` that qpdf recovers, and nothing left over. `bytes-after-endstream.pdf` is the same with more bytes after the recovered `endstream`.
 
 ## Limits of the leak checks
 
-- The stream scan inflates Flate-only streams. Filter chains, predictors and encrypted revisions are not decoded, so a marker behind them isn't found.
+The checks don't search the bytes for PDF keywords such as `stream` or `startxref`, because the same bytes can sit inside a string, a comment or stream data. They follow the structure of the file, and qpdf must agree with what they find.
+
+- Revisions: `Structure::revisions()` starts at the `startxref` at the very end of the file. It reads the cross-reference section that points at, then each section a `/Prev` points at, and counts them. A table and a cross-reference stream both count. The stream a hybrid file names in `/XRefStm` doesn't. A linearized file counts one fewer when it is laid out as one: the last section on the chain sits after the one before it, and that one directly follows a first object that holds `/Linearized`. If the chain can't be followed, or qpdf's trailer disagrees about `/Prev`, there is no count and the test fails.
+- Leftovers: `Structure::leftovers()` takes the offset of every object in use from `qpdf --show-xref` and reads the object at each offset with a small PDF parser. The parser knows strings, hex strings, names, numbers, arrays and dictionaries, and takes stream data by its `/Length`. The header, these objects and the cross-reference sections must cover the file from the first byte to the last. Only whitespace may sit between them, and a `startxref` line after each section. So an old copy of an object, an object no table lists, text between objects and an object that starts inside another all fail. A comment fails, and so does an object stream member that isn't the copy in use, and an object that can't be reached from the trailer in `qpdf --json`.
+- Compressed data: the marker scan tries to inflate at every byte pair that can start a zlib stream, wherever it is in the file.
+
+What the checks don't cover:
+
+- The leftover check shows that the bytes hold only the current document. It doesn't judge what that document says. An object in use can carry personal data under a key that readers ignore, and so can an extra key in the trailer. In a file with markers the raw and QDF scans find it. In a file without markers only the exiftool fields are judged.
+- When a stream doesn't end where its `/Length` says, the leftover check takes the data qpdf recovers for that object. The file must hold exactly those bytes there, then `endstream` and `endobj`. A reader that trusts `/Length` sees those bytes outside the stream. `qpdf --check` doesn't pass on such an output, so the test fails anyway, unless it is an extra file whose input was already damaged. Today that is `multiple-filters-length-zero.pdf` from the pdf.js files.
+- Some objects hold the file together and nothing refers to them: a cross-reference stream on the chain, an object stream with a member in use, and in a linearized file the linearization dictionary and the hint stream it names. The leftover check accepts these as they are. It also accepts an unreferenced object that is a bare integer, such as a stream length.
+- A file laid out like a linearized one counts one revision fewer, even if it was not made by linearizing. The leftover check still reports every object such a file replaces.
+- The header may have a second line of up to eight bytes above 0x7F. Whitespace is not inspected.
+- The zlib scan decodes Flate only, and stops after 64 MB of output for one stream. Other filters, filter chains that don't start with Flate, predictors, a preset dictionary and encrypted revisions are not decoded, so a marker behind them isn't found.
+- An output that needs a password can't be read by these checks, so it fails. One that is encrypted with an empty user password is read as usual.
+- The checks parse the output of `qpdf --show-xref` and `qpdf --json=2`. A line they don't know fails the test.
 - In `incremental-update.pdf`, revision 1 keeps the Info markers in plain text and compresses only the XMP.
-- exiftool reads only the latest revision, so the revision count and the stream scan cover the earlier ones.
+- exiftool reads only the latest revision, so the revision count, the leftover check and the zlib scan cover the earlier ones.
 
 ## Adding a fixture
 
@@ -83,7 +104,7 @@ The script also writes test-only files to `fixtures/harness/`. They are not in t
 
 ## Extra files
 
-`HM_PII_CORPUS_EXTRA=/some/dir` also sanitizes every PDF under that directory, for example a folder of private samples that must not be committed. These files get only the generic checks: the sanitizer must not crash, a sanitized file must show no personal field in exiftool (the list above), have one revision, leave no other file beside it and keep its page count, and `qpdf --check` must pass on the output when it passes on the input. When the input already fails `qpdf --check`, the output isn't held to it and the report says "input already damaged". The results go to `tests/corpus/report-extra.md`.
+`HM_PII_CORPUS_EXTRA=/some/dir` also sanitizes every PDF under that directory, for example a folder of private samples that must not be committed. These files get only the generic checks: the sanitizer must not crash, a sanitized file must show no personal field in exiftool (the list above), have one revision, hold nothing but the current document, leave no other file beside it and keep its page count, and `qpdf --check` must pass on the output when it passes on the input. When the input already fails `qpdf --check`, the output isn't held to it and the report says "input already damaged". The results go to `tests/corpus/report-extra.md`.
 
 ```
 HM_PII_CORPUS_EXTRA=/some/dir composer test:corpus
