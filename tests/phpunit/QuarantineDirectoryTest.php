@@ -7,9 +7,25 @@ use Brain\Monkey\Functions;
 use HM\MediaPiiCleaner\Cli;
 use HM\MediaPiiCleaner\Files;
 use HM\MediaPiiCleaner\Status;
+use HM\MediaPiiCleaner\Storage;
+use HM\MediaPiiCleaner\Storage\Handler;
 use HM\MediaPiiCleaner\Tests\Stubs\FakeWpdb;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+
+/**
+ * A handler that never lets a file be deleted without a copy, as the S3 Uploads handler does.
+ */
+class KeepWithoutCopyHandler extends Handler {
+
+	public function supports( string $path ) : bool {
+		return str_contains( $path, 'hmpc-keep-' );
+	}
+
+	public function can_delete_without_copy( string $path ) : bool {
+		return false;
+	}
+}
 
 /**
  * Where quarantined files go, and who is told about it. Each test runs in its
@@ -19,17 +35,204 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 #[PreserveGlobalState( false )]
 class QuarantineDirectoryTest extends TestCase {
 
-	private const TEMP_DEFAULT = '/scratch-temp/hm-media-pii-cleaner-quarantine';
+	private const SUFFIX       = 'a1b2c3d4e5f60718';
+	private const TEMP_DEFAULT = '/scratch-temp/hm-media-pii-cleaner-quarantine-' . self::SUFFIX;
 
 	protected function setUp() : void {
 		parent::setUp();
-		$GLOBALS['hm_test_temp_dir'] = '/scratch-temp';
+		$GLOBALS['hm_test_temp_dir']       = '/scratch-temp';
+		$GLOBALS['hm_test_site_options']   = [ HM_MEDIA_PII_CLEANER_QUARANTINE_SUFFIX_OPTION => self::SUFFIX ];
+		$GLOBALS['hm_test_upload_basedir'] = '/srv/site/uploads';
 		Functions\when( 'trailingslashit' )->alias( static fn( string $path ) : string => rtrim( $path, '/' ) . '/' );
 	}
 
 	public function test_the_default_is_a_directory_in_the_system_temporary_directory() : void {
 		$this->assertSame( self::TEMP_DEFAULT, Files\quarantine_base_dir() );
 		$this->assertTrue( Files\quarantine_dir_is_default_temp() );
+	}
+
+	public function test_the_default_name_has_a_random_suffix_that_is_made_once() : void {
+		$GLOBALS['hm_test_site_options'] = [];
+		$GLOBALS['hm_test_site_option_adds'] = [];
+
+		$first  = Files\quarantine_base_dir();
+		$second = Files\quarantine_base_dir();
+
+		$this->assertMatchesRegularExpression( '#^/scratch-temp/hm-media-pii-cleaner-quarantine-[0-9a-f]{16}$#', $first );
+		$this->assertSame( $first, $second );
+		$this->assertSame( [ HM_MEDIA_PII_CLEANER_QUARANTINE_SUFFIX_OPTION ], $GLOBALS['hm_test_site_option_adds'], 'The suffix is stored once.' );
+		$this->assertSame( basename( $first ), 'hm-media-pii-cleaner-quarantine-' . $GLOBALS['hm_test_site_options'][ HM_MEDIA_PII_CLEANER_QUARANTINE_SUFFIX_OPTION ] );
+	}
+
+	public function test_the_suffix_another_request_added_first_is_used() : void {
+		$GLOBALS['hm_test_site_options']     = [];
+		$GLOBALS['hm_test_site_option_race'] = [ HM_MEDIA_PII_CLEANER_QUARANTINE_SUFFIX_OPTION => '0123456789abcdef' ];
+
+		$this->assertSame( '/scratch-temp/hm-media-pii-cleaner-quarantine-0123456789abcdef', Files\quarantine_base_dir() );
+		$this->assertSame( '/scratch-temp/hm-media-pii-cleaner-quarantine-0123456789abcdef', Files\quarantine_base_dir() );
+	}
+
+	public function test_a_stored_suffix_that_is_not_16_hex_characters_leaves_no_default() : void {
+		$GLOBALS['hm_test_site_options'] = [ HM_MEDIA_PII_CLEANER_QUARANTINE_SUFFIX_OPTION => '../etc' ];
+
+		$this->assertSame( '', Files\quarantine_base_dir() );
+		$this->assertFalse( Files\quarantine_dir_is_default_temp() );
+	}
+
+	public function test_a_temporary_directory_inside_the_content_directory_falls_back_to_the_system_one() : void {
+		define( 'WP_CONTENT_DIR', '/srv/site/content' );
+		$GLOBALS['hm_test_temp_dir'] = '/srv/site/content/tmp';
+
+		$this->assertSame( rtrim( sys_get_temp_dir(), '/' ) . '/hm-media-pii-cleaner-quarantine-' . self::SUFFIX, Files\quarantine_base_dir() );
+		$this->assertTrue( Files\quarantine_dir_is_default_temp() );
+	}
+
+	public function test_a_temporary_directory_inside_the_install_or_uploads_falls_back_to_the_system_one() : void {
+		define( 'ABSPATH', '/srv/site/wordpress/' );
+		$expected = rtrim( sys_get_temp_dir(), '/' ) . '/hm-media-pii-cleaner-quarantine-' . self::SUFFIX;
+
+		$GLOBALS['hm_test_temp_dir'] = '/srv/site/wordpress';
+		$this->assertSame( $expected, Files\quarantine_base_dir(), 'The install directory itself counts as inside.' );
+
+		$GLOBALS['hm_test_temp_dir'] = '/srv/site/wordpress/wp-content/tmp';
+		$this->assertSame( $expected, Files\quarantine_base_dir() );
+
+		$GLOBALS['hm_test_temp_dir'] = '/srv/site/uploads/tmp';
+		$this->assertSame( $expected, Files\quarantine_base_dir() );
+	}
+
+	public function test_a_temporary_directory_beside_a_served_directory_is_not_inside_it() : void {
+		define( 'WP_CONTENT_DIR', '/scratch' );
+
+		$this->assertSame( self::TEMP_DEFAULT, Files\quarantine_base_dir() );
+	}
+
+	public function test_a_link_to_a_served_directory_counts_as_inside_it() : void {
+		$served = sys_get_temp_dir() . '/hmpc-served-' . bin2hex( random_bytes( 4 ) );
+		$link   = $served . '-link';
+		mkdir( $served );
+		symlink( $served, $link );
+		define( 'WP_CONTENT_DIR', $served );
+		$GLOBALS['hm_test_temp_dir'] = $link;
+
+		try {
+			$this->assertSame( rtrim( sys_get_temp_dir(), '/' ) . '/hm-media-pii-cleaner-quarantine-' . self::SUFFIX, Files\quarantine_base_dir() );
+		} finally {
+			unlink( $link );
+			rmdir( $served );
+		}
+	}
+
+	public function test_there_is_no_default_when_both_temporary_directories_are_served() : void {
+		define( 'WP_CONTENT_DIR', sys_get_temp_dir() );
+		$GLOBALS['hm_test_temp_dir'] = sys_get_temp_dir() . '/hmpc-served';
+
+		$this->assertSame( '', Files\quarantine_base_dir() );
+		$this->assertFalse( Files\quarantine_dir_is_default_temp() );
+	}
+
+	public function test_a_filter_still_sets_the_location_when_there_is_no_default() : void {
+		define( 'WP_CONTENT_DIR', sys_get_temp_dir() );
+		$GLOBALS['hm_test_temp_dir'] = sys_get_temp_dir() . '/hmpc-served';
+		Functions\expect( '_doing_it_wrong' )->never();
+		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine_dir' )->with( '' )->andReturn( '' );
+
+		$this->assertSame( '', Files\quarantine_base_dir(), 'A filter that passes the empty default on is not reported.' );
+	}
+
+	public function test_files_stay_in_place_when_there_is_no_default_and_their_handler_never_deletes_without_a_copy() : void {
+		define( 'WP_CONTENT_DIR', sys_get_temp_dir() );
+		$GLOBALS['hm_test_temp_dir'] = sys_get_temp_dir() . '/hmpc-served';
+		$path                        = $this->attachment_file( 'hmpc-keep-' );
+		Filters\expectApplied( 'hm_media_pii_cleaner_storage_handlers' )->andReturn( [ new KeepWithoutCopyHandler() ] );
+		$meta = &$this->record_meta();
+
+		try {
+			$result = Files\quarantine_attachment( 31 );
+
+			$this->assertFalse( $result['ok'] );
+			$this->assertStringContainsString( 'Could not create the quarantine directory', $result['detail'] );
+			$this->assertFileExists( $path );
+			$this->assertSame( [], $meta, 'No quarantine record is written.' );
+		} finally {
+			@unlink( $path );
+		}
+	}
+
+	public function test_a_local_file_is_deleted_when_there_is_no_default() : void {
+		define( 'WP_CONTENT_DIR', sys_get_temp_dir() );
+		$GLOBALS['hm_test_temp_dir'] = sys_get_temp_dir() . '/hmpc-served';
+		$path                        = $this->attachment_file( 'hmpc-local-' );
+		$meta                        = &$this->record_meta();
+
+		try {
+			$result = Files\quarantine_attachment( 32 );
+
+			$this->assertTrue( $result['ok'] );
+			$this->assertFileDoesNotExist( $path );
+			$this->assertSame( 'deleted', $meta[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
+		} finally {
+			@unlink( $path );
+		}
+	}
+
+	public function test_a_base_directory_that_others_can_write_to_is_made_private() : void {
+		$this->mkdir_p_stand_in();
+		$base = $this->scratch_directory();
+		mkdir( $base, 0777 );
+		chmod( $base, 0777 );
+
+		try {
+			$this->assertTrue( Storage\default_handler()->prepare_directory( $base . '/51' ) );
+			$this->assertSame( 0700, fileperms( $base ) & 0777 );
+			$this->assertSame( 0700, fileperms( $base . '/51' ) & 0777 );
+		} finally {
+			$this->remove_directory( $base );
+		}
+	}
+
+	public function test_a_base_directory_that_is_a_link_is_refused() : void {
+		$this->mkdir_p_stand_in();
+		$real = $this->scratch_directory();
+		$link = $real . '-link';
+		mkdir( $real, 0700 );
+		symlink( $real, $link );
+
+		try {
+			$this->assertFalse( Storage\default_handler()->prepare_directory( $link . '/52' ) );
+			$this->assertSame( 0700, fileperms( $real ) & 0777 );
+		} finally {
+			unlink( $link );
+			$this->remove_directory( $real );
+		}
+	}
+
+	public function test_an_attachment_directory_that_is_a_link_is_refused() : void {
+		$this->mkdir_p_stand_in();
+		$base   = $this->scratch_directory();
+		$target = $this->scratch_directory();
+		mkdir( $base, 0700 );
+		mkdir( $target, 0755 );
+		symlink( $target, $base . '/53' );
+
+		try {
+			$this->assertFalse( Storage\default_handler()->prepare_directory( $base . '/53' ) );
+			$this->assertSame( 0755, fileperms( $target ) & 0777, 'The link target is left alone.' );
+		} finally {
+			unlink( $base . '/53' );
+			$this->remove_directory( $base );
+			$this->remove_directory( $target );
+		}
+	}
+
+	public function test_a_base_directory_owned_by_another_user_is_refused() : void {
+		if ( ! function_exists( 'posix_geteuid' ) || 0 === posix_geteuid() || ! is_dir( '/tmp' ) || 0 !== fileowner( '/tmp' ) ) {
+			$this->markTestSkipped( 'Needs a directory owned by root and a process that is not root.' );
+		}
+
+		Functions\when( 'wp_mkdir_p' )->justReturn( true );
+
+		$this->assertFalse( Storage\default_handler()->prepare_directory( '/tmp/hmpc-not-created' ) );
 	}
 
 	public function test_the_constant_replaces_the_default() : void {
@@ -163,6 +366,63 @@ class QuarantineDirectoryTest extends TestCase {
 		$html = ob_get_clean();
 
 		$this->assertStringNotContainsString( 'scratch-temp', $html );
+	}
+
+	/**
+	 * Make a local file for an attachment and mock the functions that find it.
+	 *
+	 * @param string $prefix Start of the file's name.
+	 * @return string The file's path.
+	 */
+	private function attachment_file( string $prefix ) : string {
+		$path = tempnam( sys_get_temp_dir(), $prefix );
+		file_put_contents( $path, 'unsafe bytes' );
+		Functions\when( 'get_attached_file' )->justReturn( $path );
+		Functions\when( 'wp_get_attachment_metadata' )->justReturn( [] );
+		$this->mkdir_p_stand_in();
+
+		return $path;
+	}
+
+	/**
+	 * Mock the post meta functions and record what is written.
+	 *
+	 * @return array<string, string> Reference to the meta written, by key.
+	 */
+	private function &record_meta() : array {
+		$meta = [];
+		Functions\when( 'get_post_meta' )->justReturn( '' );
+		Functions\when( 'update_post_meta' )->alias(
+			static function ( int $attachment_id, string $key, string $value ) use ( &$meta ) : void {
+				$meta[ $key ] = $value;
+			}
+		);
+
+		return $meta;
+	}
+
+	private function mkdir_p_stand_in() : void {
+		Functions\when( 'wp_mkdir_p' )->alias( static fn( string $directory ) : bool => is_dir( $directory ) || mkdir( $directory, 0777, true ) );
+	}
+
+	private function scratch_directory() : string {
+		return sys_get_temp_dir() . '/hmpc-private-dir-' . bin2hex( random_bytes( 6 ) );
+	}
+
+	private function remove_directory( string $directory ) : void {
+		if ( ! is_dir( $directory ) ) {
+			return;
+		}
+
+		chmod( $directory, 0700 );
+
+		foreach ( scandir( $directory ) as $entry ) {
+			if ( '.' !== $entry && '..' !== $entry ) {
+				is_dir( $directory . '/' . $entry ) ? $this->remove_directory( $directory . '/' . $entry ) : unlink( $directory . '/' . $entry );
+			}
+		}
+
+		rmdir( $directory );
 	}
 
 	/**

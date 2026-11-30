@@ -111,19 +111,127 @@ function is_quarantined( int $attachment_id ) : bool {
 }
 
 /**
+ * Get the random suffix of the default quarantine directory's name.
+ *
+ * It is 16 hexadecimal characters, made once and kept in a network option, so
+ * the name differs between installs and can't be guessed.
+ *
+ * @return string The suffix, or an empty string when none can be made or read.
+ */
+function quarantine_dir_suffix() : string {
+	$valid  = static fn( $value ) : bool => is_string( $value ) && 1 === preg_match( '/^[0-9a-f]{16}$/', $value );
+	$suffix = get_site_option( HM_MEDIA_PII_CLEANER_QUARANTINE_SUFFIX_OPTION, '' );
+
+	if ( $valid( $suffix ) ) {
+		return $suffix;
+	}
+
+	try {
+		$suffix = bin2hex( random_bytes( 8 ) );
+	} catch ( \Exception $error ) {
+		return '';
+	}
+
+	// Adding fails when another request has added a suffix first, so read it back.
+	if ( ! add_site_option( HM_MEDIA_PII_CLEANER_QUARANTINE_SUFFIX_OPTION, $suffix ) ) {
+		$suffix = get_site_option( HM_MEDIA_PII_CLEANER_QUARANTINE_SUFFIX_OPTION, '' );
+	}
+
+	return $valid( $suffix ) ? $suffix : '';
+}
+
+/**
+ * Is a local directory inside the WordPress install, its content directory or its uploads directory?
+ *
+ * Files there can be served publicly. Paths are compared after links are resolved, as far as they exist.
+ *
+ * @param string $directory Directory path.
+ * @return bool
+ */
+function is_in_served_directory( string $directory ) : bool {
+	$resolve = static function ( string $path ) : string {
+		$path = rtrim( $path, '/' );
+		$rest = '';
+
+		// A path that doesn't exist yet is resolved through its nearest parent that does.
+		while ( '' !== $path ) {
+			$real = realpath( $path );
+
+			if ( false !== $real ) {
+				return rtrim( $real, '/' ) . $rest;
+			}
+
+			$rest = '/' . basename( $path ) . $rest;
+			$path = rtrim( dirname( $path ), '/' );
+		}
+
+		return $rest;
+	};
+
+	$roots   = [];
+	$uploads = wp_upload_dir( null, false );
+
+	if ( defined( 'ABSPATH' ) ) {
+		$roots[] = ABSPATH;
+	}
+
+	if ( defined( 'WP_CONTENT_DIR' ) ) {
+		$roots[] = WP_CONTENT_DIR;
+	}
+
+	if ( is_array( $uploads ) && ! empty( $uploads['basedir'] ) && is_string( $uploads['basedir'] ) && Storage\is_local_path( $uploads['basedir'] ) ) {
+		$roots[] = $uploads['basedir'];
+	}
+
+	$directory = $resolve( $directory );
+
+	foreach ( $roots as $root ) {
+		$root = $resolve( (string) $root );
+
+		if ( '' !== $root && str_starts_with( $directory . '/', $root . '/' ) ) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * Get the default directory that holds the quarantine directories.
+ *
+ * It is a directory in the system temporary directory, named with the install's
+ * random suffix. WordPress's temporary directory can be inside the content
+ * directory, so PHP's system temporary directory is used when it is, and there is
+ * no default when both are inside a served directory.
+ *
+ * @return string Directory path, or an empty string when there is no usable default.
+ */
+function default_quarantine_base_dir() : string {
+	foreach ( [ get_temp_dir(), sys_get_temp_dir() ] as $temp_dir ) {
+		if ( '' === $temp_dir || is_in_served_directory( $temp_dir ) ) {
+			continue;
+		}
+
+		$suffix = quarantine_dir_suffix();
+
+		return '' === $suffix ? '' : trailingslashit( $temp_dir ) . HM_MEDIA_PII_CLEANER_QUARANTINE_DIRNAME . '-' . $suffix;
+	}
+
+	return '';
+}
+
+/**
  * Get the directory that holds the quarantine directories of newly quarantined attachments.
  *
  * It is the HM_MEDIA_PII_CLEANER_QUARANTINE_DIR constant when that is defined,
  * and a directory in the system temporary directory otherwise. The
  * `hm_media_pii_cleaner_quarantine_dir` filter can replace either.
  *
- * @return string Directory path or stream URL, without a trailing slash unless the host's setting has one.
+ * @return string Directory path or stream URL, without a trailing slash unless the host's setting has one. Empty when no location is configured and the default isn't usable.
  */
 function quarantine_base_dir() : string {
 	$constant = defined( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIR' ) ? HM_MEDIA_PII_CLEANER_QUARANTINE_DIR : '';
-	$default  = is_string( $constant ) && '' !== $constant
-		? $constant
-		: trailingslashit( get_temp_dir() ) . HM_MEDIA_PII_CLEANER_QUARANTINE_DIRNAME;
+	$default  = is_string( $constant ) && '' !== $constant ? $constant : default_quarantine_base_dir();
 
 	/**
 	 * Filter the directory that holds quarantined files.
@@ -134,16 +242,18 @@ function quarantine_base_dir() : string {
 	 * bucket or prefix works with S3 Uploads. Attachments that are already
 	 * quarantined keep the directory recorded for them.
 	 *
-	 * @param string $directory Directory path or stream URL. The default is the HM_MEDIA_PII_CLEANER_QUARANTINE_DIR constant, or a directory in the system temporary directory when that is not defined.
+	 * @param string $directory Directory path or stream URL. The default is the HM_MEDIA_PII_CLEANER_QUARANTINE_DIR constant, or a directory in the system temporary directory when that is not defined. It is empty when the default isn't usable.
 	 */
 	$directory = apply_filters( 'hm_media_pii_cleaner_quarantine_dir', $default );
 
 	if ( ! is_string( $directory ) || '' === $directory ) {
-		_doing_it_wrong(
-			'hm_media_pii_cleaner_quarantine_dir',
-			esc_html( 'The filter must return a non-empty string. The unfiltered quarantine directory is used.' ),
-			'1.0.0'
-		);
+		if ( $directory !== $default ) {
+			_doing_it_wrong(
+				'hm_media_pii_cleaner_quarantine_dir',
+				esc_html( 'The filter must return a non-empty string. The unfiltered quarantine directory is used.' ),
+				'1.0.0'
+			);
+		}
 
 		return $default;
 	}
@@ -154,13 +264,18 @@ function quarantine_base_dir() : string {
 /**
  * Is quarantine using the system temporary directory because no location is configured?
  *
- * @return bool False when the constant or the `hm_media_pii_cleaner_quarantine_dir` filter sets the location.
+ * @return bool False when the constant or the `hm_media_pii_cleaner_quarantine_dir` filter sets the location, or when there is no usable default.
  */
 function quarantine_dir_is_default_temp() : bool {
 	$constant = defined( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIR' ) ? HM_MEDIA_PII_CLEANER_QUARANTINE_DIR : '';
 
-	return ( ! is_string( $constant ) || '' === $constant )
-		&& quarantine_base_dir() === trailingslashit( get_temp_dir() ) . HM_MEDIA_PII_CLEANER_QUARANTINE_DIRNAME;
+	if ( is_string( $constant ) && '' !== $constant ) {
+		return false;
+	}
+
+	$default = default_quarantine_base_dir();
+
+	return '' !== $default && quarantine_base_dir() === $default;
 }
 
 /**
@@ -183,8 +298,8 @@ function quarantine_dir_is_default_temp() : bool {
  * it is never created, and its files keep their basenames: they share one
  * directory, where basenames are unique.
  *
- * If the quarantine directory can't be created, public files whose handler
- * allows it are deleted without a copy: leaving a known unsafe file at its
+ * If the quarantine directory can't be created or isn't private, or there is no
+ * directory to use, public files whose handler allows it are deleted without a copy: leaving a known unsafe file at its
  * uploads URL is worse than requiring restoration from a backup. Other files,
  * such as S3 Uploads objects, are left in place and no record is written,
  * because deleting one without a copy can't be undone and the render guard
@@ -234,18 +349,22 @@ function quarantine_attachment( int $attachment_id ) : array {
 		];
 	}
 
-	$directory   = trailingslashit( quarantine_base_dir() ) . $attachment_id;
-	$handler     = Storage\handler_for( $directory );
-	$unsupported = $handler->unsupported_reason( $directory );
+	$base      = quarantine_base_dir();
+	$directory = '' === $base ? '' : trailingslashit( $base ) . $attachment_id;
+	$handler   = '' === $directory ? null : Storage\handler_for( $directory );
 
-	if ( '' !== $unsupported ) {
-		return [
-			'ok'     => false,
-			'detail' => sprintf( 'The quarantine directory is %s; quarantine will be retried.', $unsupported ) . not_files_note( $skipped ),
-		];
+	if ( null !== $handler ) {
+		$unsupported = $handler->unsupported_reason( $directory );
+
+		if ( '' !== $unsupported ) {
+			return [
+				'ok'     => false,
+				'detail' => sprintf( 'The quarantine directory is %s; quarantine will be retried.', $unsupported ) . not_files_note( $skipped ),
+			];
+		}
 	}
 
-	if ( ! $handler->prepare_directory( $directory ) ) {
+	if ( null === $handler || ! $handler->prepare_directory( $directory ) ) {
 		foreach ( $paths as $path ) {
 			if ( ! Storage\handler_for( $path )->can_delete_without_copy( $path ) ) {
 				return [

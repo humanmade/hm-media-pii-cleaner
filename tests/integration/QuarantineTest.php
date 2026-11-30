@@ -158,7 +158,7 @@ class QuarantineTest extends IntegrationTestCase {
 		$this->seed( $key, $bytes, [ 'ACL' => 'public-read' ] );
 		Functions\when( 'get_attached_file' )->justReturn( $this->url( $key ) );
 		Functions\when( 'wp_get_attachment_metadata' )->justReturn( [] );
-		$directory = $scratch . '/hm-media-pii-cleaner-quarantine/' . self::ATTACHMENT_ID;
+		$directory = Files\quarantine_base_dir() . '/' . self::ATTACHMENT_ID;
 
 		try {
 			$this->assertTrue( Files\quarantine_dir_is_default_temp() );

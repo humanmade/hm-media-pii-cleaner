@@ -176,6 +176,39 @@ if ( ! function_exists( 'get_temp_dir' ) ) {
 	}
 }
 
+if ( ! function_exists( 'get_site_option' ) ) {
+	function get_site_option( string $option, mixed $default_value = false ) : mixed {
+		return $GLOBALS['hm_test_site_options'][ $option ] ?? $default_value;
+	}
+}
+
+if ( ! function_exists( 'add_site_option' ) ) {
+	/**
+	 * Like core, fails when the option exists. A test can set $GLOBALS['hm_test_site_option_race'][ $option ]
+	 * to the value another request adds first.
+	 */
+	function add_site_option( string $option, mixed $value ) : bool {
+		if ( isset( $GLOBALS['hm_test_site_option_race'][ $option ] ) ) {
+			$GLOBALS['hm_test_site_options'][ $option ] = $GLOBALS['hm_test_site_option_race'][ $option ];
+		}
+
+		if ( array_key_exists( $option, $GLOBALS['hm_test_site_options'] ?? [] ) ) {
+			return false;
+		}
+
+		$GLOBALS['hm_test_site_options'][ $option ] = $value;
+		$GLOBALS['hm_test_site_option_adds'][]      = $option;
+
+		return true;
+	}
+}
+
+if ( ! function_exists( 'wp_upload_dir' ) ) {
+	function wp_upload_dir( ?string $time = null, bool $create_dir = true ) : array {
+		return [ 'basedir' => $GLOBALS['hm_test_upload_basedir'] ?? '/nonexistent-uploads' ];
+	}
+}
+
 if ( ! function_exists( 'wp_delete_file' ) ) {
 	function wp_delete_file( string $file ) : void {
 		if ( is_file( $file ) ) {

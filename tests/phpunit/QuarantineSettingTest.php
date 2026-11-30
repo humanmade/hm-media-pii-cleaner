@@ -207,7 +207,7 @@ class QuarantineSettingTest extends TestCase {
 		Functions\when( 'trailingslashit' )->alias( static fn( $path ) => rtrim( $path, '/' ) . '/' );
 		Functions\when( 'wp_unique_filename' )->alias( static fn( $dir, $name ) => $name );
 		Functions\when( 'wp_mkdir_p' )->alias( static fn( $path ) => mkdir( $path, 0700, true ) );
-		$quarantine = $directory . '/hm-media-pii-cleaner-quarantine';
+		$quarantine = Files\quarantine_base_dir();
 
 		try {
 			Status\set_status( 24, 'flagged', 'Could not be proven clean.' );

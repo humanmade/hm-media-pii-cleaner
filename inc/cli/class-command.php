@@ -408,10 +408,12 @@ class Command extends \WP_CLI_Command {
 			$results
 		);
 
+		$quarantine_dir = Files\quarantine_base_dir();
+
 		\WP_CLI::log(
 			sprintf(
 				'Quarantine directory: %s%s',
-				Files\quarantine_base_dir(),
+				'' === $quarantine_dir ? 'none (the system temporary directories are served publicly, so set a private, persistent location)' : $quarantine_dir,
 				Files\quarantine_dir_is_default_temp() ? ' (system temporary directory; it may not persist, so set a private, persistent location)' : ''
 			)
 		);

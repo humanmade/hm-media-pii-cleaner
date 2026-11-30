@@ -113,7 +113,7 @@ class ReviewRegressionsTest extends TestCase {
 		Functions\when( 'update_post_meta' )->alias( static function ( $id, $key, $value ) use ( &$statuses ) {
 			$statuses[ $key ] = $value;
 		} );
-		$quarantine = $directory . '/hm-media-pii-cleaner-quarantine';
+		$quarantine = Files\quarantine_base_dir();
 		try {
 			Images\sanitize_jpeg_attachment( 123, [] );
 			$this->assertSame( 'flagged', $statuses[ HM_MEDIA_PII_CLEANER_STATUS_META ] );

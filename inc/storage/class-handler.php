@@ -242,21 +242,48 @@ class Handler {
 	/**
 	 * Create a directory that only its owner can read, for quarantined files.
 	 *
-	 * The directory's parent is made owner-only too. A failure to change a mode
-	 * is ignored.
+	 * A local directory and its parent must not be links, must be owned by the
+	 * user PHP runs as where that can be checked, and must end up with mode 0700.
+	 * Any other stream directory is only created.
 	 *
 	 * @param string $dir Directory path or stream URL.
-	 * @return bool Whether the directory exists.
+	 * @return bool Whether the directory exists and, for a local path, is private.
 	 */
 	public function prepare_directory( string $dir ) : bool {
 		if ( ! wp_mkdir_p( $dir ) ) {
 			return false;
 		}
 
-		@chmod( dirname( $dir ), 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantine must not be world-readable; a failure here is non-fatal.
-		@chmod( $dir, 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantine must not be world-readable; a failure here is non-fatal.
+		if ( ! is_local_path( $dir ) ) {
+			return true;
+		}
 
-		return true;
+		$dir = rtrim( $dir, '/' );
+
+		return $this->is_private_directory( dirname( $dir ) ) && $this->is_private_directory( $dir );
+	}
+
+	/**
+	 * Make a local directory owner-only and check that it is.
+	 *
+	 * @param string $directory Directory path.
+	 * @return bool False when the path is a link, belongs to another user, or can't be set to mode 0700.
+	 */
+	private function is_private_directory( string $directory ) : bool {
+		clearstatcache( true, $directory );
+
+		if ( is_link( $directory ) || ! is_dir( $directory ) ) {
+			return false;
+		}
+
+		if ( function_exists( 'posix_geteuid' ) && fileowner( $directory ) !== posix_geteuid() ) {
+			return false;
+		}
+
+		@chmod( $directory, 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantine must not be world-readable; the mode is checked below.
+		clearstatcache( true, $directory );
+
+		return 0700 === ( fileperms( $directory ) & 0777 );
 	}
 
 	/**
