@@ -2,14 +2,19 @@
 
 namespace HM\MediaPiiCleaner\Tests\Integration;
 
+use Brain\Monkey\Filters;
 use HM\MediaPiiCleaner\Storage;
+use HM\MediaPiiCleaner\Storage\Handler;
+use HM\MediaPiiCleaner\Tests\Stubs\DirectoryStreamWrapper;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 require_once __DIR__ . '/IntegrationTestCase.php';
+require_once dirname( __DIR__ ) . '/phpunit/Stubs/DirectoryStreamWrapper.php';
 
 /**
- * `Storage\copy_private()` from a real bucket into the same bucket and into a
- * local directory.
+ * `Storage\copy_private()` from a real bucket into the same bucket, into a
+ * local directory and into a made-up `hmpcx://` storage, and from those into the
+ * bucket.
  */
 class StorageCopyTest extends IntegrationTestCase {
 
@@ -22,6 +27,8 @@ class StorageCopyTest extends IntegrationTestCase {
 	}
 
 	protected function tearDown() : void {
+		DirectoryStreamWrapper::unregister( 'hmpcx' );
+
 		foreach ( $this->local_files() as $file ) {
 			unlink( $this->directory . '/' . $file );
 		}
@@ -102,7 +109,7 @@ class StorageCopyTest extends IntegrationTestCase {
 
 		$this->assertTrue( Storage\copy_private( $this->url( $key ), $this->directory . '/copy.pdf' ) );
 
-		$this->assertSame( [ 'GetObject' ], $this->command_names(), 'The object is read once and never written.' );
+		$this->assertSame( [ 'HeadObject', 'GetObject' ], $this->command_names(), 'The object is sized, read once and never written.' );
 		$this->assertSame( strlen( $body ), filesize( $this->directory . '/copy.pdf' ) );
 		$this->assertSame( hash( 'sha256', $body ), hash_file( 'sha256', $this->directory . '/copy.pdf' ) );
 		$this->assertSame( [ 'copy.pdf' ], $this->local_files(), 'No temporary file is left behind.' );
@@ -111,5 +118,101 @@ class StorageCopyTest extends IntegrationTestCase {
 	public function test_a_failed_copy_to_a_local_directory_leaves_nothing_behind() : void {
 		$this->assertFalse( Storage\copy_private( $this->url( 'uploads/absent.pdf' ), $this->directory . '/absent.pdf' ) );
 		$this->assertSame( [], $this->local_files() );
+	}
+
+	/**
+	 * Make `hmpcx://` a storage of its own, backed by the local directory, with its own handler.
+	 *
+	 * @param int $size_offset Bytes the handler adds to every size it reports.
+	 */
+	private function use_custom_storage( int $size_offset = 0 ) : void {
+		DirectoryStreamWrapper::register( 'hmpcx', $this->directory );
+
+		$custom = new class( $size_offset ) extends Handler {
+			public function __construct( private int $size_offset ) {}
+
+			public function supports( string $path ) : bool {
+				return str_starts_with( $path, 'hmpcx://' );
+			}
+
+			public function size( string $path ) : ?int {
+				$size = parent::size( $path );
+
+				return null === $size ? null : $size + $this->size_offset;
+			}
+		};
+
+		Filters\expectApplied( 'hm_media_pii_cleaner_storage_handlers' )->andReturnUsing(
+			static fn( array $defaults ) : array => array_merge( [ $custom ], $defaults )
+		);
+	}
+
+	/**
+	 * Fail unless the commands sent are one PUT and one size check, and the PUT carried the whole body and was private.
+	 */
+	private function assert_one_private_put( string $key, string $body ) : void {
+		$this->assertSame( [ 'PutObject', 'HeadObject' ], $this->command_names(), 'One PUT, then a size check.' );
+		$this->assertSame( 'private', $this->calls( 'PutObject' )[0][0]['ACL'] );
+		$this->assertSame( (string) strlen( $body ), $this->calls( 'PutObject' )[0][1]->getHeaderLine( 'Content-Length' ), 'The PUT is never an empty object.' );
+		$this->assert_no_acl_and_grants_together();
+
+		$this->assertSame( hash( 'sha256', $body ), hash( 'sha256', (string) $this->body( $key ) ) );
+
+		$grants = $this->grants( $key );
+		$this->assertSame( [], array_filter( $grants, static fn( string $grant ) : bool => str_starts_with( $grant, 'Group|' ) ), 'The object has no group grants.' );
+		$this->assertCount( 1, $grants, 'Only the owner can read the object.' );
+	}
+
+	public function test_a_copy_from_a_custom_handlers_storage_into_the_bucket_is_one_private_put() : void {
+		$this->use_custom_storage();
+		$body = random_bytes( 2_500_000 );
+		file_put_contents( $this->directory . '/doc.pdf', $body );
+
+		$this->assertTrue( Storage\copy_private( 'hmpcx://doc.pdf', $this->url( 'quarantine/7/doc.pdf' ) ) );
+
+		$this->assert_one_private_put( 'quarantine/7/doc.pdf', $body );
+	}
+
+	public function test_a_copy_from_a_local_file_into_the_bucket_is_one_private_put() : void {
+		$body = random_bytes( 3000 );
+		file_put_contents( $this->directory . '/local.pdf', $body );
+
+		$this->assertTrue( Storage\copy_private( $this->directory . '/local.pdf', $this->url( 'quarantine/7/annual report/local copy.pdf' ) ) );
+
+		$this->assert_one_private_put( 'quarantine/7/annual report/local copy.pdf', $body );
+	}
+
+	public function test_a_copy_from_the_bucket_into_a_custom_handlers_storage_is_read_through_the_client() : void {
+		$this->use_custom_storage();
+		$body = random_bytes( 2_500_000 );
+		$key  = 'uploads/2026/01/annual report/big file.pdf';
+		$this->seed( $key, $body, [ 'ACL' => 'public-read' ] );
+
+		$this->assertTrue( Storage\copy_private( $this->url( $key ), 'hmpcx://copy.pdf' ) );
+
+		$this->assertSame( [ 'HeadObject', 'GetObject' ], $this->command_names(), 'The object is sized and read once, and never written.' );
+		$this->assertSame( hash( 'sha256', $body ), hash_file( 'sha256', $this->directory . '/copy.pdf' ) );
+		$this->assertSame( [ 'copy.pdf' ], $this->local_files() );
+	}
+
+	public function test_a_copy_that_comes_up_short_leaves_nothing_in_the_bucket() : void {
+		$this->use_custom_storage( 1 );
+		file_put_contents( $this->directory . '/doc.pdf', random_bytes( 3000 ) );
+
+		$this->assertFalse( Storage\copy_private( 'hmpcx://doc.pdf', $this->url( 'quarantine/7/doc.pdf' ) ) );
+
+		$this->assertNull( $this->body( 'quarantine/7/doc.pdf' ) );
+		$this->assertSame( 404, $this->head_status( 'quarantine/7/doc.pdf' ) );
+	}
+
+	public function test_a_move_from_a_custom_handlers_storage_into_the_bucket_removes_the_source_after_the_copy() : void {
+		$this->use_custom_storage();
+		$body = random_bytes( 4096 );
+		file_put_contents( $this->directory . '/doc.pdf', $body );
+
+		$this->assertTrue( Storage\move_private( 'hmpcx://doc.pdf', $this->url( 'quarantine/7/doc.pdf' ) ) );
+
+		$this->assertSame( [], $this->local_files() );
+		$this->assertSame( hash( 'sha256', $body ), hash( 'sha256', (string) $this->body( 'quarantine/7/doc.pdf' ) ) );
 	}
 }

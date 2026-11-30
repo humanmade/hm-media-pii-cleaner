@@ -64,7 +64,7 @@ class Handler {
 	 */
 	public function size( string $path ) : ?int {
 		clearstatcache( true, $path );
-		$size = filesize( $path );
+		$size = @filesize( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a file that can't be sized is reported as null.
 
 		return false === $size ? null : $size;
 	}
@@ -179,6 +179,9 @@ class Handler {
 	 * into place, without loading the file into memory, and any other stream
 	 * destination is copied to directly.
 	 *
+	 * `Storage\copy_private()` calls this when this handler handles both paths.
+	 * Any other copy goes through `open_read()` and `write_private_from()`.
+	 *
 	 * @param string $source      Source file path.
 	 * @param string $destination Destination file path.
 	 * @return bool Whether the destination was committed and verified.
@@ -217,6 +220,110 @@ class Handler {
 		}
 
 		return $this->files_match( $source, $destination );
+	}
+
+	/**
+	 * Open a file for reading.
+	 *
+	 * `Storage\copy_private()` reads a file that another handler is to write
+	 * from this stream. A handler whose storage needs its own client to read
+	 * from overrides this.
+	 *
+	 * @param string $path File path or stream URL.
+	 * @return resource|null A readable stream positioned at the start, or null when the file can't be opened.
+	 */
+	public function open_read( string $path ) {
+		$stream = @fopen( $path, 'rb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- a file that can't be opened is reported as null.
+
+		return is_resource( $stream ) ? $stream : null;
+	}
+
+	/**
+	 * Write the whole of a stream to a destination that is never public, and check it.
+	 *
+	 * A local destination is filled through a sibling temporary file with mode
+	 * 0600 and renamed into place, and any other stream destination is written to
+	 * directly. The write counts only when the bytes written are `$expected_size`
+	 * and the destination reads back with the same size and SHA-256 hash as the
+	 * bytes streamed. A write that fails leaves nothing at the destination.
+	 *
+	 * @param string   $destination   Destination file path.
+	 * @param resource $stream        Readable stream positioned at the start of the contents.
+	 * @param int      $expected_size Size in bytes of the contents.
+	 * @return bool Whether the destination was committed and verified.
+	 */
+	public function write_private_from( string $destination, $stream, int $expected_size ) : bool {
+		if ( ! is_resource( $stream ) ) {
+			return false;
+		}
+
+		$is_local = is_local_path( $destination );
+		$target   = $destination;
+
+		if ( $is_local ) {
+			$directory = dirname( $destination );
+
+			if ( ! is_dir( $directory ) || ! is_writable( $directory ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable -- WP_Filesystem cannot express the streamed write-then-rename this function is built on.
+				return false;
+			}
+
+			$target = $directory . '/.hm-media-pii-cleaner-' . wp_generate_uuid4() . '.tmp';
+		}
+
+		$handle = @fopen( $target, 'wb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- a destination that can't be opened is reported as false.
+
+		if ( false === $handle ) {
+			return false;
+		}
+
+		if ( $is_local ) {
+			@chmod( $target, 0600 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantined files are for their owner only.
+		}
+
+		$hash    = hash_init( 'sha256' );
+		$written = 0;
+
+		while ( $written <= $expected_size ) {
+			$chunk = fread( $stream, 1024 * 1024 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+
+			if ( false === $chunk || '' === $chunk ) {
+				break;
+			}
+
+			if ( strlen( $chunk ) !== fwrite( $handle, $chunk ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+				$written = -1;
+				break;
+			}
+
+			hash_update( $hash, $chunk );
+			$written += strlen( $chunk );
+		}
+
+		fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+
+		$streamed_hash = hash_final( $hash );
+		$stored_hash   = false;
+
+		if ( $written === $expected_size ) {
+			clearstatcache( true, $target );
+			$stored_hash = hash_file( 'sha256', $target );
+		}
+
+		if ( ! is_string( $stored_hash ) || filesize( $target ) !== $expected_size || ! hash_equals( $streamed_hash, $stored_hash ) ) {
+			$this->delete( $target );
+
+			return false;
+		}
+
+		if ( $is_local && ! rename( $target, $destination ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+			$this->delete( $target );
+
+			return false;
+		}
+
+		$this->clear_stat_cache( $destination );
+
+		return true;
 	}
 
 	/**

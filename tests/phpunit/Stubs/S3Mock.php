@@ -175,6 +175,22 @@ trait S3Mock {
 	}
 
 	/**
+	 * A `putObject` answer that reads the request body as it is sent and records it.
+	 *
+	 * The mock handler never reads a body, so this is the only way to see the bytes of a streamed PUT.
+	 *
+	 * @param string[]         $bodies Reference to the body of each PUT answered, in order.
+	 * @param \Exception|null $error   Answer with this error after reading the body.
+	 */
+	protected function s3_put_recording( array &$bodies, ?\Exception $error = null ) : callable {
+		return static function ( $command, $request ) use ( &$bodies, $error ) {
+			$bodies[] = (string) $request->getBody();
+
+			return $error ?? new Result( [] );
+		};
+	}
+
+	/**
 	 * A `headObject` answer for an object of the given size.
 	 */
 	protected function s3_head( int $length, array $headers = [] ) : Result {

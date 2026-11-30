@@ -220,38 +220,86 @@ class S3_Uploads_Handler extends Handler {
 	/**
 	 * Copy an object to a destination that is never public, and check the copy.
 	 *
-	 * A source that this handler handles is never read through the stream wrapper.
-	 * Into an `s3://` destination it is copied with a server-side copy with the ACL
-	 * `private`, and into any other destination it is streamed in chunks. A file
-	 * from anywhere else gets a single PUT of its bytes with the ACL `private`,
-	 * unless the `hm_media_pii_cleaner_s3_acl_params` filter says otherwise.
+	 * Both paths are `s3://` objects, so the copy is one server-side `copyObject`
+	 * request with the ACL `private`, unless the `hm_media_pii_cleaner_s3_acl_params`
+	 * filter says otherwise.
 	 *
-	 * @param string $source      Source file path.
-	 * @param string $destination Destination file path.
+	 * @param string $source      Source `s3://bucket/key` URL.
+	 * @param string $destination Destination `s3://bucket/key` URL.
 	 * @return bool Whether the destination was committed and verified.
 	 */
 	public function copy_private( string $source, string $destination ) : bool {
-		if ( ! $this->has_client() ) {
+		return $this->has_client() && $this->copy_object( $source, $destination );
+	}
+
+	/**
+	 * Open an object for reading through the S3 client.
+	 *
+	 * The body is never read through the stream wrapper.
+	 *
+	 * @param string $path `s3://bucket/key` URL.
+	 * @return resource|null A readable stream, or null when the object can't be fetched.
+	 */
+	public function open_read( string $path ) {
+		$location = $this->has_client() ? self::parse_path( $path ) : null;
+
+		if ( null === $location ) {
+			return null;
+		}
+
+		try {
+			$body = self::client()->getObject(
+				[
+					'Bucket' => $location[0],
+					'Key'    => $location[1],
+				]
+			)['Body'] ?? null;
+
+			return $body instanceof \Psr\Http\Message\StreamInterface ? \GuzzleHttp\Psr7\StreamWrapper::getResource( $body ) : null;
+		} catch ( \Throwable $error ) {
+			return null;
+		}
+	}
+
+	/**
+	 * Write a stream to an object with one PUT request that is never public.
+	 *
+	 * The ACL is `private`, unless the `hm_media_pii_cleaner_s3_acl_params` filter
+	 * says otherwise. The write counts only when a `headObject` request afterwards
+	 * gives the expected size, and an object of any other size is deleted.
+	 *
+	 * @param string   $destination   Destination `s3://bucket/key` URL.
+	 * @param resource $stream        Readable stream positioned at the start of the contents.
+	 * @param int      $expected_size Size in bytes of the contents.
+	 * @return bool Whether the object was written and verified.
+	 */
+	public function write_private_from( string $destination, $stream, int $expected_size ) : bool {
+		if ( ! $this->has_client() || ! is_resource( $stream ) ) {
 			return false;
 		}
 
-		if ( handler_for( $source ) === $this ) {
-			return $this->supports( $destination ) ? $this->copy_object( $source, $destination ) : $this->download_object( $source, $destination );
+		// The SDK seeks its request body, which some stream wrappers can't do. Those streams are spooled to a temporary stream first.
+		if ( 0 !== @fseek( $stream, 0 ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a stream that can't seek is spooled.
+			$spool = fopen( 'php://temp', 'w+b' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+
+			if ( false === $spool || false === stream_copy_to_stream( $stream, $spool ) || ! rewind( $spool ) ) {
+				return false;
+			}
+
+			$stream = $spool;
 		}
 
-		if ( ! $this->supports( $destination ) ) {
-			return parent::copy_private( $source, $destination );
-		}
-
-		if ( 'present' !== handler_for( $source )->state( $source ) ) {
+		if ( ! $this->put_object( $destination, \GuzzleHttp\Psr7\Utils::streamFor( $stream ), 'private', $expected_size ) ) {
 			return false;
 		}
 
-		$data = file_get_contents( $source ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+		if ( $this->size( $destination ) === $expected_size ) {
+			return true;
+		}
 
-		return is_string( $data )
-			&& $this->put_object( $destination, $data, 'private' )
-			&& $this->matches( $destination, strlen( $data ), hash( 'sha256', $data ) );
+		$this->delete( $destination );
+
+		return false;
 	}
 
 	/**
@@ -523,12 +571,15 @@ class S3_Uploads_Handler extends Handler {
 	 * every grant. If the bucket rejects the ACL parameters because it has ACLs
 	 * disabled, the PUT is sent once more without them.
 	 *
-	 * @param string      $path      `s3://bucket/key` URL.
-	 * @param string      $data      Complete object contents.
-	 * @param string|null $fixed_acl Canned ACL for an object that doesn't exist yet. When null, the existing object's grants are kept.
+	 * A body that is a stream is rewound before the retry, and the PUT fails when it can't be.
+	 *
+	 * @param string                                       $path      `s3://bucket/key` URL.
+	 * @param string|\Psr\Http\Message\StreamInterface     $body      Complete object contents.
+	 * @param string|null                                  $fixed_acl Canned ACL for an object that doesn't exist yet. When null, the existing object's grants are kept.
+	 * @param int|null                                     $length    Size of the body in bytes, sent as its `ContentLength`. When null, the SDK works it out.
 	 * @return bool Whether the PUT succeeded.
 	 */
-	private function put_object( string $path, string $data, ?string $fixed_acl = null ) : bool {
+	private function put_object( string $path, string|\Psr\Http\Message\StreamInterface $body, ?string $fixed_acl = null, ?int $length = null ) : bool {
 		$location = self::parse_path( $path );
 
 		if ( null === $location ) {
@@ -539,8 +590,12 @@ class S3_Uploads_Handler extends Handler {
 		$params           = [
 			'Bucket' => $bucket,
 			'Key'    => $key,
-			'Body'   => $data,
+			'Body'   => $body,
 		];
+
+		if ( null !== $length ) {
+			$params['ContentLength'] = $length;
+		}
 
 		try {
 			$client     = self::client();
@@ -587,6 +642,10 @@ class S3_Uploads_Handler extends Handler {
 
 				if ( $without_acl === $put_params || 'AccessControlListNotSupported' !== self::error_code( $error ) ) {
 					return false;
+				}
+
+				if ( ( $without_acl['Body'] ?? null ) instanceof \Psr\Http\Message\StreamInterface ) {
+					$without_acl['Body']->rewind();
 				}
 
 				$client->putObject( $without_acl );
@@ -674,92 +733,5 @@ class S3_Uploads_Handler extends Handler {
 		}
 
 		return $length === (int) ( $copied['ContentLength'] ?? -1 );
-	}
-
-	/**
-	 * Download an object into a destination handled by another handler without holding it in memory.
-	 *
-	 * The body is streamed in chunks. A local destination is filled through a
-	 * sibling temporary file and renamed into place, and any other stream
-	 * destination is written to directly. The download counts only when the bytes
-	 * written are the response's `ContentLength` and the destination reads back with
-	 * the same size and SHA-256 hash as the bytes streamed.
-	 *
-	 * @param string $source      Source `s3://bucket/key` URL.
-	 * @param string $destination Destination file path.
-	 * @return bool Whether the destination was committed and verified.
-	 */
-	private function download_object( string $source, string $destination ) : bool {
-		$location = self::parse_path( $source );
-
-		if ( null === $location ) {
-			return false;
-		}
-
-		$is_local  = is_local_path( $destination );
-		$directory = dirname( $destination );
-
-		if ( $is_local && ( ! is_dir( $directory ) || ! is_writable( $directory ) ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable -- WP_Filesystem cannot express the streamed download-then-rename this function is built on.
-			return false;
-		}
-
-		$target  = $is_local ? $directory . '/.hm-media-pii-cleaner-' . wp_generate_uuid4() . '.tmp' : $destination;
-		$handle  = false;
-		$written = 0;
-		$hash    = hash_init( 'sha256' );
-		$length  = null;
-
-		try {
-			$result = self::client()->getObject(
-				[
-					'Bucket' => $location[0],
-					'Key'    => $location[1],
-				]
-			);
-			$body   = $result['Body'] ?? null;
-			$length = $result['ContentLength'] ?? null;
-
-			if ( ! $body instanceof \Psr\Http\Message\StreamInterface || null === $length ) {
-				return false;
-			}
-
-			$handle = fopen( $target, 'wb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-
-			while ( false !== $handle && ! $body->eof() ) {
-				$chunk = $body->read( 1024 * 1024 );
-
-				if ( '' === $chunk || strlen( $chunk ) !== fwrite( $handle, $chunk ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-					break;
-				}
-
-				hash_update( $hash, $chunk );
-				$written += strlen( $chunk );
-			}
-		} catch ( \Throwable $error ) {
-			$length = null;
-		}
-
-		if ( false !== $handle ) {
-			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-		}
-
-		if ( false === $handle || null === $length || (int) $length !== $written ) {
-			if ( false !== $handle && is_file( $target ) ) {
-				wp_delete_file( $target );
-			}
-
-			return false;
-		}
-
-		if ( $is_local && ! rename( $target, $destination ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
-			wp_delete_file( $target );
-
-			return false;
-		}
-
-		clearstatcache( true, $destination );
-		$stored_hash = hash_file( 'sha256', $destination );
-
-		return filesize( $destination ) === $written && is_string( $stored_hash ) && hash_equals( hash_final( $hash ), $stored_hash );
 	}
 }

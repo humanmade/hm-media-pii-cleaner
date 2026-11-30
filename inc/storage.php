@@ -246,31 +246,11 @@ function delete( string $path ) : bool {
 }
 
 /**
- * Get the handler that does a copy or a move between two paths.
- *
- * The source's handler does it when a handler other than the base one claimed
- * the source, because that handler knows how to read its own storage. Otherwise
- * the destination's does. Nothing is done when either handler can't trust its
- * storage.
- *
- * @param string $source      Source file path.
- * @param string $destination Destination file path.
- * @return Handler|null The handler, or null when either path is refused.
- */
-function handler_for_transfer( string $source, string $destination ) : ?Handler {
-	$from = handler_for( $source );
-	$to   = handler_for( $destination );
-
-	if ( '' !== $from->unsupported_reason( $source ) || '' !== $to->unsupported_reason( $destination ) ) {
-		return null;
-	}
-
-	return default_handler() === $from ? $to : $from;
-}
-
-/**
  * Copy a file to a destination that is never public, and check the copy.
  *
+ * Two paths that share a handler are copied by that handler. Otherwise the
+ * source's handler opens the file for reading and the destination's handler
+ * writes it from that stream, so each side uses its own storage's access.
  * Nothing is copied from or to a path whose handler can't trust its storage.
  *
  * @param string $source      Source file path.
@@ -278,18 +258,61 @@ function handler_for_transfer( string $source, string $destination ) : ?Handler 
  * @return bool Whether the destination was committed and verified.
  */
 function copy_private( string $source, string $destination ) : bool {
-	return handler_for_transfer( $source, $destination )?->copy_private( $source, $destination ) ?? false;
+	$from = handler_for( $source );
+	$to   = handler_for( $destination );
+
+	if ( '' !== $from->unsupported_reason( $source ) || '' !== $to->unsupported_reason( $destination ) ) {
+		return false;
+	}
+
+	if ( $from === $to ) {
+		return $from->copy_private( $source, $destination );
+	}
+
+	$size = $from->size( $source );
+
+	if ( null === $size ) {
+		return false;
+	}
+
+	$stream = $from->open_read( $source );
+
+	if ( null === $stream ) {
+		return false;
+	}
+
+	try {
+		return $to->write_private_from( $destination, $stream, $size );
+	} finally {
+		if ( is_resource( $stream ) ) {
+			fclose( $stream ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		}
+	}
 }
 
 /**
  * Move a file to a destination that is never public.
  *
- * Nothing is moved from or to a path whose handler can't trust its storage.
+ * Two paths that share a handler are moved by that handler. Any other move
+ * copies the file, then deletes the source through its own handler once the
+ * copy is verified. Nothing is moved from or to a path whose handler can't
+ * trust its storage.
  *
  * @param string $source      Source file path.
  * @param string $destination Destination file path.
  * @return bool Whether the destination was committed and the source is confirmed gone.
  */
 function move_private( string $source, string $destination ) : bool {
-	return handler_for_transfer( $source, $destination )?->move_private( $source, $destination ) ?? false;
+	$from = handler_for( $source );
+	$to   = handler_for( $destination );
+
+	if ( '' !== $from->unsupported_reason( $source ) || '' !== $to->unsupported_reason( $destination ) ) {
+		return false;
+	}
+
+	if ( $from === $to ) {
+		return $from->move_private( $source, $destination );
+	}
+
+	return copy_private( $source, $destination ) && $from->delete( $source );
 }
