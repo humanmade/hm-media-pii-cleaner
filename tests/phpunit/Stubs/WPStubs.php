@@ -184,8 +184,8 @@ if ( ! function_exists( 'get_site_option' ) ) {
 
 if ( ! function_exists( 'add_site_option' ) ) {
 	/**
-	 * Like core, fails when the option exists. A test can set $GLOBALS['hm_test_site_option_race'][ $option ]
-	 * to the value another request adds first.
+	 * Fails when the option exists, as core's check does when it sees the option. A test can set
+	 * $GLOBALS['hm_test_site_option_race'][ $option ] to the value another request adds first.
 	 */
 	function add_site_option( string $option, mixed $value ) : bool {
 		if ( isset( $GLOBALS['hm_test_site_option_race'][ $option ] ) ) {
