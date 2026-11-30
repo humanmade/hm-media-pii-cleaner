@@ -314,10 +314,10 @@ Set `HM_PII_S3_ENDPOINT` if Moto listens somewhere other than `http://127.0.0.1:
 
 The plugin header keeps `Version: __VERSION__` in the repo. To release:
 
-1. Go to Releases > Draft a new release and create a new tag such as `v1.2.0` on `main`.
-2. Write the notes (or use "Generate release notes") and publish.
+1. Go to Actions > Release > Run workflow.
+2. Enter the version without a leading `v`, such as `1.2.0`, and run it.
 
-`release.yml` then writes `1.2.0` into the plugin header, commits it onto the tag, and attaches `hm-media-pii-cleaner-v1.2.0.zip` to the release. That zip is the one to install. GitHub's source archives don't include `vendor/`, and without it every PDF is flagged and quarantined instead of cleaned.
+`release.yml` writes `1.2.0` into the plugin header on a commit off `main`, tags that commit as `v1.2.0`, and publishes a release with generated notes and `hm-media-pii-cleaner-v1.2.0.zip` attached. A version with a suffix, such as `1.2.0-beta.1`, is published as a pre-release. The workflow stops if the version is already released, because Packagist needs each tag to stay on the commit it was first pushed with. If a run fails after it pushed the tag, run it again with the same version: it builds from the existing tag and publishes the release. Don't create tags or releases by hand. The attached zip is the one to install. GitHub's source archives don't include `vendor/`, and without it every PDF is flagged and quarantined instead of cleaned.
 
 ### WordPress Playground
 
