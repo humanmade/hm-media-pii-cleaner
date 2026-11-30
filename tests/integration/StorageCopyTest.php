@@ -148,10 +148,10 @@ class StorageCopyTest extends IntegrationTestCase {
 	}
 
 	/**
-	 * Fail unless the commands sent are one PUT and one size check, and the PUT carried the whole body and was private.
+	 * Fail unless the commands sent are one PUT and a read-back of the object, and the PUT carried the whole body and was private.
 	 */
 	private function assert_one_private_put( string $key, string $body ) : void {
-		$this->assertSame( [ 'PutObject', 'HeadObject' ], $this->command_names(), 'One PUT, then a size check.' );
+		$this->assertSame( [ 'PutObject', 'HeadObject', 'GetObject' ], $this->command_names(), 'One PUT, then a size check and a read.' );
 		$this->assertSame( 'private', $this->calls( 'PutObject' )[0][0]['ACL'] );
 		$this->assertSame( (string) strlen( $body ), $this->calls( 'PutObject' )[0][1]->getHeaderLine( 'Content-Length' ), 'The PUT is never an empty object.' );
 		$this->assert_no_acl_and_grants_together();
@@ -195,14 +195,35 @@ class StorageCopyTest extends IntegrationTestCase {
 		$this->assertSame( [ 'copy.pdf' ], $this->local_files() );
 	}
 
-	public function test_a_copy_that_comes_up_short_leaves_nothing_in_the_bucket() : void {
-		$this->use_custom_storage( 1 );
+	public static function wrong_sizes() : array {
+		return [
+			'a stream shorter than the size' => [ 1 ],
+			'a stream longer than the size'  => [ -1 ],
+		];
+	}
+
+	#[DataProvider( 'wrong_sizes' )]
+	public function test_a_copy_of_a_stream_that_is_not_the_reported_size_sends_nothing_to_the_bucket( int $offset ) : void {
+		$this->use_custom_storage( $offset );
 		file_put_contents( $this->directory . '/doc.pdf', random_bytes( 3000 ) );
 
 		$this->assertFalse( Storage\copy_private( 'hmpcx://doc.pdf', $this->url( 'quarantine/7/doc.pdf' ) ) );
 
+		$this->assertNotContains( 'PutObject', $this->command_names() );
 		$this->assertNull( $this->body( 'quarantine/7/doc.pdf' ) );
 		$this->assertSame( 404, $this->head_status( 'quarantine/7/doc.pdf' ) );
+	}
+
+	#[DataProvider( 'wrong_sizes' )]
+	public function test_a_move_of_a_stream_that_is_not_the_reported_size_keeps_the_source( int $offset ) : void {
+		$this->use_custom_storage( $offset );
+		$body = random_bytes( 3000 );
+		file_put_contents( $this->directory . '/doc.pdf', $body );
+
+		$this->assertFalse( Storage\move_private( 'hmpcx://doc.pdf', $this->url( 'quarantine/7/doc.pdf' ) ) );
+
+		$this->assertSame( $body, file_get_contents( $this->directory . '/doc.pdf' ), 'The source stays in place.' );
+		$this->assertNull( $this->body( 'quarantine/7/doc.pdf' ) );
 	}
 
 	public function test_a_move_from_a_custom_handlers_storage_into_the_bucket_removes_the_source_after_the_copy() : void {

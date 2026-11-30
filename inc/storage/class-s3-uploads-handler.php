@@ -264,9 +264,12 @@ class S3_Uploads_Handler extends Handler {
 	/**
 	 * Write a stream to an object with one PUT request that is never public.
 	 *
-	 * The ACL is `private`, unless the `hm_media_pii_cleaner_s3_acl_params` filter
-	 * says otherwise. The write counts only when a `headObject` request afterwards
-	 * gives the expected size, and an object of any other size is deleted.
+	 * Exactly `$expected_size` bytes are read from the stream while their SHA-256
+	 * hash is taken, and they are kept in a temporary stream. The write fails when
+	 * the stream has fewer or more bytes. The ACL is `private`, unless the
+	 * `hm_media_pii_cleaner_s3_acl_params` filter says otherwise. The write counts
+	 * only when the stored object, read back through the S3 client, has the size
+	 * and hash of the bytes read, and any other object is deleted.
 	 *
 	 * @param string   $destination   Destination `s3://bucket/key` URL.
 	 * @param resource $stream        Readable stream positioned at the start of the contents.
@@ -274,32 +277,53 @@ class S3_Uploads_Handler extends Handler {
 	 * @return bool Whether the object was written and verified.
 	 */
 	public function write_private_from( string $destination, $stream, int $expected_size ) : bool {
-		if ( ! $this->has_client() || ! is_resource( $stream ) ) {
+		if ( ! $this->has_client() || ! is_resource( $stream ) || $expected_size < 0 ) {
 			return false;
 		}
 
-		// The SDK seeks its request body, which some stream wrappers can't do. Those streams are spooled to a temporary stream first.
-		if ( 0 !== @fseek( $stream, 0 ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a stream that can't seek is spooled.
-			$spool = fopen( 'php://temp', 'w+b' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+		$spool = fopen( 'php://temp', 'w+b' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
 
-			if ( false === $spool || false === stream_copy_to_stream( $stream, $spool ) || ! rewind( $spool ) ) {
+		if ( false === $spool ) {
+			return false;
+		}
+
+		try {
+			$hash      = hash_init( 'sha256' );
+			$remaining = $expected_size;
+
+			while ( $remaining > 0 ) {
+				$chunk = fread( $stream, min( 1024 * 1024, $remaining ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+
+				if ( false === $chunk || '' === $chunk || strlen( $chunk ) !== fwrite( $spool, $chunk ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+					return false;
+				}
+
+				hash_update( $hash, $chunk );
+				$remaining -= strlen( $chunk );
+			}
+
+			$extra = fread( $stream, 1 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+
+			if ( false === $extra || '' !== $extra || ! rewind( $spool ) ) {
 				return false;
 			}
 
-			$stream = $spool;
-		}
+			if ( ! $this->put_object( $destination, \GuzzleHttp\Psr7\Utils::streamFor( $spool ), 'private', $expected_size ) ) {
+				return false;
+			}
 
-		if ( ! $this->put_object( $destination, \GuzzleHttp\Psr7\Utils::streamFor( $stream ), 'private', $expected_size ) ) {
+			if ( $this->matches( $destination, $expected_size, hash_final( $hash ) ) ) {
+				return true;
+			}
+
+			$this->delete( $destination );
+
 			return false;
+		} finally {
+			if ( is_resource( $spool ) ) {
+				fclose( $spool ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+			}
 		}
-
-		if ( $this->size( $destination ) === $expected_size ) {
-			return true;
-		}
-
-		$this->delete( $destination );
-
-		return false;
 	}
 
 	/**
