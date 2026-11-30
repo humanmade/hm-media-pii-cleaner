@@ -320,8 +320,24 @@ class QuarantineDirectoryTest extends TestCase {
 
 		try {
 			$this->assertSame( 'ok', Storage\default_handler()->prepare_directory( $base . '/61', false ) );
-			$this->assertSame( 0700, fileperms( $base ) & 0777 );
-			$this->assertSame( 0700, fileperms( $base . '/61' ) & 0777 );
+			$this->assertSame( 0750, fileperms( $base ) & 0777, 'Only the access of other users is removed.' );
+			$this->assertSame( 0, fileperms( $base . '/61' ) & 0007 );
+		} finally {
+			$this->remove_directory( $base );
+		}
+	}
+
+	public function test_a_configured_directory_that_others_can_access_keeps_its_group_access() : void {
+		$this->mkdir_p_stand_in();
+		$base = $this->scratch_directory();
+		mkdir( $base, 0775 );
+		chmod( $base, 0775 );
+
+		try {
+			$this->assertSame( 'ok', Storage\default_handler()->prepare_directory( $base . '/63', false ) );
+			$this->assertSame( 0770, fileperms( $base ) & 0777 );
+			$this->assertSame( 'ok', Storage\default_handler()->prepare_directory( $base . '/64', false ) );
+			$this->assertSame( 0770, fileperms( $base ) & 0777, 'A second run leaves the mode as it is.' );
 		} finally {
 			$this->remove_directory( $base );
 		}
@@ -443,6 +459,59 @@ class QuarantineDirectoryTest extends TestCase {
 		Functions\when( 'wp_mkdir_p' )->justReturn( false );
 
 		$this->assertSame( 'uncreatable', Storage\default_handler()->prepare_directory( $this->scratch_directory() . '/56' ) );
+	}
+
+	public function test_a_directory_that_cannot_be_created_in_a_parent_that_cannot_be_written_to_is_unsafe_in_both_modes() : void {
+		$this->skip_when_a_read_only_directory_is_writable();
+		$this->mkdir_p_stand_in();
+		$base = $this->scratch_directory();
+		mkdir( $base, 0500 );
+		chmod( $base, 0500 );
+
+		try {
+			$this->assertSame( 'unsafe:an existing parent directory is not writable by this process', Storage\default_handler()->prepare_directory( $base . '/65', false ) );
+			$this->assertSame( 'unsafe:an existing parent directory is not writable by this process', Storage\default_handler()->prepare_directory( $base . '/missing/66', false ) );
+			$this->assertSame( 'unsafe:an existing parent directory is not writable by this process', Storage\default_handler()->prepare_directory( $base . '/65' ) );
+			$this->assertSame( 0700, fileperms( $base ) & 0777, 'The strict rules make the owner\'s directory usable for the next run.' );
+		} finally {
+			$this->remove_directory( $base );
+		}
+	}
+
+	public function test_a_file_is_left_in_place_when_a_configured_base_directory_cannot_be_written_to() : void {
+		$this->skip_when_a_read_only_directory_is_writable();
+		$base = $this->scratch_directory();
+		mkdir( $base, 0500 );
+		chmod( $base, 0500 );
+		$path = $this->attachment_to_quarantine( $base );
+		$meta = &$this->record_meta();
+
+		try {
+			$result = Files\quarantine_attachment( 39 );
+
+			$this->assertFalse( $result['ok'] );
+			$this->assertSame( 'Quarantine directory failed a safety check (an existing parent directory is not writable by this process); quarantine will be retried.', $result['detail'] );
+			$this->assertFileExists( $path );
+			$this->assertSame( [], $meta, 'No quarantine record is written.' );
+		} finally {
+			@unlink( $path );
+			$this->remove_directory( $base );
+		}
+	}
+
+	/**
+	 * Skip a test that needs a mode 0500 directory this process can't write to.
+	 */
+	private function skip_when_a_read_only_directory_is_writable() : void {
+		$directory = $this->root . '/read-only-probe';
+		mkdir( $directory, 0500 );
+		chmod( $directory, 0500 );
+		$writable = wp_is_writable( $directory );
+		rmdir( $directory );
+
+		if ( $writable ) {
+			$this->markTestSkipped( 'Needs a process that cannot write to a mode 0500 directory.' );
+		}
 	}
 
 	/**
@@ -659,8 +728,9 @@ class QuarantineDirectoryTest extends TestCase {
 	public function test_new_quarantine_directories_are_built_from_the_base_directory() : void {
 		$path    = tempnam( sys_get_temp_dir(), 'hmpc-quarantine-dir-' );
 		$created = [];
+		$volume  = $this->root . '/volume';
 		file_put_contents( $path, 'unsafe bytes' );
-		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine_dir' )->andReturn( '/private/volume' );
+		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine_dir' )->andReturn( $volume );
 		Functions\when( 'get_post_meta' )->justReturn( '' );
 		Functions\when( 'update_post_meta' )->justReturn( true );
 		Functions\when( 'get_attached_file' )->justReturn( $path );
@@ -677,8 +747,8 @@ class QuarantineDirectoryTest extends TestCase {
 			$result = Files\quarantine_attachment( 13 );
 
 			$this->assertTrue( $result['ok'] );
-			$this->assertSame( [ '/private/volume/13' ], $created );
-			$this->assertStringNotContainsString( '/private/volume', $result['detail'] );
+			$this->assertSame( [ $volume . '/13' ], $created );
+			$this->assertStringNotContainsString( $volume, $result['detail'] );
 			$this->assertStringNotContainsString( 'scratch-temp', $result['detail'] );
 		} finally {
 			@unlink( $path );
@@ -834,7 +904,7 @@ class QuarantineDirectoryTest extends TestCase {
 	}
 
 	private function mkdir_p_stand_in() : void {
-		Functions\when( 'wp_mkdir_p' )->alias( static fn( string $directory ) : bool => is_dir( $directory ) || mkdir( $directory, 0777, true ) );
+		Functions\when( 'wp_mkdir_p' )->alias( static fn( string $directory ) : bool => is_dir( $directory ) || @mkdir( $directory, 0777, true ) );
 	}
 
 	private function scratch_directory() : string {

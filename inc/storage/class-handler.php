@@ -366,7 +366,9 @@ class Handler {
 	 *
 	 * A local directory that can't be created is checked as well, because an
 	 * existing parent that is a link, belongs to someone else or can't be made
-	 * private is the likely reason, and that is a failed safety check.
+	 * private is the likely reason, and that is a failed safety check. So is the
+	 * nearest existing parent when this process can't write to it, such as a
+	 * directory that another user owns.
 	 *
 	 * @param string $dir    Directory path or stream URL.
 	 * @param bool   $strict Whether the strict rules apply to a local directory.
@@ -376,7 +378,12 @@ class Handler {
 		$local = is_local_path( $dir );
 
 		if ( ! wp_mkdir_p( $dir ) ) {
-			$problem = $local ? $this->directory_problem( $dir, $strict, false ) : '';
+			$unwritable = $local ? $this->unwritable_parent_problem( $dir ) : '';
+			$problem    = $local ? $this->directory_problem( $dir, $strict, false ) : '';
+
+			if ( '' === $problem ) {
+				$problem = $unwritable;
+			}
 
 			return '' === $problem ? 'uncreatable' : 'unsafe:' . $problem;
 		}
@@ -391,6 +398,24 @@ class Handler {
 		$problem = $this->directory_problem( $dir, $strict );
 
 		return '' === $problem ? 'ok' : 'unsafe:' . $problem;
+	}
+
+	/**
+	 * Check whether the nearest existing parent of a local directory stops this process creating it.
+	 *
+	 * @param string $dir Local directory path that couldn't be created.
+	 * @return string The reason the nearest existing parent can't be written to, or an empty string when there is no such parent or it can be written to.
+	 */
+	private function unwritable_parent_problem( string $dir ) : string {
+		$parent = dirname( rtrim( $dir, '/' ) );
+
+		while ( $parent !== dirname( $parent ) && ! is_dir( $parent ) ) {
+			$parent = dirname( $parent );
+		}
+
+		clearstatcache( true, $parent );
+
+		return is_dir( $parent ) && ! wp_is_writable( $parent ) ? 'an existing parent directory is not writable by this process' : '';
 	}
 
 	/**
@@ -430,7 +455,7 @@ class Handler {
 	 *
 	 * @param string $directory  Directory path.
 	 * @param string $label      What to call the directory in the reason.
-	 * @param bool   $strict     Whether the strict rules apply: the directory must belong to the user PHP runs as and end up with mode 0700. Otherwise the mode is only changed when other users can access the directory, and it fails the check when they still can.
+	 * @param bool   $strict     Whether the strict rules apply: the directory must belong to the user PHP runs as and end up with mode 0700. Otherwise only the access of other users is removed, when they have any, and the directory fails the check when they still have it.
 	 * @param bool   $allow_link Whether the path may be a link to a directory.
 	 * @return string The reason the path is a link, isn't a directory, belongs to another user, or can't be made private enough, or an empty string when it passes.
 	 */
@@ -453,7 +478,7 @@ class Handler {
 			return '';
 		}
 
-		@chmod( $directory, 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantine must not be world-readable; the mode is checked below.
+		@chmod( $directory, $strict ? 0700 : fileperms( $directory ) & 0770 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantine must not be world-readable; the mode is checked below.
 		clearstatcache( true, $directory );
 
 		if ( ! $strict ) {
