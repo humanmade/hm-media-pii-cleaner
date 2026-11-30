@@ -423,7 +423,7 @@ class Handler {
 	 *
 	 * @param string $dir        Local directory path.
 	 * @param bool   $strict     Whether the strict rules apply.
-	 * @param bool   $must_exist Whether a directory that doesn't exist fails the check. When false it is skipped.
+	 * @param bool   $must_exist Whether a directory that doesn't exist fails the check. When false it is skipped, but a path that exists and isn't a directory still fails.
 	 * @return string The reason a directory fails a check, or an empty string when none does.
 	 */
 	private function directory_problem( string $dir, bool $strict, bool $must_exist = true ) : string {
@@ -436,7 +436,7 @@ class Handler {
 		foreach ( $directories as $directory => $label ) {
 			clearstatcache( true, $directory );
 
-			if ( ! $must_exist && ! is_link( $directory ) && ! is_dir( $directory ) ) {
+			if ( ! $must_exist && ! is_link( $directory ) && ! file_exists( $directory ) ) {
 				continue;
 			}
 

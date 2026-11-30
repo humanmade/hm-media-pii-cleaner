@@ -625,6 +625,97 @@ class QuarantineDirectoryTest extends TestCase {
 		}
 	}
 
+	public function test_a_regular_file_where_a_directory_belongs_is_unsafe_in_both_modes() : void {
+		$this->mkdir_p_stand_in();
+		$base = $this->scratch_directory();
+		mkdir( $base, 0700 );
+		file_put_contents( $base . '/71', 'x' );
+		file_put_contents( $base . '-file', 'x' );
+
+		try {
+			$this->assertSame( 'unsafe:the directory is not a directory', Storage\default_handler()->prepare_directory( $base . '/71', false ) );
+			$this->assertSame( 'unsafe:the directory is not a directory', Storage\default_handler()->prepare_directory( $base . '/71' ) );
+			$this->assertSame( 'unsafe:its parent directory is not a directory', Storage\default_handler()->prepare_directory( $base . '-file/72', false ) );
+			$this->assertSame( 'unsafe:its parent directory is not a directory', Storage\default_handler()->prepare_directory( $base . '-file/72' ) );
+		} finally {
+			unlink( $base . '-file' );
+			$this->remove_directory( $base );
+		}
+	}
+
+	public function test_a_file_is_left_in_place_when_a_configured_base_directory_is_a_regular_file() : void {
+		$base = $this->root . '/configured';
+		file_put_contents( $base, 'x' );
+		$path = $this->attachment_to_quarantine( $base );
+		$meta = &$this->record_meta();
+
+		try {
+			$result = Files\quarantine_attachment( 40 );
+
+			$this->assertFalse( $result['ok'] );
+			$this->assertSame( 'Quarantine directory failed a safety check (its parent directory is not a directory); quarantine will be retried.', $result['detail'] );
+			$this->assertFileExists( $path );
+			$this->assertSame( [], $meta, 'No quarantine record is written.' );
+		} finally {
+			@unlink( $path );
+		}
+	}
+
+	public function test_a_file_is_left_in_place_when_the_attachment_directory_in_a_configured_location_is_a_regular_file() : void {
+		$base = $this->root . '/configured';
+		mkdir( $base, 0700 );
+		file_put_contents( $base . '/41', 'x' );
+		$path = $this->attachment_to_quarantine( $base );
+		$meta = &$this->record_meta();
+
+		try {
+			$result = Files\quarantine_attachment( 41 );
+
+			$this->assertFalse( $result['ok'] );
+			$this->assertSame( 'Quarantine directory failed a safety check (the directory is not a directory); quarantine will be retried.', $result['detail'] );
+			$this->assertFileExists( $path );
+			$this->assertSame( [], $meta );
+		} finally {
+			@unlink( $path );
+		}
+	}
+
+	public function test_a_file_is_left_in_place_when_the_default_base_directory_is_a_regular_file() : void {
+		mkdir( $this->root . '/scratch-temp', 0700 );
+		file_put_contents( $this->temp_default, 'x' );
+		$path = $this->attachment_to_quarantine( '' );
+		$meta = &$this->record_meta();
+
+		try {
+			$result = Files\quarantine_attachment( 42 );
+
+			$this->assertFalse( $result['ok'] );
+			$this->assertSame( 'Quarantine directory failed a safety check (its parent directory is not a directory); quarantine will be retried.', $result['detail'] );
+			$this->assertFileExists( $path );
+			$this->assertSame( [], $meta );
+		} finally {
+			@unlink( $path );
+		}
+	}
+
+	public function test_a_file_is_left_in_place_when_the_attachment_directory_in_the_default_location_is_a_regular_file() : void {
+		mkdir( $this->temp_default, 0700, true );
+		file_put_contents( $this->temp_default . '/43', 'x' );
+		$path = $this->attachment_to_quarantine( '' );
+		$meta = &$this->record_meta();
+
+		try {
+			$result = Files\quarantine_attachment( 43 );
+
+			$this->assertFalse( $result['ok'] );
+			$this->assertSame( 'Quarantine directory failed a safety check (the directory is not a directory); quarantine will be retried.', $result['detail'] );
+			$this->assertFileExists( $path );
+			$this->assertSame( [], $meta );
+		} finally {
+			@unlink( $path );
+		}
+	}
+
 	public function test_a_file_is_left_in_place_when_the_default_temporary_location_belongs_to_another_user() : void {
 		$temp                        = $this->scratch_directory();
 		$GLOBALS['hm_test_temp_dir'] = $temp;
