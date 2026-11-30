@@ -149,7 +149,7 @@ final class CorpusTest extends TestCase {
 		$this->assertTrue( Tools::qdf( $copy, $qdf ), 'qpdf must be able to read the file.' );
 
 		$this->assertSame( [], Tools::find_markers( $markers, [ $copy, $qdf ] ), 'The raw bytes and the QDF view must not show the markers.' );
-		$this->assertSame( [], Tools::personal_tags( (array) Tools::exiftool( $copy ) ), 'exiftool must not show the markers.' );
+		$this->assertSame( [], Tools::disallowed_tags( (array) Tools::exiftool( $copy ) ), 'exiftool must not show the markers.' );
 
 		$failures = [];
 		$row      = self::new_row( 'superseded-revision-leak.pdf' );
@@ -172,12 +172,110 @@ final class CorpusTest extends TestCase {
 		$this->assertSame( [ $marker ], Tools::find_markers_in_streams( [ $marker ], $file ) );
 	}
 
-	public function test_personal_tags_match_by_prefix() : void {
+	public function test_tags_outside_the_allowlist_are_found() : void {
 		$tags = Tools::exiftool( __DIR__ . '/fixtures/harness/personal-fields.pdf' );
 
 		$this->assertNotNull( $tags );
-		$this->assertEqualsCanonicalizing( [ 'XMP-iptcCore:CreatorWorkEmail', 'XMP-photoshop:AuthorsPosition' ], Tools::personal_tags( $tags ) );
-		$this->assertSame( [], Tools::personal_tags( [ 'PDF:Title' => 'A title', 'PDF:Author' => '', 'PDF:Producer' => [ ' ' ] ] ) );
+		$this->assertEqualsCanonicalizing( [ 'XMP-iptcCore:CreatorWorkEmail', 'XMP-photoshop:AuthorsPosition' ], Tools::disallowed_tags( $tags ) );
+
+		$this->assertSame(
+			[ 'PDF:Author', 'XMP-x:XMPToolkit', 'XMP-dc:Creator' ],
+			Tools::disallowed_tags(
+				[
+					'System:FileName' => 'a.pdf',
+					'PDF:Title'       => 'A title',
+					'PDF:Title (1)'   => 'Another title',
+					'PDF:PDFVersion'  => '1.4',
+					'PDF:Author'      => 'A name',
+					'PDF:Subject'     => '',
+					'PDF:Producer'    => [ ' ' ],
+					'XMP-pdfaid:Part' => '1',
+					'XMP-x:XMPToolkit' => 'A tool',
+					'XMP-dc:Creator'  => [ 'A name' ],
+				]
+			)
+		);
+	}
+
+	public function test_allowlist_covers_the_default_fields() : void {
+		$groups = [
+			\HM\MediaPiiCleaner\Fields\DC_NS     => 'XMP-dc',
+			\HM\MediaPiiCleaner\Fields\XMP_NS    => 'XMP-xmp',
+			\HM\MediaPiiCleaner\Fields\XMP_MM_NS => 'XMP-xmpMM',
+		];
+		$info   = [
+			'Title'        => 'PDF:Title',
+			'CreationDate' => 'PDF:CreateDate',
+		];
+		$fields = \HM\MediaPiiCleaner\Fields\default_fields();
+
+		foreach ( \HM\MediaPiiCleaner\Fields\xmp_properties( $fields ) as [ $namespace, $local_name ] ) {
+			$this->assertArrayHasKey( $groups[ $namespace ] . ':' . ucfirst( $local_name ), Tools::ALLOWED_TAGS );
+		}
+		foreach ( \HM\MediaPiiCleaner\Fields\pdf_info_keys( $fields ) as $key ) {
+			$this->assertArrayHasKey( $info[ $key ], Tools::ALLOWED_TAGS );
+		}
+	}
+
+	public function test_exiftool_problems_are_reported() : void {
+		$this->assertSame( [], Tools::exiftool_problems( [ 'ExifTool:Warning' => 'Some other warning' ] ) );
+		$this->assertSame( [ 'Invalid xref table' ], Tools::exiftool_problems( [ 'ExifTool:Warning' => 'Invalid xref table' ] ) );
+		$this->assertSame( [ 'Unsupported Filter /RunLengthDecode' ], Tools::exiftool_problems( [ 'ExifTool:Warning' => [ 'Unsupported Filter /RunLengthDecode' ] ] ) );
+		$this->assertSame( [ 'File format error' ], Tools::exiftool_problems( [ 'ExifTool:Error' => 'File format error' ] ) );
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: bool}> A harness file, and whether exiftool warns about it as it is.
+	 */
+	public static function exiftool_blind_spots() : array {
+		return [
+			'19 byte cross-reference entries' => [ 'exiftool-short-xref.pdf', true ],
+			'XMP behind a run-length filter'  => [ 'exiftool-runlength-xmp.pdf', true ],
+			'XMP behind a Sub predictor'      => [ 'exiftool-predictor-xmp.pdf', true ],
+			'more than 100 KB of XMP'         => [ 'exiftool-large-xmp.pdf', false ],
+		];
+	}
+
+	#[DataProvider( 'exiftool_blind_spots' )]
+	public function test_what_exiftool_cannot_read_is_reported( string $file, bool $warns ) : void {
+		$markers = [ 'PIIMARK-AUTHOR-Q7X', 'PIIMARK-XMPCREATOR-Q7X' ];
+		$dir     = self::$scratch . '/' . bin2hex( random_bytes( 4 ) );
+		$copy    = $dir . '/' . $file;
+
+		mkdir( $dir, 0777 );
+		copy( __DIR__ . '/fixtures/harness/' . $file, $copy );
+
+		if ( $warns ) {
+			$raw = (array) Tools::exiftool( $copy );
+			$this->assertNotSame( [], Tools::exiftool_problems( $raw ), 'exiftool must warn about the file as it is.' );
+			$this->assertFalse( Tools::has_marker_prefix( $raw ), 'exiftool must not show the marker in the file as it is.' );
+		}
+
+		$failures = [];
+		$row      = self::new_row( $file );
+		$this->check_sanitized( $copy, $copy, '', $markers, [ 'features' => [] ], $row, $failures );
+
+		$this->assertNotSame( [], array_filter( $failures, static fn( string $failure ) : bool => str_contains( $failure, 'not an allowed field' ) ), implode( "\n", $failures ) );
+
+		self::remove_directory( $dir );
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: string}>
+	 */
+	public static function structural_files() : array {
+		return [
+			'a string in an object stream dictionary'     => [ 'objstm-dict-string.pdf', 'A string value in the object stream' ],
+			'a string in a cross-reference stream dictionary' => [ 'xref-stream-dict-string.pdf', 'A string value in the cross-reference stream' ],
+			'a /H entry that is not a hint stream'        => [ 'linearization-hint-not-stream.pdf', 'does not point at a hint stream' ],
+		];
+	}
+
+	#[DataProvider( 'structural_files' )]
+	public function test_structural_dictionaries_are_checked( string $file, string $reason ) : void {
+		$leftovers = Tools::leftovers( __DIR__ . '/fixtures/harness/' . $file );
+
+		$this->assertNotSame( [], array_filter( $leftovers, static fn( string $leftover ) : bool => str_contains( $leftover, $reason ) ), implode( "\n", $leftovers ) );
 	}
 
 	/**
@@ -321,7 +419,7 @@ final class CorpusTest extends TestCase {
 		$tags     = Tools::exiftool( $source );
 		if ( [] !== $markers && $readable ) {
 			$this->assertNotNull( $tags, 'exiftool must be able to read the original.' );
-			$this->assertNotSame( [], Tools::personal_tags( $tags ), 'The exiftool check must find personal fields in the original.' );
+			$this->assertNotSame( [], Tools::disallowed_tags( $tags ), 'The exiftool check must find personal fields in the original.' );
 			$this->assertTrue( Tools::has_marker_prefix( $tags ), 'The exiftool check must find a marker in the original.' );
 		}
 	}
@@ -412,6 +510,7 @@ final class CorpusTest extends TestCase {
 				'outcome' => $row['outcome'],
 				'retains' => $retains ?? [],
 				'broken'  => $row['broken'],
+				'leaks'   => $row['leaks'],
 			];
 			self::$observed[ $entry['file'] ] = $observed;
 
@@ -463,13 +562,23 @@ final class CorpusTest extends TestCase {
 			$failures[] = "The output holds more than the current document: $leftover";
 		}
 
-		$tags = Tools::exiftool( $copy );
+		// exiftool reads the QDF view: it can't read every encoding of the output itself.
+		$tags = $qdf_ready ? Tools::exiftool( $qdf ) : null;
 		if ( null === $tags ) {
 			$failures[] = 'exiftool could not read the output.';
 		} else {
-			foreach ( Tools::personal_tags( $tags ) as $tag ) {
-				$failures[] = "exiftool reports a value for $tag in the output.";
+			foreach ( Tools::exiftool_problems( $tags ) as $problem ) {
+				$failures[] = "exiftool reports a problem reading the output: $problem";
 			}
+
+			$row['leaks'] = Tools::disallowed_tags( $tags );
+			$known        = $entry['expect']['leaks'] ?? [];
+			foreach ( $row['leaks'] as $tag ) {
+				if ( ! in_array( $tag, $known, true ) && '1' !== getenv( 'HM_PII_CORPUS_UPDATE' ) ) {
+					$failures[] = "exiftool reports $tag in the output, which is not an allowed field.";
+				}
+			}
+
 			if ( [] !== $markers && Tools::has_marker_prefix( $tags ) ) {
 				$failures[] = 'exiftool output contains a marker.';
 			}
@@ -558,6 +667,10 @@ final class CorpusTest extends TestCase {
 			$failures[] = 'The output is no longer broken. Set expect.broken to false in the manifest.';
 		}
 
+		foreach ( array_diff( $expect['leaks'] ?? [], $observed['leaks'] ?? [] ) as $tag ) {
+			$failures[] = "$tag is no longer in the output. Remove it from expect.leaks in the manifest.";
+		}
+
 		$wanted = (array) $expect['retains'];
 		ksort( $wanted );
 		$actual = $observed['retains'];
@@ -583,6 +696,7 @@ final class CorpusTest extends TestCase {
 			'ratio'   => '-',
 			'text'    => '-',
 			'broken'  => false,
+			'leaks'   => [],
 			'reason'  => '',
 		];
 	}
@@ -669,6 +783,16 @@ final class CorpusTest extends TestCase {
 			}
 		}
 
+		$leaks = array_filter( $rows, static fn( array $row ) : bool => [] !== $row['leaks'] );
+		if ( [] !== $leaks ) {
+			$lines[] = '';
+			$lines[] = '## Tags outside the allowlist';
+			$lines[] = '';
+			foreach ( $leaks as $row ) {
+				$lines[] = sprintf( '- `%s`: %s', $row['file'], implode( ', ', $row['leaks'] ) );
+			}
+		}
+
 		$reasons = array_filter( $rows, static fn( array $row ) : bool => '' !== $row['reason'] && 'sanitized' !== $row['outcome'] );
 		if ( [] !== $reasons ) {
 			$lines[] = '';
@@ -702,6 +826,10 @@ final class CorpusTest extends TestCase {
 				'outcome' => $observed['outcome'],
 				'retains' => [] === $observed['retains'] ? new \stdClass() : $observed['retains'],
 			];
+			if ( [] !== $observed['leaks'] ) {
+				$entries[ $index ]['expect']['leaks'] = $observed['leaks'];
+				fwrite( STDERR, "\nHM_PII_CORPUS_UPDATE: {$entry['file']} still carries tags outside the allowlist. Recorded as known leaks.\n" );
+			}
 			if ( $observed['broken'] ) {
 				$entries[ $index ]['expect']['broken'] = true;
 				fwrite( STDERR, "\nHM_PII_CORPUS_UPDATE: {$entry['file']} is sanitized but its text is missing. Recorded as a known defect.\n" );

@@ -25,12 +25,35 @@ class Tools {
 	];
 
 	/**
-	 * Exiftool tag names (without the group) that must never carry a value after sanitizing. A name
-	 * counts when it starts with one of these, so CreatorTool, CreatorWorkEmail and AuthorsPosition
-	 * match too. They are the personal /Info keys the plugin's verifier rejects, their XMP equivalents
-	 * (dc:creator, dc:subject, xmp:CreatorTool, pdf:Producer, pdf:Keywords) and MSIP labels.
+	 * The exiftool tags a sanitized output may carry, keyed `Group:Tag`. A `Group:*` entry allows
+	 * every tag of a group. Any other tag in the PDF or an XMP group, with a value, is a failure.
+	 * `test_allowlist_covers_the_default_fields` checks the kept fields against inc/fields.php.
 	 */
-	private const PERSONAL_TAG_PATTERN = '/^(?:Author|Creator|Producer|Subject|Keywords|MSIP)/i';
+	public const ALLOWED_TAGS = [
+		// Kept fields: inc/fields.php default_fields() and what exiftool calls them.
+		'PDF:Title'         => 'title: /Info /Title',
+		'PDF:CreateDate'    => 'created date: /Info /CreationDate',
+		'XMP-dc:Title'      => 'title: dc:title',
+		'XMP-dc:Publisher'  => 'organisation: dc:publisher',
+		'XMP-dc:Rights'     => 'copyright: dc:rights',
+		'XMP-xmp:CreateDate' => 'created date: xmp:CreateDate',
+		'XMP-xmpMM:VersionID' => 'version: xmpMM:VersionID',
+		'XMP-dc:Language'   => 'language: dc:language',
+		// Document facts that hold no personal data.
+		'PDF:PDFVersion'    => 'the version in the header',
+		'PDF:Linearized'    => 'whether the file is linearized',
+		'PDF:PageCount'     => 'number of pages',
+		'PDF:Language'      => 'the catalog /Lang, the language of the text (as the language field)',
+		'PDF:TaggedPDF'     => 'whether the file has /MarkInfo /Marked',
+		'PDF:PageMode'      => 'the catalog /PageMode, a viewer setting',
+		'PDF:PageLayout'    => 'the catalog /PageLayout, a viewer setting',
+		'PDF:Encryption'    => 'the kind of encryption, when there is any',
+		'PDF:HasXFA'        => 'whether the file has an XFA form',
+		'PDF:MediaBox'      => 'the size of the first page',
+		'XMP-pdfaid:*'      => 'PDF/A conformance level and part',
+		'XMP-pdfuaid:*'     => 'PDF/UA conformance part',
+	];
+
 
 	/**
 	 * Whether a command is on the PATH.
@@ -191,9 +214,9 @@ class Tools {
 	}
 
 	/**
-	 * The tags exiftool reads from the latest revision of a file, keyed `Group:Tag`. Duplicate
-	 * tags within that revision are kept (`-a`). Earlier revisions of an incrementally updated
-	 * file are not read.
+	 * The tags exiftool reads from the latest revision of a file, keyed `Group:Tag`, with its own
+	 * `ExifTool:Warning` and `ExifTool:Error`. Duplicate tags within that revision are kept (`-a`).
+	 * Earlier revisions of an incrementally updated file are not read.
 	 *
 	 * @return array<string, mixed>|null Null when exiftool fails.
 	 */
@@ -205,22 +228,52 @@ class Tools {
 	}
 
 	/**
-	 * Names of personal tags that hold a value. Values are never returned.
+	 * What exiftool says went wrong while reading a file: any error, and warnings about the
+	 * cross-reference data, bad or missing parts, encryption or unsupported features. A file it
+	 * could not read must not count as one with nothing in it.
+	 *
+	 * @param array<string, mixed> $tags Result of exiftool().
+	 * @return string[] Its messages.
+	 */
+	public static function exiftool_problems( array $tags ) : array {
+		$problems = [];
+
+		foreach ( (array) ( $tags['ExifTool:Error'] ?? [] ) as $message ) {
+			$problems[] = (string) $message;
+		}
+		foreach ( (array) ( $tags['ExifTool:Warning'] ?? [] ) as $message ) {
+			if ( 1 === preg_match( '/xref|invalid|truncat|decrypt|not found|unsupported|not supported/i', (string) $message ) ) {
+				$problems[] = (string) $message;
+			}
+		}
+
+		return $problems;
+	}
+
+	/**
+	 * Names of the tags in the PDF and XMP groups that hold a value and are not in ALLOWED_TAGS.
+	 * Values are never returned.
 	 *
 	 * @param array<string, mixed> $tags Result of exiftool().
 	 * @return string[]
 	 */
-	public static function personal_tags( array $tags ) : array {
+	public static function disallowed_tags( array $tags ) : array {
 		$found = [];
 
 		foreach ( $tags as $key => $value ) {
-			$name = substr( (string) strrchr( ':' . $key, ':' ), 1 );
-			if ( 1 === preg_match( self::PERSONAL_TAG_PATTERN, $name ) && '' !== trim( self::flatten( $value ) ) ) {
-				$found[] = $key;
+			[ $group ] = explode( ':', (string) $key, 2 );
+			$name      = (string) preg_replace( '/ \(\d+\)$/', '', (string) $key );
+
+			if ( ( 'PDF' !== $group && ! str_starts_with( $group, 'XMP' ) ) || '' === trim( self::flatten( $value ) ) ) {
+				continue;
+			}
+
+			if ( ! isset( self::ALLOWED_TAGS[ $name ] ) && ! isset( self::ALLOWED_TAGS[ $group . ':*' ] ) ) {
+				$found[] = $name;
 			}
 		}
 
-		return $found;
+		return array_values( array_unique( $found ) );
 	}
 
 	/**

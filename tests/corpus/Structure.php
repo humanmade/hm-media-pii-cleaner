@@ -68,9 +68,11 @@ class Structure {
 		// Objects that hold the file together and are never referenced from the document.
 		$structural = [];
 		$first      = $this->linearization( $sections );
+		$hint       = false;
 		if ( null !== $first ) {
+			$hint         = array_search( $first['value']['dict']['/H']['array'][0] ?? null, $xref['offsets'], true );
 			$structural[] = $first['id'];
-			$structural[] = array_search( $first['value']['dict']['/H']['array'][0] ?? null, $xref['offsets'], true );
+			$structural[] = $hint;
 		}
 
 		$this->comments = [];
@@ -86,7 +88,23 @@ class Structure {
 			$problems[] = sprintf( '%d comment(s) outside the header, the first at byte %d.', count( $this->comments ), $this->comments[0] );
 		}
 
+		// Dictionaries the parser accepts as they are. A string in one can't be told from personal data.
+		$dictionaries = [];
+		if ( null !== $first ) {
+			$dictionaries["the linearization dictionary (object {$first['id']})"] = $first['value']['dict'];
+
+			$hint_object = false === $hint ? null : ( $parsed[ $hint ] ?? null );
+			if ( null === $hint_object || null === $hint_object['stream'] || ! is_int( $hint_object['value']['dict']['/S'] ?? null ) ) {
+				$problems[] = 'The /H entry of the linearization dictionary does not point at a hint stream.';
+			} else {
+				$dictionaries["the hint stream (object $hint)"] = $hint_object['value']['dict'];
+			}
+		}
+
 		foreach ( $sections as $section ) {
+			if ( null !== $section['id'] ) {
+				$dictionaries[ "the cross-reference stream (object {$section['id']})" ] = $section['trailer'];
+			}
 			$structural[] = $section['id'];
 			$hybrid       = $section['trailer']['/XRefStm'] ?? null;
 			if ( null !== $hybrid ) {
@@ -106,9 +124,19 @@ class Structure {
 		}
 		foreach ( $parsed as $id => $object ) {
 			if ( '/ObjStm' === ( $object['value']['dict']['/Type'] ?? null ) && null !== $object['stream'] ) {
+				$dictionaries[ "the object stream (object $id)" ] = $object['value']['dict'];
 				array_push( $problems, ...$this->object_stream_leftovers( $id, $object['value']['dict'], $xref['compressed'] ) );
 				if ( in_array( (int) $id, $containers, true ) ) {
 					$structural[] = $id;
+				}
+			}
+		}
+
+		foreach ( $dictionaries as $name => $dictionary ) {
+			foreach ( $dictionary as $key => $value ) {
+				// The file identifier is the one value the specification defines as a string here.
+				if ( '/ID' !== $key && self::has_string( $value ) ) {
+					$problems[] = "A string value in $name ($key).";
 				}
 			}
 		}
@@ -371,6 +399,27 @@ class Structure {
 		}
 
 		return $problems;
+	}
+
+	/**
+	 * Whether a value read by value() is, or holds, a string.
+	 */
+	private static function has_string( mixed $value ) : bool {
+		if ( ! is_array( $value ) ) {
+			return false;
+		}
+
+		if ( isset( $value['string'] ) ) {
+			return true;
+		}
+
+		foreach ( $value['dict'] ?? $value['array'] ?? [] as $item ) {
+			if ( self::has_string( $item ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
