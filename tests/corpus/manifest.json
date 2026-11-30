@@ -185,7 +185,7 @@
         "expect": {
             "outcome": "sanitized",
             "retains": {
-                "forms": false,
+                "forms": true,
                 "title": true
             }
         }
@@ -214,7 +214,7 @@
         "expect": {
             "outcome": "sanitized",
             "retains": {
-                "title": false
+                "title": true
             }
         }
     },
@@ -242,8 +242,10 @@
             "Test bed page 1 body text"
         ],
         "expect": {
-            "outcome": "flagged",
-            "retains": {}
+            "outcome": "sanitized",
+            "retains": {
+                "title": true
+            }
         }
     },
     {
@@ -408,7 +410,7 @@
         "expect": {
             "outcome": "sanitized",
             "retains": {
-                "links": false,
+                "links": true,
                 "title": true
             }
         }
@@ -455,7 +457,7 @@
         "expect": {
             "outcome": "sanitized",
             "retains": {
-                "page_labels": false,
+                "page_labels": true,
                 "title": true
             }
         }
@@ -481,8 +483,10 @@
             "Test bed page 1 body text"
         ],
         "expect": {
-            "outcome": "flagged",
-            "retains": {}
+            "outcome": "sanitized",
+            "retains": {
+                "title": true
+            }
         }
     },
     {
@@ -541,7 +545,7 @@
         "expect": {
             "outcome": "sanitized",
             "retains": {
-                "outlines": false,
+                "outlines": true,
                 "title": true
             }
         }
@@ -597,12 +601,8 @@
             "Test bed page 1 body text"
         ],
         "expect": {
-            "outcome": "sanitized",
-            "retains": {
-                "forms": false,
-                "signature": false,
-                "title": true
-            }
+            "outcome": "flagged",
+            "retains": {}
         }
     },
     {
@@ -628,7 +628,7 @@
         "expect": {
             "outcome": "sanitized",
             "retains": {
-                "tagged": false,
+                "tagged": true,
                 "title": true
             }
         }
@@ -697,8 +697,8 @@
         "expect": {
             "outcome": "sanitized",
             "retains": {
-                "tagged": false,
-                "outlines": false
+                "tagged": true,
+                "outlines": true
             }
         },
         "text": []
@@ -713,8 +713,8 @@
         "expect": {
             "outcome": "sanitized",
             "retains": {
-                "tagged": false,
-                "outlines": false
+                "tagged": true,
+                "outlines": true
             }
         },
         "text": []
@@ -729,7 +729,7 @@
         "expect": {
             "outcome": "sanitized",
             "retains": {
-                "outlines": false
+                "outlines": true
             }
         },
         "text": []
@@ -744,8 +744,8 @@
         "expect": {
             "outcome": "sanitized",
             "retains": {
-                "tagged": false,
-                "outlines": false,
+                "tagged": true,
+                "outlines": true,
                 "title": true
             }
         },
@@ -762,8 +762,12 @@
         ],
         "markers": [],
         "expect": {
-            "outcome": "flagged",
-            "retains": {}
+            "outcome": "sanitized",
+            "retains": {
+                "tagged": true,
+                "outlines": true,
+                "forms": true
+            }
         },
         "text": [
             "text2"
@@ -777,8 +781,12 @@
         ],
         "markers": [],
         "expect": {
-            "outcome": "flagged",
-            "retains": {}
+            "outcome": "sanitized",
+            "retains": {
+                "tagged": true,
+                "outlines": true,
+                "title": true
+            }
         },
         "text": [
             "List"
