@@ -114,7 +114,11 @@ add_filter( 'hm_media_pii_cleaner_quarantine', function ( bool $quarantine, int 
 
 Quarantined files still contain the metadata that was being removed, so keep them private. Never put the quarantine directory under uploads or any other path that is served publicly: bucket policies and web servers often ignore private ACLs and `.htaccess` files.
 
-With no location configured, quarantined copies go to `hm-media-pii-cleaner-quarantine` in the system temporary directory (WordPress's `get_temp_dir()`, which follows `WP_TEMP_DIR`). That directory belongs to one server, and it can be cleared on a restart or a deploy. A later CLI command can run on a different server and not find the copies. For a file on remote storage, the quarantined original is then lost. Set a private, persistent location instead. [LIMITATIONS.md](LIMITATIONS.md#status-quarantine-and-the-render-guard) lists the details.
+With no location configured, quarantined copies go to a directory in the system temporary directory. WordPress's `get_temp_dir()`, which follows `WP_TEMP_DIR`, is used unless it is inside the WordPress install, `wp-content` or the uploads directory. Then PHP's `sys_get_temp_dir()` is used, and when that is inside one of them too, there is no default. The directory is named `hm-media-pii-cleaner-quarantine-` followed by 16 random hexadecimal characters. The plugin makes those once and keeps them in a network option, so the name differs between installs and can't be guessed.
+
+The temporary directory belongs to one server, and it can be cleared on a restart or a deploy. A later CLI command can run on a different server and not find the copies. For a file on remote storage, the quarantined original is then lost. Set a private, persistent location instead. [LIMITATIONS.md](LIMITATIONS.md#status-quarantine-and-the-render-guard) lists the details.
+
+The same rules apply to every local quarantine directory, whether it is the default or one you configure. The directory and its parent must not be symbolic links, must belong to the user PHP runs as (where PHP can tell), and must end up with mode `0700`, which the plugin sets. A directory that fails a check, or a missing default, counts as a directory that can't be created. A file on a local path is then deleted without a copy, and a file in a bucket stays where it is with its URL hidden.
 
 Set the location with the `HM_MEDIA_PII_CLEANER_QUARANTINE_DIR` constant, or with the `hm_media_pii_cleaner_quarantine_dir` filter, which takes precedence over the constant and receives it as its default. The filter must return a non-empty string. Anything else is reported through `_doing_it_wrong()`, and the unfiltered location is used. An attachment that is already quarantined keeps the directory recorded for it.
 
@@ -130,7 +134,7 @@ On local disk, use a directory outside the document root:
 add_filter( 'hm_media_pii_cleaner_quarantine_dir', fn () => '/var/private/hm-media-pii-cleaner-quarantine' );
 ```
 
-`wp hm-media-pii-cleaner status-report` prints the quarantine directory in use and says when it is the temporary default. The notice about flagged files tells administrators the same.
+`wp hm-media-pii-cleaner status-report` prints the quarantine directory in use and, while quarantine is on, says when it is the temporary default or when there is no usable default. While quarantine is on, the notice about flagged files tells administrators about the temporary default too.
 
 ### Content types
 
@@ -180,9 +184,16 @@ add_filter( 'hm_media_pii_cleaner_s3_acl_params', function ( array $params, stri
 
 A storage handler does the work for each path: existence checks, sizes, writes, deletes, private copies and the quarantine directory. The plugin ships two. `S3_Uploads_Handler` handles `s3://` paths through S3 Uploads' S3 client. The base `Handler` handles every other path with PHP's file and stream functions.
 
-`hm_media_pii_cleaner_storage_handlers` is a filter on the list of handlers. Each handler's `supports()` method says whether it handles a path, and the first handler that does wins. A path that no handler claims goes to the base `Handler`. Entries that don't extend `Handler` are ignored.
+`hm_media_pii_cleaner_storage_handlers` is a filter on the list of handlers. Each handler's `supports()` method says whether it handles a path, and the first handler that does wins. A path that no handler claims goes to the base `Handler`. Entries that don't extend `Handler` are ignored, and each kind of bad entry is reported once per request through `_doing_it_wrong()`. A result that isn't an array is reported the same way and the default handlers are used.
 
-To add another remote storage, extend `Handler`, override `supports()`, and override only the methods that the stream wrapper gets wrong. The base methods are `state()`, `size()`, `write()`, `delete()`, `copy_private()`, `move_private()`, `is_attachment_file()`, `prepare_directory()`, `unique_destination()` and `clear_stat_cache()`. This example is for a wrapper that reports every error as a missing file:
+To add another remote storage, extend `Handler`, override `supports()`, and override only the methods that the stream wrapper gets wrong. The base methods are `state()`, `size()`, `write()`, `delete()`, `copy_private()`, `move_private()`, `is_attachment_file()`, `prepare_directory()`, `unique_destination()` and `clear_stat_cache()`. Two more have defaults that suit a store that PHP reports on reliably:
+
+- `can_delete_without_copy()` returns `true`. When no private quarantine copy can be made, the plugin deletes a file whose handler returns `true` so that it isn't left at its public URL. Return `false` when a delete can't be undone or can't be confirmed. The file then stays in place with its URL hidden.
+- `unsupported_reason()` returns an empty string. Return a complete sentence when the handler claims a path but can't act on it, for example because a client library is missing. The plugin refuses to copy or move to or from such a path. When `state()` returns `'unknown'` for it, the plugin stores the sentence as the detail of a flagged attachment, and in the message that says quarantine will be retried when the path is the quarantine directory.
+
+When a file moves between two storages, the handler of the source does the work if it isn't the base `Handler`, and the handler of the destination does it otherwise.
+
+This example is for a wrapper that reports every error as a missing file. Its `is_file()` is false after an error too, and deleting an object can't be undone, so it overrides `is_attachment_file()` and `can_delete_without_copy()` as well as `state()` and `delete()`:
 
 ```php
 use HM\MediaPiiCleaner\Storage\Handler;
@@ -197,11 +208,21 @@ class Example_Handler extends Handler {
 		return example_object_state( $path );
 	}
 
+	public function is_attachment_file( string $path ) : bool {
+		// Objects in this store are always files.
+		return true;
+	}
+
 	public function delete( string $path ) : bool {
 		example_delete_object( $path );
 
 		// Count the delete only once the service says the object is gone.
 		return 'missing' === $this->state( $path );
+	}
+
+	public function can_delete_without_copy( string $path ) : bool {
+		// Never delete an object that wasn't copied first.
+		return false;
 	}
 }
 
