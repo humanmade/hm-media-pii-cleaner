@@ -145,6 +145,12 @@ class Metadata {
 				continue;
 			}
 
+			// A JPEG image is not an XMP packet, even when it carries an XMP segment. The sanitizer checks its segments.
+			$filter = $stream['dict']['/Filter'] ?? null;
+			if ( ! $typed && ! isset( $linked[ $reference ] ) && '/Image' === ( $stream['dict']['/Subtype'] ?? null ) && ( '/DCTDecode' === $filter || [ '/DCTDecode' ] === $filter ) ) {
+				continue;
+			}
+
 			if ( strlen( $data ) > self::MAX_PACKET ) {
 				$problems[] = "The XMP stream $reference is too large to check.";
 				continue;
