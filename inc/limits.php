@@ -302,6 +302,42 @@ function assert_pdf_objects_processable( int $objects, int $size, ?int $memory_l
 }
 
 /**
+ * Assert that a PDF with a large JPEG image fits the memory that is left.
+ *
+ * Cleaning an image copies its bytes: the writer reads them and strips them into a new string,
+ * and the output then holds them again. Counted with the copies of the file, that is the file
+ * times the multiplier, and twice the largest image on top.
+ *
+ * @param int      $largest_image      Length of the longest DCTDecode image stream in bytes.
+ * @param int      $size               File size in bytes.
+ * @param int|null $memory_limit_bytes PHP memory limit in bytes; null reads ini.
+ * @param int|null $memory_usage_bytes Memory allocated before the file was read; null reads PHP.
+ * @throws Too_Large_Exception When the file and its largest image need more than the memory left.
+ */
+function assert_pdf_images_processable( int $largest_image, int $size, ?int $memory_limit_bytes = null, ?int $memory_usage_bytes = null ) : void {
+	$memory_limit_bytes ??= parse_ini_bytes( (string) ini_get( 'memory_limit' ) );
+	if ( $memory_limit_bytes < 0 ) {
+		return;
+	}
+
+	$memory_usage_bytes ??= memory_get_usage( true );
+	$available            = max( 0, $memory_limit_bytes - $memory_usage_bytes - max( 0, (int) HM_MEDIA_PII_CLEANER_MEMORY_RESERVE_BYTES ) );
+	$needed               = $size * memory_multiplier_for_mime( HM_MEDIA_PII_CLEANER_PDF_MIME ) + 2 * $largest_image;
+
+	if ( $needed > $available ) {
+		throw new Too_Large_Exception(
+			sprintf(
+				'PDF has a JPEG image of %s; with the file of %s they need about %s, and %s is available in this PHP worker.',
+				format_bytes( $largest_image ),
+				format_bytes( $size ),
+				format_bytes( $needed ),
+				format_bytes( $available )
+			)
+		);
+	}
+}
+
+/**
  * Assert that an in-memory payload fits a resource budget.
  *
  * @param string   $data  Bytes to process.

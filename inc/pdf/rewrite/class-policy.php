@@ -85,6 +85,13 @@ final class Policy {
 	private array $streams = [];
 
 	/**
+	 * Length in bytes of the longest DCTDecode image stream found.
+	 *
+	 * @var int
+	 */
+	private int $largest_image = 0;
+
+	/**
 	 * What each object is, from where it was first found: catalog, names, acroform, threads, thread, annots or annot. An object that is none of these has no entry.
 	 *
 	 * @var array<int, string>
@@ -108,16 +115,22 @@ final class Policy {
 	/**
 	 * Work out the Writer overrides for a document.
 	 *
-	 * @param Document $document Document to clean.
+	 * @param Document $document      Document to clean.
+	 * @param int|null $largest_image Set to the length of the longest DCTDecode image stream.
 	 * @return array The overrides for Writer::write().
 	 * @throws Exception When an object can't be read.
 	 */
-	public static function overrides( Document $document ) : array {
+	public static function overrides( Document $document, ?int &$largest_image = null ) : array {
 		try {
-			return ( new self( $document ) )->build();
+			$policy    = new self( $document );
+			$overrides = $policy->build();
 		} catch ( \Throwable $error ) {
 			throw Exception::wrap( $error );
 		}
+
+		$largest_image = $policy->largest_image;
+
+		return $overrides;
 	}
 
 	/**
@@ -183,6 +196,7 @@ final class Policy {
 
 		if ( $this->document->is_jpeg_image( $value ) ) {
 			$this->streams[ $number ] = [ $this, 'strip_jpeg' ];
+			$this->largest_image      = max( $this->largest_image, $this->document->get_stream_length( $value ) );
 		}
 
 		$clean = $this->clean_dictionary( $value->value, $role );

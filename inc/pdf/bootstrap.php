@@ -69,7 +69,9 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
 			return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $refusal, false );
 		}
 
-		$output       = Rewrite\Writer::write( $document, Rewrite\Policy::overrides( $document ) );
+		$overrides = Rewrite\Policy::overrides( $document, $largest_image );
+		Limits\assert_pdf_images_processable( $largest_image, $size, null, $memory_usage );
+		$output       = Rewrite\Writer::write( $document, $overrides );
 		$source_pages = count_pages( $document );
 		$document     = null;
 		Limits\assert_data_processable( $output, HM_MEDIA_PII_CLEANER_PDF_MIME, $budget );
