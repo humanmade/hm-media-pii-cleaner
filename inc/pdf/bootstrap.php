@@ -56,6 +56,10 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
 		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, 'The PDF library (setasign/fpdi) is not installed.', false );
 	}
 
+	if ( ! $dry_run ) {
+		Status\mark_in_progress( $attachment_id );
+	}
+
 	try {
 		// One budget, worked out before the file is read, covers the source and the output. The output is checked against it too, so a file that passed is never refused after the rewrite.
 		$memory_usage = memory_get_usage( true );

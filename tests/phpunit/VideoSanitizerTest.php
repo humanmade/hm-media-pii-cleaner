@@ -134,7 +134,7 @@ class VideoSanitizerTest extends TestCase {
 	 * on the unmocked call rather than silently passing.
 	 */
 	public function test_flagged_video_is_not_quarantined() : void {
-		Functions\when( 'get_post_meta' )->justReturn( [] );
+		Functions\when( 'get_post_meta' )->justReturn( '' );
 		$ftyp = $this->box( 'ftyp', 'isom' . pack( 'N', 512 ) . 'isom' );
 		$mvhd = $this->box( 'mvhd', str_repeat( "\x00", 20 ) );
 		$udta = $this->box( 'udta', $this->box( 'name', 'leaky-tool' ) );

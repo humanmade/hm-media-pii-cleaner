@@ -34,6 +34,8 @@ function sanitize_ooxml_attachment( int $attachment_id, array $metadata ) : void
 		return;
 	}
 
+	Status\mark_in_progress( $attachment_id );
+
 	foreach ( $paths as $index => $path ) {
 		$state = 0 === $index ? $main_state : Storage\state( $path );
 

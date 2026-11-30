@@ -21,6 +21,10 @@ define( 'HM_MEDIA_PII_CLEANER_STATUS_FLAGGED', 'flagged' );
 define( 'HM_MEDIA_PII_CLEANER_STATUS_FAILED', 'failed' );
 define( 'HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE', 'unavailable' );
 define( 'HM_MEDIA_PII_CLEANER_STATUS_TOO_LARGE', 'too_large' );
+define( 'HM_MEDIA_PII_CLEANER_STATUS_IN_PROGRESS', 'in_progress' );
+
+// Seconds after which an attachment still in progress is reported as interrupted.
+define( 'HM_MEDIA_PII_CLEANER_INTERRUPTED_AFTER', 600 );
 
 // Detail recorded when an attachment's main file can't be found.
 define( 'HM_MEDIA_PII_CLEANER_UNAVAILABLE_DETAIL', 'Attachment file not found; not processed.' );

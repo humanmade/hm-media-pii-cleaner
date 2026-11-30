@@ -406,8 +406,15 @@ class Command extends \WP_CLI_Command {
 			],
 			$mimes,
 			static function ( \WP_Post $attachment ) use ( $results, &$counts ) : void {
-				$id                = $attachment->ID;
-				$status            = Status\get_status( $id ) ?: 'never_processed';
+				$id     = $attachment->ID;
+				$status = Status\get_status( $id ) ?: 'never_processed';
+				$detail = Status\get_detail( $id );
+
+				if ( Status\is_interrupted( $id ) ) {
+					$status = 'interrupted';
+					$detail = Status\interrupted_detail( $id );
+				}
+
 				$counts[ $status ] = ( $counts[ $status ] ?? 0 ) + 1;
 				$results->add(
 					[
@@ -415,7 +422,7 @@ class Command extends \WP_CLI_Command {
 						'mime'          => $attachment->post_mime_type,
 						'file'          => get_attached_file( $id ),
 						'status'        => $status,
-						'detail'        => Status\get_detail( $id ),
+						'detail'        => $detail,
 					]
 				);
 			},

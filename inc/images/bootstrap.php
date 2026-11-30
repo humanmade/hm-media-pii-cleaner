@@ -272,6 +272,8 @@ function strip_chunked_image_attachment( int $attachment_id, array $metadata, ca
 		return;
 	}
 
+	Status\mark_in_progress( $attachment_id );
+
 	foreach ( $paths as $index => $path ) {
 		$state = 0 === $index ? $main_state : Storage\state( $path );
 
@@ -600,6 +602,8 @@ function sanitize_gif_attachment( int $attachment_id, array $metadata ) : void {
 		return;
 	}
 
+	Status\mark_in_progress( $attachment_id );
+
 	foreach ( $paths as $index => $path ) {
 		$state = 0 === $index ? $main_state : Storage\state( $path );
 
@@ -667,6 +671,8 @@ function sanitize_svg_attachment( int $attachment_id ) : void {
 		Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $detail );
 		return;
 	}
+
+	Status\mark_in_progress( $attachment_id );
 
 	try {
 		$original    = Limits\read_file( $path, 'image/svg+xml' );
