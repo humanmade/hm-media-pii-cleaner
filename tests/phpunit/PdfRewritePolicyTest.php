@@ -275,6 +275,45 @@ class PdfRewritePolicyTest extends PdfRewriteTestCase {
 		$this->assert_qpdf_clean( $out );
 	}
 
+	public function test_the_pdfa_identification_is_kept() : void {
+		$path = dirname( __DIR__ ) . '/corpus/fixtures/third-party/verapdf/pdfa1a-6-8-2-2-t01-pass-a.pdf';
+		$out  = $this->everything_in( $this->clean( (string) file_get_contents( $path ) ) );
+
+		$this->assertMatchesRegularExpression( '/pdfaid:part=["\']1["\']/', $out );
+		$this->assertMatchesRegularExpression( '/pdfaid:conformance=["\']A["\']/', $out );
+	}
+
+	public function test_embedded_file_streams_are_removed_wherever_they_are() : void {
+		$objects    = $this->page_objects();
+		$objects[3] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << >> /Other << /Type /Filespec /F (x.bin) /EF << /F 6 0 R >> >> >>';
+		$objects[6] = $this->stream_body( '/Type /EmbeddedFile', 'EF-STREAM-DATA' );
+		$out        = $this->clean( $this->classic_pdf( $objects ) );
+
+		$this->assertStringNotContainsString( 'EF-STREAM-DATA', $this->everything_in( $out ) );
+		$this->assertStringNotContainsString( '/EF', $this->everything_in( $out ) );
+		$this->assertStringContainsString( 'x.bin', $this->everything_in( $out ) );
+	}
+
+	public function test_rich_media_screen_and_movie_annotations_are_removed_and_the_rest_kept() : void {
+		$objects    = $this->page_objects();
+		$objects[3] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << >> /Annots [6 0 R 7 0 R 8 0 R 9 0 R 10 0 R] >>';
+		$objects[6] = '<< /Type /Annot /Subtype /RichMedia /Rect [0 0 1 1] /RichMediaContent << /Assets (RICH-MEDIA-DATA) >> >>';
+		$objects[7] = '<< /Type /Annot /Subtype /Screen /Rect [0 0 1 1] /T (SCREEN-ANNOT) >>';
+		$objects[8] = '<< /Subtype /Movie /Rect [0 0 1 1] /Movie << /F (MOVIE-DATA) >> >>';
+		$objects[9] = '<< /Type /Annot /Subtype /Text /Rect [0 0 1 1] /Contents (Visible note) /Subj (Visible subject) /RC (Visible rich text) /T (NOTE-AUTHOR) >>';
+		$objects[10] = '<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /A << /S /URI /URI (https://example.com/) >> >>';
+		$out        = $this->clean( $this->classic_pdf( $objects ) );
+		$content    = $this->everything_in( $out );
+
+		foreach ( [ 'RICH-MEDIA-DATA', 'SCREEN-ANNOT', 'MOVIE-DATA', 'NOTE-AUTHOR' ] as $gone ) {
+			$this->assertStringNotContainsString( $gone, $content );
+		}
+		foreach ( [ 'Visible note', 'Visible subject', 'Visible rich text', 'https://example.com/' ] as $kept ) {
+			$this->assertStringContainsString( $kept, $content );
+		}
+		$this->assert_qpdf_clean( $out );
+	}
+
 	public function test_a_newer_pdfa_1_file_is_written_without_object_streams_and_keeps_its_version() : void {
 		$objects    = $this->page_objects();
 		$objects[1] = '<< /Type /Catalog /Pages 2 0 R /Metadata 6 0 R >>';
@@ -356,6 +395,11 @@ class PdfRewritePolicyTest extends PdfRewriteTestCase {
 			'/EmbeddedFiles'          => '<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << >> >> >>',
 			'/JavaScript'             => '<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript << >> >> >>',
 			'a JavaScript action'     => '<< /Type /Catalog /Pages 2 0 R /Z << /S /JavaScript >> >>',
+			'/EF'                     => '<< /Type /Catalog /Pages 2 0 R /Z << /EF << >> >> >>',
+			'/Movie annotation'       => '<< /Type /Catalog /Pages 2 0 R /Z << /Subtype /Movie /Rect [0 0 1 1] >> >>',
+			'/RichMedia annotation'   => '<< /Type /Catalog /Pages 2 0 R /Z << /Type /Annot /Subtype /RichMedia >> >>',
+			'/Screen annotation'      => '<< /Type /Catalog /Pages 2 0 R /Z << /Subtype /Screen /Rect [0 0 1 1] >> >>',
+			'/FileAttachment annotation' => '<< /Type /Catalog /Pages 2 0 R /Z << /Subtype /FileAttachment /Rect [0 0 1 1] >> >>',
 		];
 		foreach ( $cases as $reason => $catalog ) {
 			$objects    = $this->page_objects();

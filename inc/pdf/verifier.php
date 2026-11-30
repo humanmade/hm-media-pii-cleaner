@@ -22,7 +22,12 @@ use setasign\Fpdi\PdfParser\Type\PdfStream;
 /**
  * Dictionary entries that must not be reachable in a cleaned PDF.
  */
-const FORBIDDEN_KEYS = [ 'JavaScript', 'EmbeddedFiles', 'PieceInfo', 'XFA', 'AA', 'AF' ];
+const FORBIDDEN_KEYS = [ 'JavaScript', 'EmbeddedFiles', 'PieceInfo', 'XFA', 'AA', 'AF', 'EF' ];
+
+/**
+ * Annotation subtypes that must not be reachable in a cleaned PDF.
+ */
+const FORBIDDEN_SUBTYPES = [ 'FileAttachment', 'RichMedia', 'Screen', 'Movie' ];
 
 /**
  * Verify the bytes of a cleaned PDF before it is trusted as clean.
@@ -90,6 +95,10 @@ function verify_document( Document $document ) : ?string {
 			}
 			if ( 'JavaScript' === Document::name_of( $inner->value['S'] ?? null ) ) {
 				return 'Output still has a JavaScript action.';
+			}
+			$subtype = Document::name_of( $inner->value['Subtype'] ?? null );
+			if ( in_array( $subtype, FORBIDDEN_SUBTYPES, true ) && ( isset( $inner->value['Rect'] ) || 'Annot' === Document::name_of( $inner->value['Type'] ?? null ) ) ) {
+				return "Output still has a /$subtype annotation.";
 			}
 		}
 	}

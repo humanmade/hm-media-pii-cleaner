@@ -26,7 +26,7 @@ use setasign\Fpdi\PdfParser\Type\PdfType;
  * - personal data in XMP packets, by replacing each /Type /Metadata stream with its filtered form;
  * - /PieceInfo, /AA and /AF entries, wherever they are;
  * - JavaScript: the name tree, the open action and link, field or outline actions that run it;
- * - embedded files: the name tree, /Collection and file attachment annotations;
+ * - embedded files and media: the name tree, /Collection, every /EF entry, and file attachment, rich media, screen and movie annotations;
  * - the /XFA entry of the AcroForm;
  * - author names and dates on markup annotations, and the /I info of article threads.
  *
@@ -37,7 +37,12 @@ final class Policy {
 	/**
 	 * Entries removed from every dictionary.
 	 */
-	private const STRIPPED_KEYS = [ 'PieceInfo', 'AA', 'AF' ];
+	private const STRIPPED_KEYS = [ 'PieceInfo', 'AA', 'AF', 'EF' ];
+
+	/**
+	 * Annotation subtypes that embed a file or media, and so are removed.
+	 */
+	private const EMBEDDED_SUBTYPES = [ 'FileAttachment', 'RichMedia', 'Screen', 'Movie' ];
 
 	/**
 	 * Annotation subtypes that carry an author name (/T) and a modification date (/M).
@@ -220,7 +225,7 @@ final class Policy {
 	}
 
 	/**
-	 * Clean the elements of an array, leaving file attachment annotations out of /Annots.
+	 * Clean the elements of an array, leaving annotations that embed files or media out of /Annots.
 	 *
 	 * @param PdfArray $elements_in Array.
 	 * @param string   $role  What the array is.
@@ -234,7 +239,7 @@ final class Policy {
 
 		$elements = [];
 		foreach ( $elements_in->value as $element ) {
-			if ( 'annots' === $role && $this->is_file_attachment( $element ) ) {
+			if ( 'annots' === $role && $this->is_embedded_content( $element ) ) {
 				continue;
 			}
 			$elements[] = $this->clean( $element, $element_role );
@@ -403,16 +408,16 @@ final class Policy {
 	}
 
 	/**
-	 * Whether a value is a file attachment annotation, or a reference to one.
+	 * Whether a value is an annotation that embeds a file or media, or a reference to one.
 	 *
-	 * A file attachment found this way is deleted, so other references to it become null.
+	 * An annotation found this way is deleted, so other references to it become null.
 	 *
 	 * @param PdfType $value Element of an /Annots array.
 	 * @return bool
 	 */
-	private function is_file_attachment( PdfType $value ) : bool {
+	private function is_embedded_content( PdfType $value ) : bool {
 		$annotation = $this->document->resolve( $value );
-		if ( ! $annotation instanceof PdfDictionary || 'FileAttachment' !== Document::name_of( $this->document->resolve( $annotation->value['Subtype'] ?? null ) ) ) {
+		if ( ! $annotation instanceof PdfDictionary || ! in_array( Document::name_of( $this->document->resolve( $annotation->value['Subtype'] ?? null ) ), self::EMBEDDED_SUBTYPES, true ) ) {
 			return false;
 		}
 
