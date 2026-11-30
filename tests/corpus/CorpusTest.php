@@ -11,6 +11,7 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/Tools.php';
+require_once __DIR__ . '/Metadata.php';
 require_once __DIR__ . '/Structure.php';
 
 final class CorpusTest extends TestCase {
@@ -27,6 +28,14 @@ final class CorpusTest extends TestCase {
 	private static array $observed = [];
 
 	private static string $scratch = '';
+
+	protected function setUp() : void {
+		// Update mode records what the sanitizer does. The self-tests check the harness against files
+		// that must fail, which update mode lets through.
+		if ( '1' === getenv( 'HM_PII_CORPUS_UPDATE' ) && ! str_starts_with( $this->name(), 'test_sanitizer_handles_fixture' ) ) {
+			$this->markTestSkipped( 'Self-tests are skipped in update mode.' );
+		}
+	}
 
 	public static function setUpBeforeClass() : void {
 		$missing = array_values( array_filter( [ 'qpdf', 'exiftool', 'pdftotext' ], static fn( string $tool ) : bool => ! Tools::has( $tool ) ) );
@@ -179,7 +188,7 @@ final class CorpusTest extends TestCase {
 		$this->assertEqualsCanonicalizing( [ 'XMP-iptcCore:CreatorWorkEmail', 'XMP-photoshop:AuthorsPosition' ], Tools::disallowed_tags( $tags ) );
 
 		$this->assertSame(
-			[ 'PDF:Author', 'XMP-x:XMPToolkit', 'XMP-dc:Creator' ],
+			[ 'PDF:Author', 'XMP-x:XMPToolkit', 'XMP-dc:Creator', 'XMP-pdfaid:Author' ],
 			Tools::disallowed_tags(
 				[
 					'System:FileName' => 'a.pdf',
@@ -192,6 +201,9 @@ final class CorpusTest extends TestCase {
 					'XMP-pdfaid:Part' => '1',
 					'XMP-x:XMPToolkit' => 'A tool',
 					'XMP-dc:Creator'  => [ 'A name' ],
+					'XMP-dc:Copy1:Creator' => 'Another name',
+					'XMP-pdfaid:Part' => '1',
+					'XMP-pdfaid:Author' => 'A name',
 				]
 			)
 		);
@@ -218,7 +230,9 @@ final class CorpusTest extends TestCase {
 	}
 
 	public function test_exiftool_problems_are_reported() : void {
-		$this->assertSame( [], Tools::exiftool_problems( [ 'ExifTool:Warning' => 'Some other warning' ] ) );
+		$this->assertSame( [], Tools::exiftool_problems( [ 'ExifTool:ExifToolVersion' => 13.55, 'PDF:Title' => 'A title' ] ) );
+		$this->assertSame( [ 'Some other warning' ], Tools::exiftool_problems( [ 'ExifTool:Warning' => 'Some other warning' ] ) );
+		$this->assertSame( [ 'A second warning' ], Tools::exiftool_problems( [ 'ExifTool:Copy1:Warning' => 'A second warning' ] ) );
 		$this->assertSame( [ 'Invalid xref table' ], Tools::exiftool_problems( [ 'ExifTool:Warning' => 'Invalid xref table' ] ) );
 		$this->assertSame( [ 'Unsupported Filter /RunLengthDecode' ], Tools::exiftool_problems( [ 'ExifTool:Warning' => [ 'Unsupported Filter /RunLengthDecode' ] ] ) );
 		$this->assertSame( [ 'File format error' ], Tools::exiftool_problems( [ 'ExifTool:Error' => 'File format error' ] ) );
@@ -261,11 +275,45 @@ final class CorpusTest extends TestCase {
 	}
 
 	/**
+	 * @return array<string, array{0: string, 1: ?string}> A harness file, and part of the problem the metadata check must report, or null when it is clean.
+	 */
+	public static function metadata_files() : array {
+		return [
+			'only allowed properties'             => [ 'metadata-allowed-only.pdf', null ],
+			'an XMP packet that is not well-formed' => [ 'metadata-malformed-xmp.pdf', 'not well-formed' ],
+			'a creator in the first of two descriptions' => [ 'metadata-two-descriptions.pdf', 'purl.org/dc/elements/1.1/ creator' ],
+			'a metadata stream without a subtype' => [ 'metadata-no-subtype.pdf', 'purl.org/dc/elements/1.1/ creator' ],
+			'an XMP stream the catalog does not link' => [ 'metadata-unlinked-xmp.pdf', 'purl.org/dc/elements/1.1/ creator' ],
+			'a stream that is XMP by its data only' => [ 'metadata-untyped-xmp.pdf', 'purl.org/dc/elements/1.1/ creator' ],
+			'a borrowed pdfaid prefix'            => [ 'metadata-pdfaid-custom.pdf', 'not-the-pdfa-namespace/ Author' ],
+			'a catalog /Metadata that is no stream' => [ 'metadata-catalog-not-stream.pdf', 'catalog\'s /Metadata' ],
+			'a personal key in /Info'             => [ 'exiftool-short-xref.pdf', 'value for /Author' ],
+		];
+	}
+
+	#[DataProvider( 'metadata_files' )]
+	public function test_the_metadata_check_judges_the_file_itself( string $file, ?string $reason ) : void {
+		$dir = self::$scratch . '/' . bin2hex( random_bytes( 4 ) );
+		mkdir( $dir . '/streams', 0777, true );
+
+		$problems = Metadata::problems( __DIR__ . '/fixtures/harness/' . $file, $dir . '/streams' );
+
+		if ( null === $reason ) {
+			$this->assertSame( [], $problems );
+		} else {
+			$this->assertNotSame( [], array_filter( $problems, static fn( string $problem ) : bool => str_contains( $problem, $reason ) ), implode( "\n", $problems ) );
+		}
+
+		self::remove_directory( $dir );
+	}
+
+	/**
 	 * @return array<string, array{0: string, 1: string}>
 	 */
 	public static function structural_files() : array {
 		return [
 			'a string in an object stream dictionary'     => [ 'objstm-dict-string.pdf', 'A string value in the object stream' ],
+			'a file identifier outside a cross-reference stream' => [ 'objstm-dict-id.pdf', 'A string value in the object stream' ],
 			'a string in a cross-reference stream dictionary' => [ 'xref-stream-dict-string.pdf', 'A string value in the cross-reference stream' ],
 			'a /H entry that is not a hint stream'        => [ 'linearization-hint-not-stream.pdf', 'does not point at a hint stream' ],
 		];
@@ -562,7 +610,15 @@ final class CorpusTest extends TestCase {
 			$failures[] = "The output holds more than the current document: $leftover";
 		}
 
-		// exiftool reads the QDF view: it can't read every encoding of the output itself.
+		// The /Info dictionary and every XMP packet, read by qpdf and judged without exiftool.
+		$streams = $copy . '.streams';
+		mkdir( $streams, 0777 );
+		foreach ( Metadata::problems( $copy, $streams ) as $problem ) {
+			$failures[] = "Metadata: $problem";
+		}
+		rmdir( $streams );
+
+		// exiftool is a second opinion. It reads the QDF view: it can't read every encoding of the output itself.
 		$tags = $qdf_ready ? Tools::exiftool( $qdf ) : null;
 		if ( null === $tags ) {
 			$failures[] = 'exiftool could not read the output.';
@@ -837,6 +893,14 @@ final class CorpusTest extends TestCase {
 		}
 
 		file_put_contents( self::MANIFEST, json_encode( $entries, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n" );
+
+		$leaking = array_filter( $entries, static fn( array $entry ) : bool => [] !== ( $entry['expect']['leaks'] ?? [] ) );
+		if ( [] !== $leaking ) {
+			fwrite( STDERR, "\n!!! HM_PII_CORPUS_UPDATE recorded known leaks. Review every expect.leaks entry before committing: each one is personal data the sanitizer lets through.\n" );
+			foreach ( $leaking as $entry ) {
+				fwrite( STDERR, '!!!   ' . $entry['file'] . ': ' . implode( ', ', $entry['expect']['leaks'] ) . "\n" );
+			}
+		}
 		fwrite( STDERR, "\nHM_PII_CORPUS_UPDATE: recorded the observed outcomes in the manifest.\n" );
 	}
 }

@@ -90,6 +90,7 @@ class Structure {
 
 		// Dictionaries the parser accepts as they are. A string in one can't be told from personal data.
 		$dictionaries = [];
+		$identified   = [];
 		if ( null !== $first ) {
 			$dictionaries["the linearization dictionary (object {$first['id']})"] = $first['value']['dict'];
 
@@ -104,6 +105,7 @@ class Structure {
 		foreach ( $sections as $section ) {
 			if ( null !== $section['id'] ) {
 				$dictionaries[ "the cross-reference stream (object {$section['id']})" ] = $section['trailer'];
+				$identified[]                                                       = "the cross-reference stream (object {$section['id']})";
 			}
 			$structural[] = $section['id'];
 			$hybrid       = $section['trailer']['/XRefStm'] ?? null;
@@ -134,8 +136,8 @@ class Structure {
 
 		foreach ( $dictionaries as $name => $dictionary ) {
 			foreach ( $dictionary as $key => $value ) {
-				// The file identifier is the one value the specification defines as a string here.
-				if ( '/ID' !== $key && self::has_string( $value ) ) {
+				// The file identifier, in a cross-reference stream, is the one value the specification defines as a string here.
+				if ( ( '/ID' !== $key || ! in_array( $name, $identified, true ) ) && self::has_string( $value ) ) {
 					$problems[] = "A string value in $name ($key).";
 				}
 			}

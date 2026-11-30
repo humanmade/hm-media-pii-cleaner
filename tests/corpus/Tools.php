@@ -25,8 +25,8 @@ class Tools {
 	];
 
 	/**
-	 * The exiftool tags a sanitized output may carry, keyed `Group:Tag`. A `Group:*` entry allows
-	 * every tag of a group. Any other tag in the PDF or an XMP group, with a value, is a failure.
+	 * The exiftool tags a sanitized output may carry, keyed `Group:Tag`. Any other tag in the PDF or
+	 * an XMP group, with a value, is a failure.
 	 * `test_allowlist_covers_the_default_fields` checks the kept fields against inc/fields.php.
 	 */
 	public const ALLOWED_TAGS = [
@@ -50,8 +50,11 @@ class Tools {
 		'PDF:Encryption'    => 'the kind of encryption, when there is any',
 		'PDF:HasXFA'        => 'whether the file has an XFA form',
 		'PDF:MediaBox'      => 'the size of the first page',
-		'XMP-pdfaid:*'      => 'PDF/A conformance level and part',
-		'XMP-pdfuaid:*'     => 'PDF/UA conformance part',
+		'XMP-pdfaid:Part'   => 'PDF/A part',
+		'XMP-pdfaid:Conformance' => 'PDF/A conformance level',
+		'XMP-pdfaid:Amd'    => 'PDF/A amendment',
+		'XMP-pdfaid:Rev'    => 'PDF/A revision',
+		'XMP-pdfuaid:Part'  => 'PDF/UA part',
 	];
 
 
@@ -215,21 +218,21 @@ class Tools {
 
 	/**
 	 * The tags exiftool reads from the latest revision of a file, keyed `Group:Tag`, with its own
-	 * `ExifTool:Warning` and `ExifTool:Error`. Duplicate tags within that revision are kept (`-a`).
+	 * `ExifTool:Warning` and `ExifTool:Error`. Duplicate tags within that revision are kept (`-a`),
+	 * the later copies keyed `Group:Copy1:Tag` (`-G1:4`).
 	 * Earlier revisions of an incrementally updated file are not read.
 	 *
 	 * @return array<string, mixed>|null Null when exiftool fails.
 	 */
 	public static function exiftool( string $path ) : ?array {
-		$result = self::run( [ 'exiftool', '-j', '-a', '-G1', $path ] );
+		$result = self::run( [ 'exiftool', '-j', '-a', '-G1:4', $path ] );
 		$json   = json_decode( $result['stdout'], true );
 
 		return is_array( $json ) && isset( $json[0] ) && is_array( $json[0] ) ? $json[0] : null;
 	}
 
 	/**
-	 * What exiftool says went wrong while reading a file: any error, and warnings about the
-	 * cross-reference data, bad or missing parts, encryption or unsupported features. A file it
+	 * What exiftool says went wrong while reading a file: every warning and every error. A file it
 	 * could not read must not count as one with nothing in it.
 	 *
 	 * @param array<string, mixed> $tags Result of exiftool().
@@ -238,12 +241,11 @@ class Tools {
 	public static function exiftool_problems( array $tags ) : array {
 		$problems = [];
 
-		foreach ( (array) ( $tags['ExifTool:Error'] ?? [] ) as $message ) {
-			$problems[] = (string) $message;
-		}
-		foreach ( (array) ( $tags['ExifTool:Warning'] ?? [] ) as $message ) {
-			if ( 1 === preg_match( '/xref|invalid|truncat|decrypt|not found|unsupported|not supported/i', (string) $message ) ) {
-				$problems[] = (string) $message;
+		foreach ( $tags as $key => $value ) {
+			if ( 1 === preg_match( '/^ExifTool:(?:Copy\d+:)?(?:Warning|Error)$/', (string) $key ) ) {
+				foreach ( (array) $value as $message ) {
+					$problems[] = (string) $message;
+				}
 			}
 		}
 
@@ -261,14 +263,14 @@ class Tools {
 		$found = [];
 
 		foreach ( $tags as $key => $value ) {
-			[ $group ] = explode( ':', (string) $key, 2 );
-			$name      = (string) preg_replace( '/ \(\d+\)$/', '', (string) $key );
+			$name      = (string) preg_replace( [ '/:Copy\d+(?=:)/', '/ \(\d+\)$/' ], '', (string) $key );
+			[ $group ] = explode( ':', $name, 2 );
 
 			if ( ( 'PDF' !== $group && ! str_starts_with( $group, 'XMP' ) ) || '' === trim( self::flatten( $value ) ) ) {
 				continue;
 			}
 
-			if ( ! isset( self::ALLOWED_TAGS[ $name ] ) && ! isset( self::ALLOWED_TAGS[ $group . ':*' ] ) ) {
+			if ( ! isset( self::ALLOWED_TAGS[ $name ] ) ) {
 				$found[] = $name;
 			}
 		}
