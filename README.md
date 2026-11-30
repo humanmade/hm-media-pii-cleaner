@@ -58,12 +58,13 @@ What it removes:
 - JavaScript, including actions that run a script from a link, form field or bookmark. The link, field or bookmark stays.
 - EXIF, XMP and IPTC data inside JPEG images that the PDF contains (images stored with only the `DCTDecode` filter). The image data isn't decoded or re-encoded.
 - Embedded files and media: attachments, `/EF` entries, and file attachment, rich media, screen and movie annotations.
-- `/PieceInfo` and `/AA` entries, the `/XFA` form, and the author name and date of markup annotations such as comments and highlights. Field names are not touched.
+- `/PieceInfo` and `/AA` entries, the `/XFA` data of a static XFA form (its form fields stay), and the author name and date of markup annotations such as comments and highlights. Field names are not touched.
 
 The plugin never rewrites a file it can't clean safely. These files are flagged for manual review:
 
 - Encrypted PDF: "Encrypted PDF; can't be cleaned without the password. Review and replace it manually."
 - Signed PDF: "Signed PDF; cleaning would invalidate the signature. Review and replace it manually."
+- Dynamic XFA form: "Dynamic XFA form; its content exists only in the XFA data, which can't be kept safely. Review and replace it manually."
 - A PDF whose structure can't be read: "Couldn't read the PDF structure (reason)."
 
 The rewritten file is checked before it replaces the original, and the original is left alone if the check fails. The PDF version is never raised, and a file that is PDF/A-1 or older than PDF 1.5 keeps the classic cross-reference table it needs. The output is usually smaller than the source, because it drops unused objects and compresses plain content streams. PDF/A and PDF/UA identification (`pdfaid` and `pdfuaid`) is kept, but conformance isn't checked again after cleaning.

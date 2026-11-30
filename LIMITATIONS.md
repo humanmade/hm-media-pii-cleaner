@@ -108,6 +108,7 @@ Limits to know about:
 
 - **Signed PDFs are refused.** Any rewrite invalidates a digital signature, so a file with a signature field or a `/ByteRange` is flagged for manual review.
 - **Encrypted PDFs are refused.** The objects can't be copied without the password, because renumbering them breaks their keys.
+- **Dynamic XFA forms are refused.** A file whose catalog has `/NeedsRendering true`, or whose form has XFA data and no form fields, keeps its content only in the XFA data. Removing that data would leave an empty page, so the file is flagged for manual review.
 - **Damaged files are refused, not repaired.** A file with a missing or wrong cross-reference table, an offset that doesn't point at its object, a stream whose `/Length` doesn't match the file, a loop in `/Prev` or an object stream that can't be decoded is flagged with the reason. There is no recovery scan.
 - **Structural streams must use Flate.** Cross-reference streams and object streams are decoded with FlateDecode and the PNG predictors only. Other filters on them flag the file. Other streams are copied as stored and need no decoding.
 - **Unreadable XMP is dropped.** An XMP stream that can't be decoded or isn't valid XML is removed, not copied.
