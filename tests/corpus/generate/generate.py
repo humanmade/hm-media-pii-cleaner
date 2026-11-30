@@ -11,8 +11,9 @@ Run from the repository root:
 
 Needs the `qpdf` command line tool. Output is equivalent from run to run, not
 byte-identical: the signed and encrypted fixtures contain fresh random values.
-The script also writes fixtures/harness/superseded-revision-leak.pdf, a test-only file for the
-harness self-test that is not in the manifest, and updates tests/corpus/manifest.json (file,
+The script also writes test-only files in fixtures/harness/ for the harness self-tests (not in the
+manifest: a leak in a superseded revision, extra personal XMP fields and files with a known number
+of revisions), and updates tests/corpus/manifest.json (file,
 features, markers, text), keeping each entry's recorded `expect` and any entry it doesn't generate.
 """
 
@@ -305,6 +306,74 @@ def make_incremental(path):
         f'/ID [<{identifier}><{identifier}>] >>\nstartxref\n{table}\n%%EOF\n'.encode()
     )
     path.write_bytes(update.getvalue())
+
+
+def append_update(raw, bodies):
+    """Append a classic-xref incremental update that replaces the given objects (number -> body bytes)."""
+    with Pdf.open(io.BytesIO(raw)) as pdf:
+        root_number = pdf.Root.objgen[0]
+        info_number = pdf.trailer.Info.objgen[0]
+        size = int(pdf.trailer.Size)
+        identifier = ''.join(bytes(part).hex() for part in pdf.trailer.ID[:1])
+    previous = int(re.findall(rb'startxref\s+(\d+)', raw)[-1])
+
+    update = io.BytesIO()
+    update.write(raw if raw.endswith(b'\n') else raw + b'\n')
+    offsets = {}
+    for number in sorted(bodies):
+        offsets[number] = update.tell()
+        update.write(f'{number} 0 obj\n'.encode() + bodies[number] + b'\nendobj\n')
+    table = update.tell()
+    sections = ''.join(f'{number} 1\n{offsets[number]:010d} 00000 n \n' for number in sorted(bodies))
+    update.write(
+        f'xref\n{sections}trailer\n<< /Size {size} /Root {root_number} 0 R /Info {info_number} 0 R /Prev {previous} '
+        f'/ID [<{identifier}><{identifier}>] >>\nstartxref\n{table}\n%%EOF\n'.encode()
+    )
+    return update.getvalue()
+
+
+def info_number_of(raw):
+    with Pdf.open(io.BytesIO(raw)) as pdf:
+        return pdf.trailer.Info.objgen[0]
+
+
+def make_personal_fields(path):
+    """Test-only: a file with only the allowed title in /Info and personal fields no marker covers, in XMP."""
+    pdf = build_base()
+    pdf.docinfo = pdf.make_indirect(Dictionary({'/Title': String(TITLE)}))
+    packet = (
+        '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>\n'
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"'
+        ' xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"'
+        ' xmlns:Iptc4xmpCore="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/">'
+        f'<dc:title><rdf:Alt><rdf:li xml:lang="x-default">{TITLE}</rdf:li></rdf:Alt></dc:title>'
+        '<photoshop:AuthorsPosition>Test position</photoshop:AuthorsPosition>'
+        '<Iptc4xmpCore:CreatorContactInfo rdf:parseType="Resource">'
+        '<Iptc4xmpCore:CiEmailWork>test@example.com</Iptc4xmpCore:CiEmailWork>'
+        '</Iptc4xmpCore:CreatorContactInfo>'
+        '</rdf:Description></rdf:RDF></x:xmpmeta>\n<?xpacket end="w"?>'
+    ).encode('utf-8')
+    pdf.Root.Metadata = xmp_stream(pdf, packet)
+    save(pdf, path)
+
+
+def make_revision_files(directory, tmp):
+    """Test-only files with a known number of revisions, for the harness's revision count."""
+    base = tmp / 'revisions-base.pdf'
+    save(build_base(), base)
+    linearized = directory / 'linearized.pdf'
+    qpdf_convert(base, linearized, '--linearize')
+    update = lambda raw: append_update(raw, {info_number_of(raw): f'<< /Title ({TITLE}) >>'.encode()})
+    (directory / 'linearized-update.pdf').write_bytes(update(linearized.read_bytes()))
+
+    stale = build_base()
+    stale.Root.Stale = Dictionary(Linearized=1, L=1, H=[0, 0], O=3, E=0, N=1, T=0)
+    (directory / 'stale-linearization-update.pdf').write_bytes(update(classic_bytes(stale)))
+
+    text = build_base()
+    text.pages[0].Contents = text.make_indirect(text.make_stream(b'BT /F1 12 Tf 72 720 Td (startxref 123) Tj ET\n'))
+    save(text, directory / 'startxref-in-page-text.pdf')
 
 
 def make_superseded_leak(path):
@@ -708,7 +777,9 @@ def main():
     for stale in [*OUT.glob('*.pdf'), *HARNESS.glob('*.pdf')]:
         stale.unlink()
     make_superseded_leak(HARNESS / 'superseded-revision-leak.pdf')
+    make_personal_fields(HARNESS / 'personal-fields.pdf')
     with tempfile.TemporaryDirectory() as directory:
+        make_revision_files(HARNESS, Path(directory))
         names = build_all(Path(directory))
     markers_by_name = {}
     for name in names:
