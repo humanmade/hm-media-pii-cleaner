@@ -1,0 +1,787 @@
+[
+    {
+        "file": "generated/annotations.pdf",
+        "features": [
+            "annotations",
+            "forms"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X",
+            "PIIMARK-ANNOTTEXT-Q7X",
+            "PIIMARK-ANNOTHIGHLIGHT-Q7X",
+            "PIIMARK-ANNOTPOPUP-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "annotations": false,
+                "forms": false,
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/classic-xref.pdf",
+        "features": [],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/damaged-xref.pdf",
+        "features": [
+            "damaged_xref"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "flagged",
+            "retains": {}
+        }
+    },
+    {
+        "file": "generated/embedded-file.pdf",
+        "features": [
+            "embedded_file"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "embedded_file": false,
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/encrypted-owner.pdf",
+        "features": [
+            "encrypted"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "flagged",
+            "retains": {}
+        }
+    },
+    {
+        "file": "generated/encrypted-user.pdf",
+        "features": [
+            "encrypted",
+            "encrypted_user"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "password": "user-pass-Q7X",
+        "expect": {
+            "outcome": "flagged",
+            "retains": {}
+        }
+    },
+    {
+        "file": "generated/forms.pdf",
+        "features": [
+            "forms"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "forms": false,
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/hybrid-xref.pdf",
+        "features": [
+            "hybrid",
+            "object_streams"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "title": false
+            }
+        }
+    },
+    {
+        "file": "generated/image-xmp-compressed.pdf",
+        "features": [
+            "per_object_xmp",
+            "compressed_xmp"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X",
+            "PIIMARK-IMGXMPCREATOR-Q7X",
+            "PIIMARK-IMGXMPTOOL-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "flagged",
+            "retains": {}
+        }
+    },
+    {
+        "file": "generated/image-xmp.pdf",
+        "features": [
+            "per_object_xmp"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X",
+            "PIIMARK-IMGXMPCREATOR-Q7X",
+            "PIIMARK-IMGXMPTOOL-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/incremental-update.pdf",
+        "features": [
+            "incremental"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/javascript.pdf",
+        "features": [
+            "javascript"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "javascript": false,
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/junk-header.pdf",
+        "features": [
+            "junk_header"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/linearized.pdf",
+        "features": [
+            "linearized"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/links.pdf",
+        "features": [
+            "links"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text",
+            "Test bed page 2 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "links": false,
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/multipage-labels.pdf",
+        "features": [
+            "page_labels"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text",
+            "Test bed page 2 body text",
+            "Test bed page 3 body text",
+            "Test bed page 4 body text",
+            "Test bed page 5 body text",
+            "Test bed page 6 body text",
+            "Test bed page 7 body text",
+            "Test bed page 8 body text",
+            "Test bed page 9 body text",
+            "Test bed page 10 body text",
+            "Test bed page 11 body text",
+            "Test bed page 12 body text",
+            "Test bed page 13 body text",
+            "Test bed page 14 body text",
+            "Test bed page 15 body text",
+            "Test bed page 16 body text",
+            "Test bed page 17 body text",
+            "Test bed page 18 body text",
+            "Test bed page 19 body text",
+            "Test bed page 20 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "page_labels": false,
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/object-streams.pdf",
+        "features": [
+            "object_streams"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "flagged",
+            "retains": {}
+        }
+    },
+    {
+        "file": "generated/office-metadata.pdf",
+        "features": [],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X",
+            "PIIMARK-AUTHOREMAIL-Q7X",
+            "PIIMARK-AUTHOREMAILNAME-Q7X",
+            "PIIMARK-COMPANY-Q7X",
+            "PIIMARK-LASTMODBY-Q7X",
+            "PIIMARK-XMPOWNER-Q7X",
+            "PIIMARK-CAPTIONWRITER-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/outlines.pdf",
+        "features": [
+            "outlines"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text",
+            "Test bed page 2 body text",
+            "Test bed page 3 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "outlines": false,
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/pdf20.pdf",
+        "features": [
+            "pdf20"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/signed.pdf",
+        "features": [
+            "signed",
+            "incremental",
+            "forms",
+            "signature"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "forms": false,
+                "signature": false,
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/tagged.pdf",
+        "features": [
+            "tagged"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "tagged": false,
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/trailing-garbage.pdf",
+        "features": [
+            "trailing_garbage"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/xmp-compressed.pdf",
+        "features": [
+            "compressed_xmp"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "third-party/verapdf/pdfa1a-6-8-2-2-t01-pass-a.pdf",
+        "features": [
+            "tagged",
+            "outlines"
+        ],
+        "markers": [],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "tagged": false,
+                "outlines": false
+            }
+        },
+        "text": []
+    },
+    {
+        "file": "third-party/verapdf/pdfa2a-6-7-3-4-t01-pass-a.pdf",
+        "features": [
+            "tagged",
+            "outlines"
+        ],
+        "markers": [],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "tagged": false,
+                "outlines": false
+            }
+        },
+        "text": []
+    },
+    {
+        "file": "third-party/verapdf/pdfa4-6-2-4-3-t01-pass-e.pdf",
+        "features": [
+            "outlines",
+            "pdf20"
+        ],
+        "markers": [],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "outlines": false
+            }
+        },
+        "text": []
+    },
+    {
+        "file": "third-party/verapdf/ua1-7.1-t03-pass-b.pdf",
+        "features": [
+            "tagged",
+            "outlines"
+        ],
+        "markers": [],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "tagged": false,
+                "outlines": false,
+                "title": true
+            }
+        },
+        "text": [
+            "Header"
+        ]
+    },
+    {
+        "file": "third-party/verapdf/ua1-7.18.1-t03-pass-f.pdf",
+        "features": [
+            "tagged",
+            "outlines",
+            "forms"
+        ],
+        "markers": [],
+        "expect": {
+            "outcome": "flagged",
+            "retains": {}
+        },
+        "text": [
+            "text2"
+        ]
+    },
+    {
+        "file": "third-party/verapdf/ua1-7.2-t17-pass-d.pdf",
+        "features": [
+            "tagged",
+            "outlines"
+        ],
+        "markers": [],
+        "expect": {
+            "outcome": "flagged",
+            "retains": {}
+        },
+        "text": [
+            "List"
+        ]
+    }
+]
