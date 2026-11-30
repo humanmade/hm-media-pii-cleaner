@@ -1,0 +1,313 @@
+<?php
+/**
+ * Base storage handler: files that PHP's file and stream functions report on
+ * reliably.
+ *
+ * Handlers are chosen per path by `Storage\handler_for()`. This class handles
+ * local paths and any stream wrapper whose `file_exists()`, `filesize()` and
+ * `unlink()` can be trusted. A handler for storage whose wrapper gets some of
+ * that wrong extends it and overrides only those methods.
+ *
+ * @package HM\MediaPiiCleaner
+ */
+
+namespace HM\MediaPiiCleaner\Storage;
+
+/**
+ * Handles files through PHP's file and stream functions.
+ */
+class Handler {
+
+	/**
+	 * Can this handler act on the path?
+	 *
+	 * The base handler handles every path no other handler claims.
+	 *
+	 * @param string $path File path or stream URL.
+	 * @return bool
+	 */
+	public function supports( string $path ) : bool {
+		return true;
+	}
+
+	/**
+	 * Why this handler can't act on a path it supports, as text that finishes the sentence "The directory is ...".
+	 *
+	 * @param string $path File path or stream URL.
+	 * @return string The reason, or an empty string when the handler can act on the path.
+	 */
+	public function unsupported_reason( string $path ) : string {
+		return '';
+	}
+
+	/**
+	 * Work out whether a file is there to be read.
+	 *
+	 * A file that exists is present, whether or not it can be read, and one that
+	 * doesn't is missing.
+	 *
+	 * @param string $path File path or stream URL.
+	 * @return string `present`, `missing` or `unknown`.
+	 */
+	public function state( string $path ) : string {
+		return file_exists( $path ) ? 'present' : 'missing';
+	}
+
+	/**
+	 * Get a file's size in bytes.
+	 *
+	 * @param string $path File path or stream URL.
+	 * @return int|null Size in bytes, or null when it can't be determined.
+	 */
+	public function size( string $path ) : ?int {
+		clearstatcache( true, $path );
+		$size = filesize( $path );
+
+		return false === $size ? null : $size;
+	}
+
+	/**
+	 * Is a path that exists a file that belongs to an attachment?
+	 *
+	 * A directory that a broken row points at is never moved or deleted.
+	 *
+	 * @param string $path Path that exists.
+	 * @return bool
+	 */
+	public function is_attachment_file( string $path ) : bool {
+		return is_file( $path );
+	}
+
+	/**
+	 * Replace a file only when the full replacement has been written and can be
+	 * read back unchanged.
+	 *
+	 * A path is recorded as replaced once the write has been made, even when the
+	 * check that follows it fails.
+	 *
+	 * @param string $path Destination file path.
+	 * @param string $data Complete replacement file contents.
+	 * @return bool Whether the replacement was committed and verified.
+	 */
+	public function write( string $path, string $data ) : bool {
+		if ( ! $this->put( $path, $data ) ) {
+			return false;
+		}
+
+		record_replaced_path( $path );
+
+		return $this->matches( $path, strlen( $data ), hash( 'sha256', $data ) );
+	}
+
+	/**
+	 * Write complete contents to a path.
+	 *
+	 * A local path is written to a temporary file beside it and renamed into
+	 * place. Any other stream path is written straight to the destination.
+	 *
+	 * @param string $path Destination file path.
+	 * @param string $data Complete file contents.
+	 * @return bool Whether the contents were written.
+	 */
+	protected function put( string $path, string $data ) : bool {
+		$length = strlen( $data );
+
+		if ( ! is_local_path( $path ) ) {
+			return file_put_contents( $path, $data ) === $length; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		}
+
+		$directory = dirname( $path );
+
+		if ( ! is_dir( $directory ) || ! is_writable( $directory ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable -- WP_Filesystem cannot express the atomic write-then-rename this function is built on.
+			return false;
+		}
+
+		$tmp_path = $directory . '/.hm-media-pii-cleaner-' . wp_generate_uuid4() . '.tmp';
+		$written  = file_put_contents( $tmp_path, $data, LOCK_EX ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+
+		if ( $length !== $written ) {
+			if ( is_file( $tmp_path ) ) {
+				wp_delete_file( $tmp_path );
+			}
+			return false;
+		}
+
+		if ( ! rename( $tmp_path, $path ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+			wp_delete_file( $tmp_path );
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Check that a file has the given size and SHA-256 hash.
+	 *
+	 * @param string $path          File path or stream URL.
+	 * @param int    $length        Expected size in bytes.
+	 * @param string $expected_hash Expected SHA-256 hash.
+	 * @return bool
+	 */
+	public function matches( string $path, int $length, string $expected_hash ) : bool {
+		clearstatcache( true, $path );
+		$written_size = filesize( $path );
+		$written_hash = hash_file( 'sha256', $path );
+
+		return $length === $written_size && is_string( $written_hash ) && hash_equals( $expected_hash, $written_hash );
+	}
+
+	/**
+	 * Delete a file.
+	 *
+	 * @param string $path File path or stream URL.
+	 * @return bool True only when the file is confirmed gone.
+	 */
+	public function delete( string $path ) : bool {
+		wp_delete_file( $path );
+		$this->clear_stat_cache( $path );
+
+		return ! file_exists( $path );
+	}
+
+	/**
+	 * Copy a file to a destination that is never public, and check the copy.
+	 *
+	 * A local destination is filled through a sibling temporary path and renamed
+	 * into place, without loading the file into memory, and any other stream
+	 * destination is copied to directly.
+	 *
+	 * @param string $source      Source file path.
+	 * @param string $destination Destination file path.
+	 * @return bool Whether the destination was committed and verified.
+	 */
+	public function copy_private( string $source, string $destination ) : bool {
+		if ( 'present' !== handler_for( $source )->state( $source ) ) {
+			return false;
+		}
+
+		if ( ! is_local_path( $destination ) ) {
+			if ( ! copy( $source, $destination ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_copy
+				return false;
+			}
+
+			return $this->files_match( $source, $destination );
+		}
+
+		$directory = dirname( $destination );
+		if ( ! is_dir( $directory ) || ! is_writable( $directory ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable -- WP_Filesystem cannot express the streamed copy-then-rename this function is built on.
+			return false;
+		}
+
+		$tmp_path = $directory . '/.hm-media-pii-cleaner-' . wp_generate_uuid4() . '.tmp';
+		if ( ! copy( $source, $tmp_path ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_copy
+			if ( is_file( $tmp_path ) ) {
+				wp_delete_file( $tmp_path );
+			}
+			return false;
+		}
+
+		if ( ! $this->files_match( $source, $tmp_path ) || ! rename( $tmp_path, $destination ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+			if ( is_file( $tmp_path ) ) {
+				wp_delete_file( $tmp_path );
+			}
+			return false;
+		}
+
+		return $this->files_match( $source, $destination );
+	}
+
+	/**
+	 * Move a file to a destination that is never public.
+	 *
+	 * Two local paths are moved with a rename, which needs no read access to the
+	 * file. Any other move, or a rename that fails, such as one across
+	 * filesystems, copies the file and deletes the source once the copy is
+	 * verified.
+	 *
+	 * @param string $source      Source file path.
+	 * @param string $destination Destination file path.
+	 * @return bool Whether the destination was committed and the source is confirmed gone.
+	 */
+	public function move_private( string $source, string $destination ) : bool {
+		if ( is_local_path( $source ) && is_local_path( $destination ) && rename( $source, $destination ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+			clearstatcache( true, $source );
+			clearstatcache( true, $destination );
+
+			return true;
+		}
+
+		return copy_private( $source, $destination ) && delete( $source );
+	}
+
+	/**
+	 * Create a directory that only its owner can read, for quarantined files.
+	 *
+	 * The directory's parent is made owner-only too. A failure to change a mode
+	 * is ignored.
+	 *
+	 * @param string $dir Directory path or stream URL.
+	 * @return bool Whether the directory exists.
+	 */
+	public function prepare_directory( string $dir ) : bool {
+		if ( ! wp_mkdir_p( $dir ) ) {
+			return false;
+		}
+
+		@chmod( dirname( $dir ), 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantine must not be world-readable; a failure here is non-fatal.
+		@chmod( $dir, 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantine must not be world-readable; a failure here is non-fatal.
+
+		return true;
+	}
+
+	/**
+	 * Build a destination path inside a directory that no existing file there uses.
+	 *
+	 * @param string $dir  Directory path or stream URL.
+	 * @param string $path Path of the file that is going to be put there.
+	 * @return string Destination path.
+	 */
+	public function unique_destination( string $dir, string $path ) : string {
+		return $dir . '/' . wp_unique_filename( $dir, wp_basename( $path ) );
+	}
+
+	/**
+	 * May a file at this path be deleted when it can't be copied somewhere private first?
+	 *
+	 * @param string $path File path or stream URL.
+	 * @return bool
+	 */
+	public function can_delete_without_copy( string $path ) : bool {
+		return true;
+	}
+
+	/**
+	 * Drop cached `stat()` results for a path.
+	 *
+	 * @param string $path File path or stream URL.
+	 */
+	public function clear_stat_cache( string $path ) : void {
+		clearstatcache( true, $path );
+	}
+
+	/**
+	 * Do two files have the same size and SHA-256 hash?
+	 *
+	 * @param string $first  First file path.
+	 * @param string $second Second file path.
+	 * @return bool
+	 */
+	protected function files_match( string $first, string $second ) : bool {
+		clearstatcache( true, $first );
+		clearstatcache( true, $second );
+		$first_size  = filesize( $first );
+		$second_size = filesize( $second );
+		$first_hash  = hash_file( 'sha256', $first );
+		$second_hash = hash_file( 'sha256', $second );
+
+		return false !== $first_size
+			&& $first_size === $second_size
+			&& is_string( $first_hash )
+			&& is_string( $second_hash )
+			&& hash_equals( $first_hash, $second_hash );
+	}
+}

@@ -17,7 +17,7 @@
 - `composer test` and `composer lint` pass at the reviewed commit.
 
 ## Paths that need a person
-- `inc/storage.php` (S3 writes, ACLs, existence checks, confirmed deletes, private copies)
+- `inc/storage.php`, `inc/storage/class-handler.php`, `inc/storage/class-s3-uploads-handler.php` (S3 writes, ACLs, existence checks, confirmed deletes, private copies, handler selection)
 - `inc/files.php` (quarantine, deletion)
 - `inc/render-guard.php`, `inc/status.php` (exposure decisions)
 - `.github/workflows/` (tests, release and Playground publishing)

@@ -80,14 +80,14 @@ function missing_files_note( int $missing ) : string {
 /**
  * Is a path that exists a file that belongs to an attachment?
  *
- * A client-backed object is a file. Any other path is one only when `is_file()`
- * says so, so a directory that a broken row points at is never moved or deleted.
+ * The path's storage handler decides, so a directory that a broken row points at
+ * is never moved or deleted.
  *
  * @param string $path Path that exists.
  * @return bool
  */
 function is_attachment_file( string $path ) : bool {
-	return Storage\is_client_backed( $path ) || is_file( $path );
+	return Storage\handler_for( $path )->is_attachment_file( $path );
 }
 
 /**
@@ -126,15 +126,17 @@ function is_quarantined( int $attachment_id ) : bool {
  * or delete that isn't confirmed. A later run tries again, and skips files an
  * earlier run already moved.
  *
- * A client-backed (`s3://`) quarantine directory is a key prefix, so it is
- * never created, and its files keep their basenames: they share one directory,
- * where basenames are unique.
+ * The quarantine directory's storage handler prepares the directory and names
+ * each destination file. An S3 Uploads quarantine directory is a key prefix, so
+ * it is never created, and its files keep their basenames: they share one
+ * directory, where basenames are unique.
  *
- * If the quarantine directory can't be created, stat-backed public files are
- * deleted without a copy: leaving a known unsafe file at its uploads URL is
- * worse than requiring restoration from a backup. Client-backed objects are
- * left in place and no record is written, because deleting one without a copy
- * can't be undone and the render guard keeps its URL hidden.
+ * If the quarantine directory can't be created, public files whose handler
+ * allows it are deleted without a copy: leaving a known unsafe file at its
+ * uploads URL is worse than requiring restoration from a backup. Other files,
+ * such as S3 Uploads objects, are left in place and no record is written,
+ * because deleting one without a copy can't be undone and the render guard
+ * keeps its URL hidden.
  *
  * @param int $attachment_id Attachment post ID.
  * @return array{ok: bool, detail: string}
@@ -184,18 +186,19 @@ function quarantine_attachment( int $attachment_id ) : array {
 		? HM_MEDIA_PII_CLEANER_QUARANTINE_DIR
 		: dirname( ABSPATH ) . '/hm-media-pii-cleaner-quarantine';
 	$directory      = trailingslashit( $base_directory ) . $attachment_id;
-	$client_backed  = Storage\is_client_backed( $directory );
+	$handler        = Storage\handler_for( $directory );
+	$unsupported    = $handler->unsupported_reason( $directory );
 
-	if ( Storage\is_unsupported_s3_path( $directory ) ) {
+	if ( '' !== $unsupported ) {
 		return [
 			'ok'     => false,
-			'detail' => 'The quarantine directory is an s3:// location this site can\'t write to (needs humanmade/s3-uploads 3.0 or later); quarantine will be retried.' . not_files_note( $skipped ),
+			'detail' => sprintf( 'The quarantine directory is %s; quarantine will be retried.', $unsupported ) . not_files_note( $skipped ),
 		];
 	}
 
-	if ( ! $client_backed && ! wp_mkdir_p( $directory ) ) {
+	if ( ! $handler->prepare_directory( $directory ) ) {
 		foreach ( $paths as $path ) {
-			if ( Storage\is_client_backed( $path ) ) {
+			if ( ! Storage\handler_for( $path )->can_delete_without_copy( $path ) ) {
 				return [
 					'ok'     => false,
 					'detail' => sprintf( 'Could not create the quarantine directory %s, so the files were left in place and their URLs stay hidden. Set HM_MEDIA_PII_CLEANER_QUARANTINE_DIR to a private s3:// location, or disable quarantine.', $directory ) . not_files_note( $skipped ),
@@ -210,15 +213,8 @@ function quarantine_attachment( int $attachment_id ) : array {
 		return $result;
 	}
 
-	if ( ! $client_backed ) {
-		@chmod( $base_directory, 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantine must not be world-readable; a failure here is non-fatal.
-		@chmod( $directory, 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantine must not be world-readable; a failure here is non-fatal.
-	}
-
 	foreach ( $paths as $path ) {
-		$destination = $client_backed
-			? trailingslashit( $directory ) . wp_basename( $path )
-			: $directory . '/' . wp_unique_filename( $directory, wp_basename( $path ) );
+		$destination = $handler->unique_destination( $directory, $path );
 
 		if ( ! Storage\move_private( $path, $destination ) ) {
 			return [
