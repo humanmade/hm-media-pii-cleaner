@@ -614,6 +614,52 @@ def make_exiftool_files(directory):
     with_xmp('exiftool-large-xmp.pdf', '<< /Type /Metadata /Subtype /XML /Length LEN >>', packet + b' ' * 120000)
 
 
+def make_metadata_files(directory):
+    """Test-only files for the metadata check, each with XMP the check has to judge for itself."""
+    clean_info = f'<< /Title ({TITLE}) >>'
+    dc = 'xmlns:dc="http://purl.org/dc/elements/1.1/"'
+    creator = f'<dc:creator><rdf:Seq><rdf:li>{MARKERS["xmp_creator"]}</rdf:li></rdf:Seq></dc:creator>'
+
+    def packet(*descriptions, close=True):
+        return (
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            + ''.join(f'<rdf:Description rdf:about="" {namespaces}>{body}</rdf:Description>' for namespaces, body in descriptions)
+            + ('</rdf:RDF></x:xmpmeta>' if close else '</rdf:RDF>')
+        ).encode()
+
+    def write(name, data, dictionary='<< /Type /Metadata /Subtype /XML /Length LEN >>', catalog_metadata=True, page_entries=''):
+        raw = RawFile('1.4')
+        catalog = '<< /Type /Catalog /Pages 2 0 R' + (' /Metadata 6 0 R' if catalog_metadata else '') + ' >>'
+        raw.add_page_tree(catalog, page_entries)
+        raw.add(5, clean_info)
+        raw.add(6, dictionary, data)
+        raw.xref_table(range(1, 7), 7)
+        raw.write(directory / name)
+
+    # A packet that isn't well-formed.
+    write('metadata-malformed-xmp.pdf', packet((dc, creator), close=False))
+    # Two descriptions: a creator, then an empty one that a reader taking the last value would show.
+    write('metadata-two-descriptions.pdf', packet((dc, creator), (dc, '<dc:creator><rdf:Seq><rdf:li></rdf:li></rdf:Seq></dc:creator>')))
+    # A metadata stream without a subtype.
+    write('metadata-no-subtype.pdf', packet((dc, creator)), '<< /Type /Metadata /Length LEN >>')
+    # An XMP stream that the page links to and the catalog doesn't.
+    write('metadata-unlinked-xmp.pdf', packet((dc, creator)), catalog_metadata=False, page_entries=' /Metadata 6 0 R')
+    # A stream that is XMP by its data only: no type, no subtype.
+    write('metadata-untyped-xmp.pdf', packet((dc, creator)), '<< /Length LEN >>', catalog_metadata=False, page_entries=' /Extra 6 0 R')
+    # A namespace that borrows the prefix of the PDF/A identification.
+    fake = f'xmlns:pdfaid="http://example.com/not-the-pdfa-namespace/"'
+    write('metadata-pdfaid-custom.pdf', packet((fake, f'<pdfaid:Author>{MARKERS["author"]}</pdfaid:Author>')))
+    # Only allowed properties, with the PDF/A identification: nothing to report.
+    allowed = f'{dc} xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"'
+    body = (
+        f'<dc:title><rdf:Alt><rdf:li xml:lang="x-default">{TITLE}</rdf:li></rdf:Alt></dc:title>'
+        '<xmp:CreateDate>2024-01-02T03:04:05+00:00</xmp:CreateDate><pdfaid:part>1</pdfaid:part><pdfaid:conformance>A</pdfaid:conformance>'
+    )
+    write('metadata-allowed-only.pdf', packet((allowed, body)))
+    # A catalog /Metadata that is not a stream.
+    write('metadata-catalog-not-stream.pdf', None, '<< /Type /Metadata >>')
+
+
 def make_structure_files(directory, tmp):
     """Test-only files with a marker in a dictionary that structure checks have to accept as-is."""
     clean_info = f'<< /Title ({TITLE}) >>'
@@ -632,6 +678,7 @@ def make_structure_files(directory, tmp):
 
     object_stream_file('objstm-dict-string.pdf', stream_entries=f'/PieceInfo {marker}')
     object_stream_file('xref-stream-dict-string.pdf', xref_entries=f'/PieceInfo {marker}')
+    object_stream_file('objstm-dict-id.pdf', stream_entries='/ID [(a) (b)]')
 
     # A linearized file whose /H points at the catalog, an ordinary object, instead of the hint stream.
     base = tmp / 'hint-base.pdf'
@@ -1020,6 +1067,7 @@ def main():
     make_personal_fields(HARNESS / 'personal-fields.pdf')
     make_leftover_files(HARNESS)
     make_exiftool_files(HARNESS)
+    make_metadata_files(HARNESS)
     with tempfile.TemporaryDirectory() as directory:
         make_revision_files(HARNESS, Path(directory))
         make_structure_files(HARNESS, Path(directory))
