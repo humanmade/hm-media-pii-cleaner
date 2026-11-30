@@ -247,7 +247,8 @@ class Handler {
 	 *
 	 * A local directory and its parent must not be links, must be owned by the
 	 * user PHP runs as where that can be checked, and must end up with mode 0700.
-	 * Any other stream directory is only created.
+	 * For any other stream directory and its parent, a failure to change the mode
+	 * is ignored.
 	 *
 	 * @param string $dir Directory path or stream URL.
 	 * @return bool Whether the directory exists and, for a local path, is private.
@@ -258,6 +259,9 @@ class Handler {
 		}
 
 		if ( ! is_local_path( $dir ) ) {
+			@chmod( dirname( $dir ), 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantine must not be world-readable; a failure here is non-fatal.
+			@chmod( $dir, 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantine must not be world-readable; a failure here is non-fatal.
+
 			return true;
 		}
 

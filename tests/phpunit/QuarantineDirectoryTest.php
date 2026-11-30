@@ -226,13 +226,16 @@ class QuarantineDirectoryTest extends TestCase {
 	}
 
 	public function test_a_base_directory_owned_by_another_user_is_refused() : void {
-		if ( ! function_exists( 'posix_geteuid' ) || 0 === posix_geteuid() || ! is_dir( '/tmp' ) || 0 !== fileowner( '/tmp' ) ) {
+		$base = realpath( '/tmp' );
+
+		if ( ! function_exists( 'posix_geteuid' ) || 0 === posix_geteuid() || false === $base || is_link( $base ) || 0 !== fileowner( $base ) ) {
 			$this->markTestSkipped( 'Needs a directory owned by root and a process that is not root.' );
 		}
 
 		Functions\when( 'wp_mkdir_p' )->justReturn( true );
 
-		$this->assertFalse( Storage\default_handler()->prepare_directory( '/tmp/hmpc-not-created' ) );
+		$this->assertFalse( Storage\default_handler()->prepare_directory( $base . '/hmpc-not-created' ) );
+		$this->assertSame( 0, fileowner( $base ), 'The directory is left alone.' );
 	}
 
 	public function test_the_constant_replaces_the_default() : void {
