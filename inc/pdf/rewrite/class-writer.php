@@ -290,8 +290,11 @@ final class Writer {
 		unset( $entries['Length'] );
 		$entries['Length'] = PdfNumeric::create( strlen( $bytes ) );
 
+		// Appended in parts so a large body is not copied into a temporary string first.
 		$this->entries[ $number ] = [ 1, strlen( $this->output ), 0 ];
-		$this->output            .= "$number 0 obj\n" . $this->encode( PdfDictionary::create( $entries ) ) . "\nstream\n" . $bytes . "\nendstream\nendobj\n";
+		$this->output            .= "$number 0 obj\n" . $this->encode( PdfDictionary::create( $entries ) ) . "\nstream\n";
+		$this->output            .= $bytes;
+		$this->output            .= "\nendstream\nendobj\n";
 	}
 
 	/**
