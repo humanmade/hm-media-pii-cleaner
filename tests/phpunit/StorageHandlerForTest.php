@@ -5,6 +5,7 @@ namespace HM\MediaPiiCleaner\Tests;
 use Brain\Monkey\Filters;
 use Brain\Monkey\Functions;
 use HM\MediaPiiCleaner\Files;
+use HM\MediaPiiCleaner\Pdf;
 use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Storage\Handler;
 use HM\MediaPiiCleaner\Storage\S3_Uploads_Handler;
@@ -43,6 +44,20 @@ class HmpcxHandler extends Handler {
 
 	public function unique_destination( string $dir, string $path ) : string {
 		return $dir . '/held-' . basename( $path );
+	}
+}
+
+/**
+ * A handler for a made-up storage that this site can't write to.
+ */
+class HmpcxReadOnlyHandler extends HmpcxHandler {
+
+	public function state( string $path ) : string {
+		return 'unknown';
+	}
+
+	public function unsupported_reason( string $path ) : string {
+		return 'The hmpcx storage is read-only here.';
 	}
 }
 
@@ -199,6 +214,38 @@ class StorageHandlerForTest extends TestCase {
 
 		unlink( $this->scratch . '/bucket/private/41/held-doc.pdf' );
 		rmdir( $this->scratch . '/bucket/private/41' );
+	}
+
+	public function test_the_base_handler_has_no_reason_to_refuse_a_path() : void {
+		$this->assertSame( '', Storage\handler_for( '/var/www/uploads/doc.pdf' )->unsupported_reason( '/var/www/uploads/doc.pdf' ) );
+	}
+
+	public function test_a_handlers_reason_is_the_detail_of_a_flagged_pdf() : void {
+		$this->use_handlers( [ new HmpcxReadOnlyHandler() ] );
+		Functions\when( 'get_attached_file' )->justReturn( 'hmpcx://uploads/doc.pdf' );
+
+		$outcome = Pdf\sanitize_attachment( 42, true );
+
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $outcome['status'] );
+		$this->assertSame( 'The hmpcx storage is read-only here.', $outcome['reason'] );
+	}
+
+	public function test_a_handlers_reason_ends_the_refusal_to_quarantine_into_its_directory() : void {
+		define( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIR', 'hmpcx://private' );
+		$this->use_handlers( [ new HmpcxReadOnlyHandler() ] );
+		$local = $this->scratch . '/doc.pdf';
+		file_put_contents( $local, 'unsafe bytes' );
+		Functions\when( 'get_post_meta' )->justReturn( '' );
+		Functions\when( 'wp_basename' )->alias( 'basename' );
+		Functions\when( 'trailingslashit' )->alias( static fn( string $path ) : string => rtrim( $path, '/' ) . '/' );
+		Functions\when( 'get_attached_file' )->justReturn( $local );
+		Functions\when( 'wp_get_attachment_metadata' )->justReturn( [] );
+
+		$result = Files\quarantine_attachment( 43 );
+
+		$this->assertFalse( $result['ok'] );
+		$this->assertSame( 'The hmpcx storage is read-only here. Quarantine will be retried.', $result['detail'] );
+		$this->assertFileExists( $local );
 	}
 
 	public function test_an_s3_path_no_handler_claims_still_fails_closed() : void {

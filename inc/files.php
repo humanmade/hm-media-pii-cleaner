@@ -359,7 +359,7 @@ function quarantine_attachment( int $attachment_id ) : array {
 		if ( '' !== $unsupported ) {
 			return [
 				'ok'     => false,
-				'detail' => sprintf( 'The quarantine directory is %s; quarantine will be retried.', $unsupported ) . not_files_note( $skipped ),
+				'detail' => $unsupported . ' Quarantine will be retried.' . not_files_note( $skipped ),
 			];
 		}
 	}

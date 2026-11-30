@@ -31,7 +31,10 @@ class Handler {
 	}
 
 	/**
-	 * Why this handler can't act on a path it supports, as text that finishes the sentence "The directory is ...".
+	 * Why this handler can't act on a path it supports.
+	 *
+	 * The reason is a complete sentence, because it is stored as the detail of an
+	 * attachment's status.
 	 *
 	 * @param string $path File path or stream URL.
 	 * @return string The reason, or an empty string when the handler can act on the path.

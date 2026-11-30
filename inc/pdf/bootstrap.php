@@ -42,7 +42,8 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
 	}
 
 	if ( 'unknown' === $state ) {
-		$detail = '' !== Storage\handler_for( $path )->unsupported_reason( $path ) ? HM_MEDIA_PII_CLEANER_UNSUPPORTED_S3_DETAIL : 'Attachment file could not be read.';
+		$reason = Storage\handler_for( $path )->unsupported_reason( $path );
+		$detail = '' !== $reason ? $reason : 'Attachment file could not be read.';
 
 		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $detail, false );
 	}

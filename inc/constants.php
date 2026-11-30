@@ -24,7 +24,7 @@ define( 'HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE', 'unavailable' );
 // Detail recorded when an attachment's main file can't be found.
 define( 'HM_MEDIA_PII_CLEANER_UNAVAILABLE_DETAIL', 'Attachment file not found; not processed.' );
 
-// Detail recorded when an attachment's main file is on an s3:// path that can't be handled safely.
+// Detail recorded when an attachment's main file is on an s3:// path that can't be handled safely. S3_Uploads_Handler gives it as its reason.
 define( 'HM_MEDIA_PII_CLEANER_UNSUPPORTED_S3_DETAIL', 's3:// storage is not supported without humanmade/s3-uploads 3.0 or later; file not processed.' );
 
 // Name prefix of the default quarantine directory inside the system temporary directory. A random per-install suffix follows it.

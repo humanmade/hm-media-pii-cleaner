@@ -633,7 +633,8 @@ function sanitize_svg_attachment( int $attachment_id ) : void {
 	}
 
 	if ( 'unknown' === $state ) {
-		$detail = '' !== Storage\handler_for( $path )->unsupported_reason( $path ) ? HM_MEDIA_PII_CLEANER_UNSUPPORTED_S3_DETAIL : 'SVG sanitization incomplete — attachment file could not be read.';
+		$reason = Storage\handler_for( $path )->unsupported_reason( $path );
+		$detail = '' !== $reason ? $reason : 'SVG sanitization incomplete — attachment file could not be read.';
 		Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $detail );
 		return;
 	}

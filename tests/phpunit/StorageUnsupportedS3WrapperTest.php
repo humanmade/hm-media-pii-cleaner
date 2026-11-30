@@ -158,7 +158,7 @@ class StorageUnsupportedS3WrapperTest extends TestCase {
 		$result = Files\quarantine_attachment( 41 );
 
 		$this->assertFalse( $result['ok'] );
-		$this->assertSame( 'The quarantine directory is an s3:// location this site can\'t write to (needs humanmade/s3-uploads 3.0 or later); quarantine will be retried.', $result['detail'] );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_UNSUPPORTED_S3_DETAIL . ' Quarantine will be retried.', $result['detail'] );
 		$this->assertNull( $mkdir_arg );
 		$this->assertSame( [], $meta );
 		$this->assertSame( 'unsafe bytes', $this->stored( 'private/doc.pdf' ) );

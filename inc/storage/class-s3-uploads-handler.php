@@ -42,7 +42,7 @@ class S3_Uploads_Handler extends Handler {
 	 * @return string The reason, or an empty string when S3 Uploads 3 is active.
 	 */
 	public function unsupported_reason( string $path ) : string {
-		return $this->has_client() ? '' : 'an s3:// location this site can\'t write to (needs humanmade/s3-uploads 3.0 or later)';
+		return $this->has_client() ? '' : HM_MEDIA_PII_CLEANER_UNSUPPORTED_S3_DETAIL;
 	}
 
 	/**
