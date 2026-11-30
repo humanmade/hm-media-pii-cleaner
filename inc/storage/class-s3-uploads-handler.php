@@ -220,8 +220,8 @@ class S3_Uploads_Handler extends Handler {
 	/**
 	 * Copy an object to a destination that is never public, and check the copy.
 	 *
-	 * An `s3://` source is never read through the stream wrapper. Into an
-	 * `s3://` destination it is copied with a server-side copy with the ACL
+	 * A source that this handler handles is never read through the stream wrapper.
+	 * Into an `s3://` destination it is copied with a server-side copy with the ACL
 	 * `private`, and into any other destination it is streamed in chunks. A file
 	 * from anywhere else gets a single PUT of its bytes with the ACL `private`,
 	 * unless the `hm_media_pii_cleaner_s3_acl_params` filter says otherwise.
@@ -235,7 +235,7 @@ class S3_Uploads_Handler extends Handler {
 			return false;
 		}
 
-		if ( $this->supports( $source ) ) {
+		if ( handler_for( $source ) === $this ) {
 			return $this->supports( $destination ) ? $this->copy_object( $source, $destination ) : $this->download_object( $source, $destination );
 		}
 

@@ -248,9 +248,10 @@ function delete( string $path ) : bool {
 /**
  * Get the handler that does a copy or a move between two paths.
  *
- * The destination's handler does it, unless no handler claimed the destination,
- * and then the source's does. Nothing is done when either handler can't trust
- * its storage.
+ * The source's handler does it when a handler other than the base one claimed
+ * the source, because that handler knows how to read its own storage. Otherwise
+ * the destination's does. Nothing is done when either handler can't trust its
+ * storage.
  *
  * @param string $source      Source file path.
  * @param string $destination Destination file path.
@@ -264,7 +265,7 @@ function handler_for_transfer( string $source, string $destination ) : ?Handler 
 		return null;
 	}
 
-	return default_handler() === $to ? $from : $to;
+	return default_handler() === $from ? $to : $from;
 }
 
 /**

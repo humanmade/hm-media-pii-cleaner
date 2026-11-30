@@ -8,6 +8,7 @@ use Brain\Monkey\Filters;
 use Brain\Monkey\Functions;
 use HM\MediaPiiCleaner\Files;
 use HM\MediaPiiCleaner\Storage;
+use HM\MediaPiiCleaner\Storage\Handler;
 use HM\MediaPiiCleaner\Tests\Stubs\MemoryStreamWrapper;
 use HM\MediaPiiCleaner\Tests\Stubs\RecordingStream;
 use HM\MediaPiiCleaner\Tests\Stubs\S3Mock;
@@ -567,6 +568,32 @@ class StorageClientBackedTest extends TestCase {
 
 		$this->assertSame( [ 'hmpcmem://quarantine/doc.pdf' => 'unsafe bytes' ], MemoryStreamWrapper::$objects );
 		$this->assertSame( [ 'GetObject' ], $this->s3_command_names() );
+	}
+
+	public function test_a_private_copy_into_a_custom_handlers_storage_is_streamed_from_the_client_without_reading_the_wrapper() : void {
+		$custom = new class() extends Handler {
+			public function supports( string $path ) : bool {
+				return str_starts_with( $path, 'hmpcmem://' );
+			}
+		};
+		Filters\expectApplied( 'hm_media_pii_cleaner_storage_handlers' )->andReturnUsing(
+			static fn( array $defaults ) : array => array_merge( [ $custom ], $defaults )
+		);
+		$this->queue_s3( $this->s3_body( 'unsafe bytes' ) );
+		MemoryStreamWrapper::register();
+		// A wrapper that would answer for the object, but must never be asked.
+		stream_wrapper_register( 's3', MemoryStreamWrapper::class );
+		MemoryStreamWrapper::$objects['s3://bucket/uploads/doc.pdf'] = 'bytes from the wrapper';
+
+		try {
+			$this->assertTrue( Storage\copy_private( 's3://bucket/uploads/doc.pdf', 'hmpcmem://quarantine/doc.pdf' ) );
+
+			$this->assertSame( 'unsafe bytes', MemoryStreamWrapper::$objects['hmpcmem://quarantine/doc.pdf'] );
+			$this->assertSame( [ 'GetObject' ], $this->s3_command_names(), 'The source is read through the client only.' );
+		} finally {
+			stream_wrapper_unregister( 's3' );
+			MemoryStreamWrapper::$objects = [];
+		}
 	}
 
 	public function test_a_download_that_comes_back_short_writes_nothing() : void {
