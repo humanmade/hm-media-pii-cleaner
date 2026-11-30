@@ -7,7 +7,6 @@ use Brain\Monkey\Functions;
 use HM\MediaPiiCleaner\Fields;
 use HM\MediaPiiCleaner\Images;
 use HM\MediaPiiCleaner\Ooxml;
-use HM\MediaPiiCleaner\Pdf;
 use HM\MediaPiiCleaner\XmpFilter;
 
 /**
@@ -15,17 +14,6 @@ use HM\MediaPiiCleaner\XmpFilter;
  * registry every format sanitizer reads from.
  */
 class AllowedFieldsTest extends TestCase {
-
-	private array $tmp_paths = [];
-
-	protected function tearDown() : void {
-		foreach ( $this->tmp_paths as $path ) {
-			if ( is_file( $path ) ) {
-				unlink( $path );
-			}
-		}
-		parent::tearDown();
-	}
 
 	/**
 	 * Apply a modification to the default fields through the public filter.
@@ -59,52 +47,6 @@ class AllowedFieldsTest extends TestCase {
 	private function jpeg( string $segments ) : string {
 		$sos = "\xFF\xDA" . pack( 'n', 2 ) . 'scan-data';
 		return "\xFF\xD8" . $segments . $sos . "\xFF\xD9";
-	}
-
-	/**
-	 * Write a real single-page PDF with the given /Info Author and optional
-	 * Catalog XMP, the same way the PDF verifier tests do.
-	 */
-	private function make_pdf( string $author, string $xmp = '' ) : string {
-		$pdf = new class( $xmp ) extends \setasign\Fpdi\Fpdi {
-			private string $document_xmp;
-			private ?int $metadata_object_number = null;
-
-			public function __construct( string $document_xmp ) {
-				parent::__construct();
-				$this->document_xmp = $document_xmp;
-				unset( $this->metadata['Producer'] );
-			}
-
-			protected function _putresources() {
-				parent::_putresources();
-				if ( '' === $this->document_xmp ) {
-					return;
-				}
-				$this->_newobj();
-				$this->metadata_object_number = $this->n;
-				$this->_put( '<</Type /Metadata /Subtype /XML /Length ' . strlen( $this->document_xmp ) . '>>' );
-				$this->_putstream( $this->document_xmp );
-				$this->_put( 'endobj' );
-			}
-
-			protected function _putcatalog() {
-				parent::_putcatalog();
-				if ( null !== $this->metadata_object_number ) {
-					$this->_put( '/Metadata ' . $this->metadata_object_number . ' 0 R' );
-				}
-			}
-		};
-		$pdf->SetAuthor( $author );
-		$pdf->AddPage();
-		$pdf->SetFont( 'Helvetica' );
-		$pdf->Cell( 0, 10, 'Allowed fields test' );
-
-		$path              = tempnam( sys_get_temp_dir(), 'hmpc-fields-' ) . '.pdf';
-		$this->tmp_paths[] = $path;
-		file_put_contents( $path, $pdf->Output( 'S' ) );
-
-		return $path;
 	}
 
 	public function test_default_fields_pass_validation_unchanged() : void {
@@ -291,39 +233,5 @@ class AllowedFieldsTest extends TestCase {
 		$this->assertStringContainsString( '<Company>Example Publisher</Company>', $app );
 		$this->assertStringContainsString( '<Manager>Team Lead</Manager>', $app );
 		$this->assertStringNotContainsString( 'Secret Office', $app );
-	}
-
-	public function test_pdf_author_is_dropped_by_default() : void {
-		$path    = $this->make_pdf( 'Jane Author' );
-		$rebuilt = Pdf\rebuild_pdf( $path );
-
-		$this->assertStringNotContainsString( 'Jane Author', $rebuilt['data'] );
-	}
-
-	public function test_allowed_pdf_author_and_dc_creator_pass_rebuild_and_verification() : void {
-		$this->use_fields( static function ( array $fields ) : array {
-			$fields['author'] = [
-				'xmp'      => [ [ 'http://purl.org/dc/elements/1.1/', 'creator', 'dc' ] ],
-				'pdf_info' => [ 'Author' ],
-			];
-			return $fields;
-		} );
-		$path = $this->make_pdf( 'Jane Author', $this->xmp_packet( '<dc:creator>XMP Author</dc:creator><photoshop:History>Private edit log</photoshop:History>' ) );
-
-		$rebuilt = Pdf\rebuild_pdf( $path );
-		$final   = Pdf\strip_metadata_streams( $rebuilt['data'] );
-
-		$this->assertStringContainsString( 'Jane Author', $final['data'] );
-		$this->assertStringContainsString( 'XMP Author', $final['data'] );
-		$this->assertStringNotContainsString( 'Private edit log', $final['data'] );
-		$this->assertSame( [ 'ok' => true, 'reason' => '' ], Pdf\verify( $path, $rebuilt['data'], $final['data'] ) );
-	}
-
-	public function test_verifier_still_rejects_fields_that_are_not_allowed() : void {
-		$data = '%PDF-1.4 <dc:creator>Private Person</dc:creator>';
-		$this->assertStringContainsString( 'dc:creator', Pdf\verify( '/dev/null', $data, $data )['reason'] );
-
-		$data = '%PDF-1.4 /Author (Private Person)';
-		$this->assertStringContainsString( 'Info dictionary', Pdf\verify( '/dev/null', $data, $data )['reason'] );
 	}
 }

@@ -37,9 +37,8 @@ const RESERVED_XMP_NAMESPACES = [
 const RESERVED_XMP_PREFIXES = [ 'rdf', 'x', 'xml', 'xmlns' ];
 
 /**
- * PDF /Info keys the rebuild can pass through. FPDF writes exactly these
- * (CreationDate through a same-length swap, see Pdf\apply_source_creation_date()).
- * Producer is never kept: it always identifies the rebuild library.
+ * PDF /Info keys that can be passed through to the rewritten file. Producer
+ * is never kept: it always names the software that made the file.
  */
 const PDF_INFO_KEYS = [ 'Title', 'Author', 'Subject', 'Keywords', 'Creator', 'CreationDate' ];
 

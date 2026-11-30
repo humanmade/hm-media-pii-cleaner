@@ -47,6 +47,28 @@ if (
 }
 ```
 
+## PDF files
+
+The plugin rewrites a PDF as a new file made of the same objects. It copies only what the document can reach from its catalog, so old revisions and unused objects are left behind. Pages, tagged structure, links, bookmarks, form fields, page labels and other content are kept exactly as they were.
+
+What it removes:
+
+- Document properties in `/Info` that aren't allowed, and the whole dictionary when nothing is left. The `/ID` is replaced.
+- Personal data in XMP packets, wherever they are in the file. XMP is filtered with the same allowlist as images.
+- JavaScript, including actions that run a script from a link, form field or bookmark. The link, field or bookmark stays.
+- EXIF, XMP and IPTC data inside JPEG images that the PDF contains (images stored with only the `DCTDecode` filter). The image data isn't decoded or re-encoded.
+- Embedded files and media: attachments, `/EF` entries, and file attachment, rich media, screen and movie annotations.
+- `/PieceInfo` and `/AA` entries, the `/XFA` data of a static XFA form (its form fields stay), and the author name and date of markup annotations such as comments and highlights. Field names are not touched.
+
+The plugin never rewrites a file it can't clean safely. These files are flagged for manual review:
+
+- Encrypted PDF: "Encrypted PDF; can't be cleaned without the password. Review and replace it manually."
+- Signed PDF: "Signed PDF; cleaning would invalidate the signature. Review and replace it manually."
+- Dynamic XFA form: "Dynamic XFA form; its content exists only in the XFA data, which can't be kept safely. Review and replace it manually."
+- A PDF whose structure can't be read: "Couldn't read the PDF structure (reason)."
+
+The rewritten file is checked before it replaces the original, and the original is left alone if the check fails. The PDF version is never raised, and a file that is PDF/A-1 or older than PDF 1.5 keeps the classic cross-reference table it needs. The output is usually smaller than the source, because it drops unused objects and compresses plain content streams. PDF/A and PDF/UA identification (`pdfaid` and `pdfuaid`) is kept, but conformance isn't checked again after cleaning.
+
 ## Allowed fields
 
 The fields that survive sanitization are defined in `inc/fields.php` and can be changed with the `hm_media_pii_cleaner_allowed_fields` filter. Each field maps onto the metadata formats it applies to:
@@ -57,7 +79,7 @@ The fields that survive sanitization are defined in `inc/fields.php` and can be 
 | `exif` | EXIF tag names, in precedence order | Converted to the field's XMP property before binary EXIF is removed |
 | `iptc` | IPTC dataset codes, joined in order | Converted to the field's XMP property (JPEG) |
 | `png` | PNG text keywords | `tEXt`/`zTXt`/`iTXt` chunks kept as-is |
-| `pdf_info` | `Title`, `Author`, `Subject`, `Keywords`, `Creator`, `CreationDate` | PDF `/Info` dictionary |
+| `pdf_info` | `Title`, `Author`, `Subject`, `Keywords`, `Creator`, `CreationDate` | PDF `/Info` dictionary, which is written again with only these keys |
 | `ooxml_core` | `[ namespace, local name ]` list (`dc`, `dcterms` or `cp`) | `docProps/core.xml` |
 | `ooxml_app` | Element names | `docProps/app.xml` |
 | `image_meta` | WordPress `image_meta` keys | Stored attachment metadata and the REST API |
@@ -88,9 +110,9 @@ add_filter( 'hm_media_pii_cleaner_allowed_fields', function ( array $fields ) : 
 Notes:
 
 - Invalid mappings are dropped and reported through `_doing_it_wrong()`. A filter that doesn't return an array keeps nothing.
-- Reserved XMP namespaces (`rdf`, `x`, `xml`), PNG's raw XMP keyword and the PDF `Producer` key can't be allowed. `orientation` is always kept in `image_meta`, since the image editor needs it.
+- Reserved XMP namespaces (`rdf`, `x`, `xml`), PNG's raw XMP keyword and the PDF `Producer` key can't be allowed. `orientation` is always kept in `image_meta`, since the image editor needs it, and the PDF/A and PDF/UA identification properties (`pdfaid:part`, `pdfaid:conformance`, `pdfaid:amd`, `pdfaid:rev`, `pdfuaid:part`) are always kept in XMP.
 - Anything you add is published with every matching file. Author, creator and software fields usually contain usernames and version numbers.
-- The PDF verifier follows the same rules, so an allowed field doesn't cause a PDF to be flagged.
+- The PDF check follows the same rules, so an allowed field doesn't cause a PDF to be flagged.
 - Changes only apply to files sanitized afterwards. Run `wp hm-media-pii-cleaner sanitize-all --force` to re-process existing files. Fields that were already stripped can't be restored.
 
 ## Configuration

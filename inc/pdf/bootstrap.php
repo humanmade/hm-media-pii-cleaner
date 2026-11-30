@@ -1,7 +1,7 @@
 <?php
 /**
- * PDF sanitization orchestration: runs Stage 1 (rebuild) + Stage 2 (metadata-
- * stream stripping) + the verification gate, and records the outcome.
+ * PDF sanitization orchestration: rewrites the file, runs the verification
+ * gate, and records the outcome.
  *
  * @package HM\MediaPiiCleaner
  */
@@ -20,11 +20,13 @@ use HM\MediaPiiCleaner\Limits;
 function bootstrap() {}
 
 /**
- * Sanitize a PDF attachment in place: Stage 1 + Stage 2 + verify, replacing
- * the file at its existing path only if verification passes.
+ * Sanitize a PDF attachment in place: rewrite it without metadata, scripts
+ * and attachments, verify the result, and replace the file at its existing
+ * path only if verification passes.
  *
- * On failure, the attachment is flagged and its public files are quarantined
- * by Status\set_status(), preventing the original URL from remaining live.
+ * Encrypted and signed files are never rewritten. On failure the attachment
+ * is flagged and its public files are quarantined by Status\set_status(),
+ * preventing the original URL from remaining live.
  *
  * @param int        $attachment_id Attachment post ID.
  * @param bool       $dry_run       If true, compute and return the outcome without
@@ -49,38 +51,39 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
 	}
 	$metadata ??= wp_get_attachment_metadata( $attachment_id ) ?: [];
 
+	if ( ! class_exists( Rewrite\Document::class, false ) ) {
+		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, 'The PDF library (setasign/fpdi) is not installed.', false );
+	}
+
 	try {
 		Limits\assert_file_processable( $path, HM_MEDIA_PII_CLEANER_PDF_MIME );
-		$stage1 = rebuild_pdf( $path );
-		Limits\assert_data_processable( $stage1['data'], HM_MEDIA_PII_CLEANER_PDF_MIME );
+		$document = Rewrite\Document::open( $path );
+
+		$refusal = refusal_detail( Rewrite\classify_document( $document ) );
+		if ( '' !== $refusal ) {
+			return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $refusal, false );
+		}
+
+		$output       = Rewrite\Writer::write( $document, Rewrite\Policy::overrides( $document ) );
+		$source_pages = count_pages( $document );
+		$document     = null;
+		Limits\assert_data_processable( $output, HM_MEDIA_PII_CLEANER_PDF_MIME );
+	} catch ( Rewrite\Exception $e ) {
+		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, refusal_detail( 'unreadable', $e ), false );
 	} catch ( \RuntimeException $e ) {
-		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, 'Stage 1 (rebuild) failed: ' . $e->getMessage(), false );
+		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, 'PDF rewrite failed: ' . $e->getMessage(), false );
 	}
 
-	try {
-		$stage2 = strip_metadata_streams( $stage1['data'] );
-	} catch ( \RuntimeException $e ) {
-		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, 'Stage 2 (metadata-stream stripping) failed: ' . $e->getMessage(), false );
-	}
-
-	$verification = verify( $path, $stage1['data'], $stage2['data'] );
+	$verification = verify( $source_pages, $output );
 
 	if ( ! $verification['ok'] ) {
 		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $verification['reason'], false );
 	}
 
-	$detail = sprintf(
-		'Stage 2 stripped %d metadata stream(s); %d skipped (compressed, unhandled).',
-		$stage2['stripped_count'],
-		$stage2['skipped_filtered_count']
-	);
-
-	if ( $stage2['skipped_filtered_count'] > 0 ) {
-		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $detail . ' Compressed metadata streams are not supported by Stage 2.', false );
-	}
+	$detail = 'PDF rewritten without metadata, scripts or attachments.';
 
 	if ( ! $dry_run ) {
-		if ( ! write_file( $path, $stage2['data'] ) ) {
+		if ( ! write_file( $path, $output ) ) {
 			return finish( $attachment_id, false, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, 'Sanitized PDF could not be safely written.', false );
 		}
 	}
@@ -98,6 +101,23 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
 	$detail .= ' ' . $preview_result['detail'];
 
 	return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_SANITIZED, $detail, true );
+}
+
+/**
+ * Why a PDF isn't rewritten, as the detail stored with its status.
+ *
+ * @param string                 $result Result of Rewrite\classify_document(), or `unreadable`.
+ * @param Rewrite\Exception|null $error  What went wrong, for an unreadable file.
+ * @return string Empty when the file can be rewritten.
+ */
+function refusal_detail( string $result, ?Rewrite\Exception $error = null ) : string {
+	return match ( $result ) {
+		'encrypted' => "Encrypted PDF; can't be cleaned without the password. Review and replace it manually.",
+		'signed' => 'Signed PDF; cleaning would invalidate the signature. Review and replace it manually.',
+		'dynamic_xfa' => "Dynamic XFA form; its content exists only in the XFA data, which can't be kept safely. Review and replace it manually.",
+		'unreadable' => "Couldn't read the PDF structure (" . ( $error ? $error->get_reason() : 'unreadable' ) . ').',
+		default => '',
+	};
 }
 
 /**
