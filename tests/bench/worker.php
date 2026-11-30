@@ -39,6 +39,7 @@ require $root . '/tests/phpunit/Stubs/WPStubs.php';
 require __DIR__ . '/stubs.php';
 require $root . '/inc/constants.php';
 require $root . '/inc/fields.php';
+require $root . '/inc/class-too-large-exception.php';
 require $root . '/inc/limits.php';
 require $root . '/inc/storage/class-handler.php';
 require $root . '/inc/storage/class-s3-uploads-handler.php';

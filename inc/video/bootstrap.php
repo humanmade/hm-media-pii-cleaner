@@ -61,6 +61,9 @@ function sanitize_video_attachment( int $attachment_id, array $metadata ) : void
 			$original  = Limits\read_file( $path, $mime );
 			$result    = strip_video_metadata( $original );
 			$rechecked = strip_video_metadata( $result['data'] );
+		} catch ( Limits\Too_Large_Exception $e ) {
+			Status\record_too_large( $attachment_id, Status\too_large_detail( $attachment_id, $e ) );
+			return;
 		} catch ( \RuntimeException $e ) {
 			Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, "Video parse error on $path: " . $e->getMessage(), false );
 			return;

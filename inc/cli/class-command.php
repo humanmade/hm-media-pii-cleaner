@@ -481,6 +481,19 @@ class Command extends \WP_CLI_Command {
 	}
 
 	/**
+	 * Describe a dry run of an attachment whose file is too large to check.
+	 *
+	 * @param int                        $attachment_id Attachment post ID.
+	 * @param Limits\Too_Large_Exception $error         The refusal.
+	 * @return string
+	 */
+	private static function too_large_dry_run_outcome( int $attachment_id, Limits\Too_Large_Exception $error ) : string {
+		return Status\record_too_large( $attachment_id, '', true )
+			? 'would report as too large: ' . $error->getMessage()
+			: 'would skip: ' . $error->getMessage() . ' The attachment is already flagged or quarantined, so its status is left unchanged.';
+	}
+
+	/**
 	 * Process PDF attachments into a shared tally.
 	 *
 	 * @param array   $args       Positional args (specific IDs).
@@ -534,6 +547,7 @@ class Command extends \WP_CLI_Command {
 						$result['ok']                      => 'would sanitize',
 						! empty( $result['unavailable'] ) => 'would mark unavailable',
 						! empty( $result['unchanged'] )   => 'would skip',
+						! empty( $result['too_large'] )   => 'would report as too large',
 						default                            => 'would flag',
 					};
 					$ok     = $result['ok'];
@@ -592,6 +606,9 @@ class Command extends \WP_CLI_Command {
 							$result  = Images\strip_gif_metadata( Limits\read_file( $path, 'image/gif' ) );
 							$outcome = 'would strip ' . $result['stripped_blocks'] . ' block(s)';
 							$ok      = true;
+						} catch ( Limits\Too_Large_Exception $e ) {
+							$outcome = self::too_large_dry_run_outcome( $id, $e );
+							$ok      = false;
 						} catch ( \RuntimeException $e ) {
 							$outcome = 'would flag: ' . $e->getMessage();
 							$ok      = false;
@@ -647,6 +664,9 @@ class Command extends \WP_CLI_Command {
 							$clean   = Images\strip_svg_metadata( $svg );
 							$outcome = $clean !== $svg ? 'would change file' : 'already clean';
 							$ok      = true;
+						} catch ( Limits\Too_Large_Exception $e ) {
+							$outcome = self::too_large_dry_run_outcome( $id, $e );
+							$ok      = false;
 						} catch ( \RuntimeException $e ) {
 							$outcome = 'would flag: ' . $e->getMessage();
 							$ok      = false;
@@ -701,6 +721,9 @@ class Command extends \WP_CLI_Command {
 							$result  = Video\strip_video_metadata( Limits\read_file( $path, $mime ) );
 							$outcome = 'would strip ' . $result['stripped_boxes'] . ' box(es)';
 							$ok      = true;
+						} catch ( Limits\Too_Large_Exception $e ) {
+							$outcome = self::too_large_dry_run_outcome( $id, $e );
+							$ok      = false;
 						} catch ( \RuntimeException $e ) {
 							$outcome = 'would flag (not quarantined): ' . $e->getMessage();
 							$ok      = false;
@@ -755,6 +778,9 @@ class Command extends \WP_CLI_Command {
 							$result  = Ooxml\strip_ooxml_metadata( Limits\read_file( $path, $mime ) );
 							$outcome = 'would strip/filter ' . $result['stripped_parts'] . ' part(s)';
 							$ok      = true;
+						} catch ( Limits\Too_Large_Exception $e ) {
+							$outcome = self::too_large_dry_run_outcome( $id, $e );
+							$ok      = false;
 						} catch ( \RuntimeException $e ) {
 							$outcome = 'would flag: ' . $e->getMessage();
 							$ok      = false;

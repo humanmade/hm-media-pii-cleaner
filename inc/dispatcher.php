@@ -49,7 +49,10 @@ function sanitize_images_before_ewww( array $metadata, int $attachment_id ) : ar
  * Cheap pre-attachment reject for files this plugin can't safely handle at all.
  *
  * This runs before an attachment exists, so no sanitization happens here —
- * only a hard reject for structurally unsafe uploads (e.g. unparseable PDFs).
+ * only a hard reject for uploads over the configured maximum size and for
+ * structurally unsafe uploads (e.g. unparseable PDFs). An upload that only
+ * exceeds what the current memory limit allows is accepted, and recorded as too
+ * large to check when processing it is attempted.
  *
  * @param array $file Upload data, per wp_handle_upload_prefilter.
  * @return array
@@ -68,7 +71,7 @@ function reject_unsafe_upload( array $file ) : array {
 		}
 
 		if ( false !== $size ) {
-			$error = Limits\size_error( $size, $mime );
+			$error = Limits\size_error( $size, $mime, configured_only: true );
 			if ( '' !== $error ) {
 				$file['error'] = sprintf(
 					/* translators: %s: explanation of the active resource limit. */

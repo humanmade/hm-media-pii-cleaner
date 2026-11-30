@@ -144,6 +144,7 @@ function sanitize_jpeg_attachment( int $attachment_id, array $metadata ) : void 
  *
  * @param int $attachment_id Attachment post ID.
  * @return string|null A description of what leaked, or null if clean.
+ * @throws Limits\Too_Large_Exception When a file is too large to check.
  */
 function find_residual_jpeg_metadata( int $attachment_id ) : ?string {
 	foreach ( get_all_attachment_file_paths( $attachment_id ) as $path ) {
@@ -174,6 +175,8 @@ function find_residual_jpeg_metadata( int $attachment_id ) : ?string {
 		try {
 			$bytes     = Limits\read_file( $path, 'image/jpeg' );
 			$rechecked = strip_jpeg_metadata( $bytes );
+		} catch ( Limits\Too_Large_Exception $e ) {
+			throw $e;
 		} catch ( \RuntimeException $e ) {
 			return "JPEG verification failed on $path: " . $e->getMessage();
 		}
@@ -286,6 +289,9 @@ function strip_chunked_image_attachment( int $attachment_id, array $metadata, ca
 			$original  = Limits\read_file( $path, $mime );
 			$result    = $strip_fn( $original );
 			$rechecked = $strip_fn( $result['data'] );
+		} catch ( Limits\Too_Large_Exception $e ) {
+			Status\record_too_large( $attachment_id, Status\too_large_detail( $attachment_id, $e ) );
+			return;
 		} catch ( \RuntimeException $e ) {
 			Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, "$format_label parse error on $path: " . $e->getMessage() );
 			return;
@@ -319,7 +325,12 @@ function strip_chunked_image_attachment( int $attachment_id, array $metadata, ca
 		return;
 	}
 
-	$leak = null === $final_check ? null : $final_check( $attachment_id );
+	try {
+		$leak = null === $final_check ? null : $final_check( $attachment_id );
+	} catch ( Limits\Too_Large_Exception $e ) {
+		Status\record_too_large( $attachment_id, Status\too_large_detail( $attachment_id, $e ) );
+		return;
+	}
 
 	if ( null !== $leak ) {
 		Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $leak );
@@ -339,7 +350,7 @@ function strip_chunked_image_attachment( int $attachment_id, array $metadata, ca
  * @param int        $attachment_id Attachment post ID.
  * @param array|null $metadata      PDF attachment metadata; fetched if omitted.
  * @param bool       $dry_run       Whether to verify without writing changes.
- * @return array{ok: bool, detail: string}
+ * @return array{ok: bool, detail: string, too_large?: Limits\Too_Large_Exception}
  */
 function sanitize_pdf_preview_images( int $attachment_id, ?array $metadata = null, bool $dry_run = false ) : array {
 	$metadata ??= wp_get_attachment_metadata( $attachment_id ) ?: [];
@@ -366,6 +377,12 @@ function sanitize_pdf_preview_images( int $attachment_id, ?array $metadata = nul
 			$original  = Limits\read_file( $path, 'image/jpeg' );
 			$result    = strip_jpeg_metadata( $original );
 			$rechecked = strip_jpeg_metadata( $result['data'] );
+		} catch ( Limits\Too_Large_Exception $e ) {
+			return [
+				'ok'        => false,
+				'too_large' => $e,
+				'detail'    => Status\too_large_detail( $attachment_id, $e ),
+			];
 		} catch ( \RuntimeException $e ) {
 			return [
 				'ok'     => false,
@@ -470,7 +487,7 @@ function remove_pdf_preview_images( int $attachment_id, array $metadata ) : bool
  *
  * @param int   $attachment_id Attachment post ID.
  * @param array $metadata Attachment metadata.
- * @return array{ok: bool, detail: string, unavailable?: bool, unchanged?: bool}
+ * @return array{ok: bool, detail: string, unavailable?: bool, unchanged?: bool, too_large?: bool}
  */
 function inspect_chunked_image_attachment( int $attachment_id, array $metadata ) : array {
 	$mime = get_post_mime_type( $attachment_id );
@@ -529,6 +546,15 @@ function inspect_chunked_image_attachment( int $attachment_id, array $metadata )
 		try {
 			$original = Limits\read_file( $path, $mime );
 			$result = $strip_fn( $original );
+		} catch ( Limits\Too_Large_Exception $e ) {
+			$detail = Status\too_large_detail( $attachment_id, $e );
+
+			return [
+				'ok'        => false,
+				'too_large' => true,
+				'unchanged' => ! Status\record_too_large( $attachment_id, $detail, true ),
+				'detail'    => $detail,
+			];
 		} catch ( \RuntimeException $e ) {
 			return [
 				'ok'     => false,
@@ -591,6 +617,9 @@ function sanitize_gif_attachment( int $attachment_id, array $metadata ) : void {
 			$original    = Limits\read_file( $path, 'image/gif' );
 			$before      = strip_gif_metadata( $original );
 			$reparsed    = strip_gif_metadata( $before['data'] ); // idempotency + frame-count verification.
+		} catch ( Limits\Too_Large_Exception $e ) {
+			Status\record_too_large( $attachment_id, Status\too_large_detail( $attachment_id, $e ) );
+			return;
 		} catch ( \RuntimeException $e ) {
 			Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, "GIF parse error on $path: " . $e->getMessage() );
 			return;
@@ -644,6 +673,9 @@ function sanitize_svg_attachment( int $attachment_id ) : void {
 		$before_dims = get_svg_dimensions( $original );
 		$clean       = strip_svg_metadata( $original );
 		$after_dims  = get_svg_dimensions( $clean );
+	} catch ( Limits\Too_Large_Exception $e ) {
+		Status\record_too_large( $attachment_id, Status\too_large_detail( $attachment_id, $e ) );
+		return;
 	} catch ( \RuntimeException $e ) {
 		Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, 'SVG parse error: ' . $e->getMessage() );
 		return;

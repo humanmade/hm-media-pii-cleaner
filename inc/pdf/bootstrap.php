@@ -8,6 +8,7 @@
 
 namespace HM\MediaPiiCleaner\Pdf;
 
+use HM\MediaPiiCleaner\Files;
 use HM\MediaPiiCleaner\Status;
 use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Images;
@@ -68,6 +69,8 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
 		$source_pages = count_pages( $document );
 		$document     = null;
 		Limits\assert_data_processable( $output, HM_MEDIA_PII_CLEANER_PDF_MIME );
+	} catch ( Limits\Too_Large_Exception $e ) {
+		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_TOO_LARGE, Status\too_large_detail( $attachment_id, $e ), false );
 	} catch ( Rewrite\Exception $e ) {
 		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, refusal_detail( 'unreadable', $e ), false );
 	} catch ( \RuntimeException $e ) {
@@ -90,6 +93,10 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
 
 	$preview_result = Images\sanitize_pdf_preview_images( $attachment_id, $metadata, $dry_run );
 	if ( ! $preview_result['ok'] ) {
+		if ( isset( $preview_result['too_large'] ) ) {
+			return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_TOO_LARGE, $preview_result['detail'], false );
+		}
+
 		if ( ! $dry_run ) {
 			$removed = Images\remove_pdf_preview_images( $attachment_id, $metadata );
 			$preview_result['detail'] .= $removed
@@ -133,9 +140,9 @@ function write_file( string $path, string $data ) : bool {
 /**
  * Persist (unless dry-run) and return a sanitize_attachment() outcome.
  *
- * An unavailable outcome for an attachment that is already flagged, failed or
- * quarantined leaves its status alone, and the outcome reports that status. A
- * dry run reports the same outcome without writing it.
+ * An unavailable or too-large outcome for an attachment that is already
+ * flagged, failed or quarantined leaves its status alone, and the outcome
+ * reports that status. A dry run reports the same outcome without writing it.
  *
  * @param int    $attachment_id Attachment post ID.
  * @param bool   $dry_run       Whether to skip persisting status meta.
@@ -149,6 +156,11 @@ function finish( int $attachment_id, bool $dry_run, string $status, string $reas
 		if ( ! Status\record_unavailable( $attachment_id, $reason, $dry_run ) ) {
 			$status = Status\get_status( $attachment_id ) ?: HM_MEDIA_PII_CLEANER_STATUS_FLAGGED;
 			$reason = Status\unchanged_unavailable_detail( $attachment_id );
+		}
+	} elseif ( HM_MEDIA_PII_CLEANER_STATUS_TOO_LARGE === $status ) {
+		if ( ! Status\record_too_large( $attachment_id, $reason, $dry_run ) ) {
+			$status  = Status\get_status( $attachment_id ) ?: HM_MEDIA_PII_CLEANER_STATUS_FLAGGED;
+			$reason .= sprintf( ' The attachment is already %s, so its status is left unchanged.', Files\is_quarantined( $attachment_id ) ? 'quarantined' : $status );
 		}
 	} elseif ( ! $dry_run ) {
 		Status\set_status( $attachment_id, $status, $reason );

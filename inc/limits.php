@@ -186,10 +186,39 @@ function processing_limit_for_mime( string $mime, ?int $memory_limit_bytes = nul
  * @param string   $mime               MIME type.
  * @param int|null $memory_limit_bytes Optional deterministic memory limit.
  * @param int|null $memory_usage_bytes Optional deterministic memory usage.
+ * @param bool     $configured_only    Compare with the configured maximum only, not the memory-safe size.
  * @return string Empty when allowed; an error otherwise.
  */
-function size_error( int $size, string $mime, ?int $memory_limit_bytes = null, ?int $memory_usage_bytes = null ) : string {
+function size_error( int $size, string $mime, ?int $memory_limit_bytes = null, ?int $memory_usage_bytes = null, bool $configured_only = false ) : string {
+	if ( $configured_only ) {
+		$limit = configured_limit_for_mime( $mime );
+
+		if ( $size >= 0 && $size <= $limit ) {
+			return '';
+		}
+
+		return sprintf(
+			'File is %s; the maximum size for %s is %s.',
+			format_bytes( max( 0, $size ) ),
+			$mime,
+			format_bytes( $limit )
+		);
+	}
+
 	$limit = processing_limit_for_mime( $mime, $memory_limit_bytes, $memory_usage_bytes );
+
+	return limit_error( $size, $mime, $limit );
+}
+
+/**
+ * Explain why a byte length exceeds a given processing limit.
+ *
+ * @param int    $size  File/data size in bytes.
+ * @param string $mime  MIME type.
+ * @param int    $limit Largest size allowed, in bytes.
+ * @return string Empty when allowed; an error otherwise.
+ */
+function limit_error( int $size, string $mime, int $limit ) : string {
 	if ( $size >= 0 && $size <= $limit ) {
 		return '';
 	}
@@ -203,12 +232,24 @@ function size_error( int $size, string $mime, ?int $memory_limit_bytes = null, ?
 }
 
 /**
+ * Say which ceiling a file that is too large has reached.
+ *
+ * @param int    $size File/data size in bytes.
+ * @param string $mime MIME type.
+ * @return string Too_Large_Exception::CAUSE_MAXIMUM when the file is over the configured maximum, otherwise CAUSE_MEMORY.
+ */
+function too_large_cause( int $size, string $mime ) : string {
+	return $size > configured_limit_for_mime( $mime ) ? Too_Large_Exception::CAUSE_MAXIMUM : Too_Large_Exception::CAUSE_MEMORY;
+}
+
+/**
  * Assert that a file can be processed within the current resource budget.
  *
  * @param string $path File path.
  * @param string $mime MIME type.
  * @return int The file size in bytes.
- * @throws \RuntimeException When the file size is unavailable or over budget.
+ * @throws \RuntimeException When the file size is unavailable.
+ * @throws Too_Large_Exception When the file is over its budget.
  */
 function assert_file_processable( string $path, string $mime ) : int {
 	$size = Storage\size( $path );
@@ -218,23 +259,24 @@ function assert_file_processable( string $path, string $mime ) : int {
 
 	$error = size_error( $size, $mime );
 	if ( '' !== $error ) {
-		throw new \RuntimeException( $error );
+		throw new Too_Large_Exception( $error, too_large_cause( $size, $mime ) );
 	}
 
 	return $size;
 }
 
 /**
- * Assert that an in-memory payload fits the current resource budget.
+ * Assert that an in-memory payload fits a resource budget.
  *
- * @param string $data Bytes to process.
- * @param string $mime MIME type.
- * @throws \RuntimeException When the payload is over budget.
+ * @param string   $data  Bytes to process.
+ * @param string   $mime  MIME type.
+ * @param int|null $limit Largest size allowed, in bytes. When null, the budget the memory in use now leaves.
+ * @throws Too_Large_Exception When the payload is over budget.
  */
-function assert_data_processable( string $data, string $mime ) : void {
-	$error = size_error( strlen( $data ), $mime );
+function assert_data_processable( string $data, string $mime, ?int $limit = null ) : void {
+	$error = null === $limit ? size_error( strlen( $data ), $mime ) : limit_error( strlen( $data ), $mime, $limit );
 	if ( '' !== $error ) {
-		throw new \RuntimeException( $error );
+		throw new Too_Large_Exception( $error, too_large_cause( strlen( $data ), $mime ) );
 	}
 }
 
@@ -250,6 +292,7 @@ function assert_data_processable( string $data, string $mime ) : void {
  * @param string $mime MIME type.
  * @return string File bytes.
  * @throws \RuntimeException When the file cannot be safely read.
+ * @throws Too_Large_Exception When the file is over its budget.
  */
 function read_file( string $path, string $mime ) : string {
 	$size   = assert_file_processable( $path, $mime );
@@ -267,7 +310,7 @@ function read_file( string $path, string $mime ) : string {
 		}
 
 		if ( strlen( $data ) > $limit ) {
-			throw new \RuntimeException( size_error( strlen( $data ), $mime ) );
+			throw new Too_Large_Exception( size_error( strlen( $data ), $mime ), too_large_cause( strlen( $data ), $mime ) );
 		}
 
 		// feof() is not set until a read passes the final byte, so probe once.

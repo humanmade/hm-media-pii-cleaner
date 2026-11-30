@@ -20,6 +20,7 @@ define( 'HM_MEDIA_PII_CLEANER_STATUS_SANITIZED', 'sanitized' );
 define( 'HM_MEDIA_PII_CLEANER_STATUS_FLAGGED', 'flagged' );
 define( 'HM_MEDIA_PII_CLEANER_STATUS_FAILED', 'failed' );
 define( 'HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE', 'unavailable' );
+define( 'HM_MEDIA_PII_CLEANER_STATUS_TOO_LARGE', 'too_large' );
 
 // Detail recorded when an attachment's main file can't be found.
 define( 'HM_MEDIA_PII_CLEANER_UNAVAILABLE_DETAIL', 'Attachment file not found; not processed.' );
