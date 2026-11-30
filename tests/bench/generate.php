@@ -443,6 +443,56 @@ function bench_pdf_images( string $path, int $target_bytes ) : void {
 }
 
 /**
+ * One page that is one JPEG of the target size, so the image is nearly all of the file.
+ *
+ * The picture is a tile of random pixels at high quality, which a JPEG cannot compress much,
+ * resized until the file is within 3 percent of the target.
+ */
+function bench_pdf_one_jpeg( string $path, int $target_bytes ) : void {
+	$width     = 4000;
+	$height    = 3000;
+	$jpeg_path = $path . '.page.jpg';
+	$jpeg      = '';
+	$bmp       = pack( 'a2VvvV', 'BM', 54 + 512 * 512 * 3, 0, 0, 54 ) . pack( 'VVVvvVVVVVV', 40, 512, 512, 1, 24, 0, 512 * 512 * 3, 2835, 2835, 0, 0 ) . random_bytes( 512 * 512 * 3 );
+
+	for ( $attempt = 0; $attempt < 6; $attempt++ ) {
+		$image = imagecreatetruecolor( $width, $height );
+		$tile  = imagecreatefromstring( $bmp );
+		imagesettile( $image, $tile );
+		imagefilledrectangle( $image, 0, 0, $width - 1, $height - 1, IMG_COLOR_TILED );
+		ob_start();
+		imagejpeg( $image, null, 95 );
+		$jpeg = (string) ob_get_clean();
+		unset( $image, $tile );
+		$ratio = $target_bytes / strlen( $jpeg );
+
+		if ( abs( $ratio - 1 ) < 0.03 ) {
+			break;
+		}
+
+		$width  = (int) ( $width * sqrt( $ratio ) );
+		$height = (int) ( $height * sqrt( $ratio ) );
+	}
+
+	file_put_contents( $jpeg_path, $jpeg );
+	bench_tag_image( $jpeg_path );
+	$jpeg = (string) file_get_contents( $jpeg_path );
+	unlink( $jpeg_path );
+
+	$objects = [
+		1 => '<< /Type /Catalog /Pages 2 0 R /Metadata 3 0 R >>',
+		2 => '<< /Type /Pages /Kids [5 0 R] /Count 1 >>',
+		3 => pdf_xmp(),
+		4 => pdf_info(),
+		5 => '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 400] /Resources << /XObject << /Im0 6 0 R >> >> /Contents 7 0 R >>',
+		6 => pdf_stream( "/Type /XObject /Subtype /Image /Width $width /Height $height /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", $jpeg ),
+		7 => pdf_flate_stream( "q 600 0 0 400 0 0 cm /Im0 Do Q\n" ),
+	];
+
+	file_put_contents( $path, pdf_classic( $objects, '/Info 4 0 R' ) );
+}
+
+/**
  * A tagged report: per page a content stream, paragraphs, links and their
  * structure elements, in object streams.
  */
@@ -647,6 +697,12 @@ switch ( $case ) {
 		break;
 	case 'pdf-tagged-1000p':
 		bench_pdf_tagged( $out, 1000 );
+		break;
+	case 'pdf-onejpeg-20mb':
+	case 'pdf-onejpeg-34mb':
+	case 'pdf-onejpeg-60mb':
+	case 'pdf-onejpeg-75mb':
+		bench_pdf_one_jpeg( $out, (int) substr( $case, 12, -2 ) * 1024 * 1024 );
 		break;
 	case 'pdf-300k-objects':
 		bench_pdf_many_objects( $out, 300000 );

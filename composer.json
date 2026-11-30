@@ -50,7 +50,6 @@
 			"php -d memory_limit=256M tests/bench/ceilings.php"
 		],
 		"bench:s3": [
-			"@putenv HM_PII_S3_ENDPOINT=http://127.0.0.1:5100",
 			"@php -r \"@unlink('tests/bench/tmp/s3-requests.jsonl');\"",
 			"phpunit tests/bench/S3RequestCountTest.php",
 			"@php -r \"echo file_get_contents('tests/bench/tmp/s3-requests.jsonl');\""

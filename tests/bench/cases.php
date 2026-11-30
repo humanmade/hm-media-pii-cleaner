@@ -45,6 +45,10 @@ function hm_bench_generated_cases() : array {
 		'pdf-images-35mb'     => [ 'mime' => HM_BENCH_PDF, 'ext' => 'pdf', 'group' => 'pdf' ],
 		'pdf-images-60mb'     => [ 'mime' => HM_BENCH_PDF, 'ext' => 'pdf', 'group' => 'pdf' ],
 		'pdf-tagged-1000p'    => [ 'mime' => HM_BENCH_PDF, 'ext' => 'pdf', 'group' => 'pdf' ],
+		'pdf-onejpeg-20mb'    => [ 'mime' => HM_BENCH_PDF, 'ext' => 'pdf', 'group' => 'pdf' ],
+		'pdf-onejpeg-34mb'    => [ 'mime' => HM_BENCH_PDF, 'ext' => 'pdf', 'group' => 'pdf' ],
+		'pdf-onejpeg-60mb'    => [ 'mime' => HM_BENCH_PDF, 'ext' => 'pdf', 'group' => 'pdf' ],
+		'pdf-onejpeg-75mb'    => [ 'mime' => HM_BENCH_PDF, 'ext' => 'pdf', 'group' => 'pdf' ],
 		'pdf-300k-objects'    => [ 'mime' => HM_BENCH_PDF, 'ext' => 'pdf', 'group' => 'pdf' ],
 	];
 }

@@ -8,6 +8,8 @@ Attachments whose main file can't be found, such as a row that points at a file 
 
 A file that is too large to check with the current memory limit gets the status `too_large`. It isn't flagged or quarantined and keeps its URL, and the bulk commands try it again. See [Memory](#memory).
 
+While an attachment is processed its status is `in_progress`. If the run dies (out of memory, time limit), the status stays, the URL is unchanged, and after ten minutes the Media Library, the admin notice and `status-report` call it interrupted. Run the command for it again with a higher `memory_limit`.
+
 Covered: JPEG, PNG, WebP, GIF, SVG, PDF, MP4/QuickTime, DOCX/XLSX/PPTX. No shell access, exiftool, Imagick or GD required.
 
 See [LIMITATIONS.md](LIMITATIONS.md) for per-format behaviour, what isn't covered and the remediation workflow.
@@ -167,7 +169,7 @@ add_filter( 'hm_media_pii_cleaner_quarantine_dir', fn () => '/var/private/hm-med
 
 ### Memory
 
-The plugin works on whole files in memory, so each file is checked against the PHP memory limit before it is read. The effective ceiling is the lower of the configured maximum and what the memory left allows: the memory limit, less the memory in use and the reserve (`HM_MEDIA_PII_CLEANER_MEMORY_RESERVE_BYTES`, 16 MiB), divided by the number of copies of the file a format needs. That is 4 for images and OOXML, 5 for video and 3 for PDF. A PDF also needs memory for each object it lists, so a PDF is refused when its objects times `HM_MEDIA_PII_CLEANER_PDF_BYTES_PER_OBJECT`, plus three file sizes, is more than the memory left.
+The plugin works on whole files in memory, so each file is checked against the PHP memory limit before it is read. The effective ceiling is the lower of the configured maximum and what the memory left allows: the memory limit, less the memory in use and the reserve (`HM_MEDIA_PII_CLEANER_MEMORY_RESERVE_BYTES`, 16 MiB), divided by the number of copies of the file a format needs. That is 4 for images and OOXML, 5 for video and 3 for PDF. A PDF also needs memory for each object it lists, so a PDF is refused when its objects times `HM_MEDIA_PII_CLEANER_PDF_BYTES_PER_OBJECT`, plus three file sizes, is more than the memory left. It is refused as well when three file sizes plus twice its largest JPEG image is more than the memory left, because cleaning an image copies it.
 
 Before it processes anything, the plugin calls `wp_raise_memory_limit( 'hm_media_pii_cleaner' )`. This happens for uploads of a processed type and at the start of each WP-CLI command that processes attachments. WordPress then raises the limit to `WP_MAX_MEMORY_LIMIT`, or to the value of the `hm_media_pii_cleaner_memory_limit` filter, when that is higher than the current limit. The ceilings follow the raised limit.
 

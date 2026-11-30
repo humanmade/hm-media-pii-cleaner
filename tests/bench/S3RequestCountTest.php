@@ -36,6 +36,11 @@ class S3RequestCountTest extends IntegrationTestCase {
 	private array $meta = [];
 
 	protected function setUp() : void {
+		// Moto on port 5100 unless the environment names another server.
+		if ( ! getenv( 'HM_PII_S3_ENDPOINT' ) ) {
+			putenv( 'HM_PII_S3_ENDPOINT=http://127.0.0.1:5100' );
+		}
+
 		parent::setUp();
 
 		$this->meta = [];

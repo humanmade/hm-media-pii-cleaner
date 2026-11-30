@@ -16,7 +16,7 @@ Outcome words: `sanitized` is a clean run. `flagged (refused by size ceiling)` i
 
 ## After the performance pass
 
-Same machine, PHP, inputs and limits as below, with the five changes of the performance pass in place: the memory limit is raised before processing, the PDF budget is three file sizes and one budget is used for the rewrite, PDFs also need memory for each object, files over a ceiling at run time are recorded as `too_large`, and a JPEG upload sends fewer S3 requests. 446 runs (238 of generated cases and fixtures, 208 of private samples): no fatal errors and no timeouts, and the slowest run took 7.5 s.
+Same machine, PHP, inputs and limits as below, with the five changes of the performance pass in place: the memory limit is raised before processing, the PDF budget is three file sizes and one budget is used for the rewrite, PDFs also need memory for each object, files over a ceiling at run time are recorded as `too_large`, a JPEG upload sends fewer S3 requests, and the verifier reads JPEG images in chunks while the largest image is budgeted before the rewrite. 454 runs (246 of generated cases and fixtures, 208 of private samples): no fatal errors and no timeouts, and the slowest run took 7.2 s.
 
 The harness changed with the code. In `upload` mode the worker runs the prefilter and the priority-20 callback only, which is what a site without EWWW runs. `upload-ewww` also runs the priority-7 callback, which is registered only where EWWW is active. The "before" tables below ran both callbacks in `upload` mode. Outcomes use one more word: `too_large` is a file recorded with that status, with the cause in brackets (memory, object count or configured maximum). It is not flagged and not quarantined.
 
@@ -25,9 +25,9 @@ The harness changed with the code. In `upload` mode the worker runs the prefilte
 | Case | Before, 128M | After, 128M | Before, 256M | After, 256M |
 |---|---|---|---|---|
 | pdf-300k-objects (4.3 MiB, 304,011 objects) | OUT-OF-MEMORY, 6.0 s, 129 MiB | too_large (object count), 0.06 s, 26.1 MiB, no fatal | sanitized, 7.9 s, 173.2 MiB | sanitized, 7.5 s, 173.2 MiB |
-| pdf-images-20mb (20.9 MiB) | flagged (size ceiling) | sanitized, 0.47 s, 41.5 MiB | sanitized | sanitized |
-| pdf-images-35mb (35.5 MiB) | flagged (size ceiling) | sanitized, 0.81 s, 47.8 MiB | rewritten, then flagged | sanitized, 0.80 s, 47.8 MiB |
-| pdf-images-60mb (60.5 MiB) | flagged (size ceiling) | too_large (memory) | flagged (size ceiling) | sanitized, 1.36 s, 72.8 MiB |
+| pdf-images-20mb (20.9 MiB) | flagged (size ceiling) | sanitized, 0.32 s, 45.7 MiB | sanitized | sanitized |
+| pdf-images-35mb (35.5 MiB) | flagged (size ceiling) | too_large (image size), see below | rewritten, then flagged | sanitized, 0.54 s, 45.8 MiB |
+| pdf-images-60mb (60.5 MiB) | flagged (size ceiling) | too_large (memory) | flagged (size ceiling) | sanitized, 0.93 s, 70.7 MiB |
 | docx, xlsx and pptx 20 MiB | flagged after the read | too_large (memory) | sanitized | sanitized |
 | mp4-100mb (96.9 MiB) | flagged (size ceiling) | too_large (memory) | flagged (size ceiling) | too_large (memory) |
 
@@ -67,45 +67,49 @@ The small tagged report costs more an object than the larger ones, but its peak 
 | Case | Input MiB | Output MiB | 128M: outcome, time, peak | 256M: outcome, time, peak |
 |---|---:|---:|---|---|
 | jpeg-2mp | 0.58 | 0.58 | sanitized, 0.02s, 8.0 MiB | sanitized, 0.02s, 8.0 MiB |
-| jpeg-12mp | 3.45 | 3.45 | sanitized, 0.11s, 28.2 MiB | sanitized, 0.10s, 28.2 MiB |
+| jpeg-12mp | 3.45 | 3.45 | sanitized, 0.10s, 28.2 MiB | sanitized, 0.10s, 28.2 MiB |
 | jpeg-24mp | 6.92 | 6.91 | sanitized, 0.21s, 52.5 MiB | sanitized, 0.20s, 52.5 MiB |
-| png-4mp | 0.39 | 0.39 | sanitized, 0.00s, 4.0 MiB | sanitized, 0.00s, 4.0 MiB |
-| png-20mp | 1.90 | 1.90 | sanitized, 0.02s, 10.0 MiB | sanitized, 0.02s, 10.0 MiB |
-| png-12mp-photo | 18.35 | 18.35 | sanitized, 0.13s, 59.1 MiB | sanitized, 0.12s, 59.1 MiB |
+| png-4mp | 0.39 | 0.39 | sanitized, 0.00s, 4.0 MiB | sanitized, 0.01s, 4.0 MiB |
+| png-20mp | 1.90 | 1.90 | sanitized, 0.01s, 10.0 MiB | sanitized, 0.01s, 10.0 MiB |
+| png-12mp-photo | 18.35 | 18.35 | sanitized, 0.13s, 59.1 MiB | sanitized, 0.11s, 59.1 MiB |
 | webp-12mp | 2.61 | 2.61 | sanitized, 0.02s, 19.7 MiB | sanitized, 0.02s, 19.7 MiB |
-| gif-animated-50 | 14.35 | 14.35 | sanitized, 0.10s, 47.1 MiB | sanitized, 0.09s, 47.1 MiB |
+| gif-animated-50 | 14.35 | 14.35 | sanitized, 0.09s, 47.1 MiB | sanitized, 0.09s, 47.1 MiB |
 | svg-1mb | 1.00 | 0.75 | sanitized, 0.05s, 8.0 MiB | sanitized, 0.05s, 8.0 MiB |
 | docx-1mb | 0.85 | 0.85 | sanitized, 0.01s, 6.0 MiB | sanitized, 0.01s, 6.0 MiB |
 | docx-20mb | 19.40 | 19.40 | too_large (memory), 0.04s, 42.8 MiB | sanitized, 0.15s, 62.2 MiB |
 | xlsx-1mb | 0.98 | 0.98 | sanitized, 0.01s, 6.0 MiB | sanitized, 0.01s, 6.0 MiB |
-| xlsx-20mb | 19.05 | 19.05 | too_large (memory), 0.05s, 42.1 MiB | sanitized, 0.15s, 61.2 MiB |
+| xlsx-20mb | 19.05 | 19.05 | too_large (memory), 0.03s, 42.1 MiB | sanitized, 0.14s, 61.2 MiB |
 | pptx-1mb | 0.84 | 0.84 | sanitized, 0.01s, 6.0 MiB | sanitized, 0.01s, 6.0 MiB |
-| pptx-20mb | 19.43 | 19.43 | too_large (memory), 0.04s, 42.9 MiB | sanitized, 0.17s, 62.3 MiB |
-| mp4-10mb | 10.05 | 10.05 | sanitized, 0.18s, 44.2 MiB | sanitized, 0.17s, 44.2 MiB |
+| pptx-20mb | 19.43 | 19.43 | too_large (memory), 0.04s, 42.9 MiB | sanitized, 0.15s, 62.3 MiB |
+| mp4-10mb | 10.05 | 10.05 | sanitized, 0.17s, 44.2 MiB | sanitized, 0.16s, 44.2 MiB |
 | mp4-100mb | 96.89 | 96.89 | too_large (memory), 0.00s, 4.0 MiB | too_large (memory), 0.00s, 4.0 MiB |
 | pdf-text-10p | 0.17 | 0.17 | sanitized, 0.01s, 4.0 MiB | sanitized, 0.00s, 4.0 MiB |
 | pdf-text-100p | 0.40 | 0.38 | sanitized, 0.02s, 4.0 MiB | sanitized, 0.02s, 4.0 MiB |
-| pdf-text-500p | 1.41 | 1.33 | sanitized, 0.08s, 8.0 MiB | sanitized, 0.08s, 8.0 MiB |
-| pdf-images-10mb | 10.44 | 10.42 | sanitized, 0.24s, 22.8 MiB | sanitized, 0.26s, 22.8 MiB |
-| pdf-images-20mb | 20.88 | 20.85 | sanitized, 0.47s, 41.5 MiB | sanitized, 0.48s, 45.7 MiB |
-| pdf-images-35mb | 35.52 | 35.46 | sanitized, 0.81s, 47.8 MiB | sanitized, 0.80s, 47.8 MiB |
-| pdf-images-60mb | 60.54 | 60.54 | too_large (memory), 0.00s, 4.0 MiB | sanitized, 1.36s, 72.8 MiB |
-| pdf-tagged-1000p | 0.93 | 0.88 | sanitized, 1.04s, 18.0 MiB | sanitized, 1.10s, 18.0 MiB |
-| pdf-300k-objects | 4.27 | 4.27 | too_large (object count), 0.06s, 26.1 MiB | sanitized, 7.47s, 173.2 MiB |
+| pdf-text-500p | 1.41 | 1.33 | sanitized, 0.07s, 8.0 MiB | sanitized, 0.08s, 8.0 MiB |
+| pdf-images-10mb | 10.44 | 10.42 | sanitized, 0.17s, 20.7 MiB | sanitized, 0.16s, 20.7 MiB |
+| pdf-images-20mb | 20.88 | 20.85 | sanitized, 0.32s, 45.7 MiB | sanitized, 0.32s, 41.5 MiB |
+| pdf-images-35mb | 35.52 | 35.52 | too_large (image size), 0.00s, 4.0 MiB | sanitized, 0.54s, 45.8 MiB |
+| pdf-images-60mb | 60.54 | 60.54 | too_large (memory), 0.00s, 4.0 MiB | sanitized, 0.93s, 70.7 MiB |
+| pdf-tagged-1000p | 0.93 | 0.88 | sanitized, 1.01s, 22.0 MiB | sanitized, 1.04s, 22.0 MiB |
+| pdf-onejpeg-20mb | 20.02 | 20.02 | sanitized, 0.28s, 84.1 MiB | sanitized, 0.27s, 84.1 MiB |
+| pdf-onejpeg-34mb | 34.04 | 34.04 | too_large (image size), 0.00s, 4.0 MiB | sanitized, 0.47s, 140.2 MiB |
+| pdf-onejpeg-60mb | 59.99 | 59.99 | too_large (memory), 0.00s, 4.0 MiB | too_large (image size), 0.00s, 4.0 MiB |
+| pdf-onejpeg-75mb | 75.06 | 75.06 | too_large (memory), 0.00s, 4.0 MiB | too_large (image size), 0.00s, 4.0 MiB |
+| pdf-300k-objects | 4.27 | 4.27 | too_large (object count), 0.06s, 26.1 MiB | sanitized, 7.23s, 173.2 MiB |
 
 ### Upload path with EWWW active, image cases (two passes)
 
 | Case | Input MiB | Output MiB | 128M: outcome, time, peak | 256M: outcome, time, peak |
 |---|---:|---:|---|---|
-| jpeg-2mp | 0.58 | 0.58 | sanitized, 0.04s, 8.0 MiB | sanitized, 0.04s, 8.0 MiB |
-| jpeg-12mp | 3.45 | 3.45 | sanitized, 0.21s, 28.2 MiB | sanitized, 0.21s, 28.2 MiB |
-| jpeg-24mp | 6.92 | 6.91 | sanitized, 0.41s, 52.5 MiB | sanitized, 0.43s, 52.5 MiB |
+| jpeg-2mp | 0.58 | 0.58 | sanitized, 0.03s, 8.0 MiB | sanitized, 0.04s, 8.0 MiB |
+| jpeg-12mp | 3.45 | 3.45 | sanitized, 0.19s, 28.2 MiB | sanitized, 0.20s, 28.2 MiB |
+| jpeg-24mp | 6.92 | 6.91 | sanitized, 0.40s, 52.5 MiB | sanitized, 0.40s, 52.5 MiB |
 | png-4mp | 0.39 | 0.39 | sanitized, 0.01s, 4.0 MiB | sanitized, 0.01s, 4.0 MiB |
 | png-20mp | 1.90 | 1.90 | sanitized, 0.03s, 10.0 MiB | sanitized, 0.02s, 10.0 MiB |
-| png-12mp-photo | 18.35 | 18.35 | sanitized, 0.28s, 59.1 MiB | sanitized, 0.24s, 59.1 MiB |
+| png-12mp-photo | 18.35 | 18.35 | sanitized, 0.23s, 59.1 MiB | sanitized, 0.22s, 59.1 MiB |
 | webp-12mp | 2.61 | 2.61 | sanitized, 0.03s, 19.7 MiB | sanitized, 0.03s, 19.7 MiB |
 | gif-animated-50 | 14.35 | 14.35 | sanitized, 0.09s, 47.1 MiB | sanitized, 0.09s, 47.1 MiB |
-| svg-1mb | 1.00 | 0.75 | sanitized, 0.05s, 8.0 MiB | sanitized, 0.05s, 8.0 MiB |
+| svg-1mb | 1.00 | 0.75 | sanitized, 0.04s, 8.0 MiB | sanitized, 0.04s, 8.0 MiB |
 
 An upload takes about twice as long with EWWW active (jpeg-24mp 0.43 s against 0.20 s) and peak memory is the same, as before.
 
@@ -115,20 +119,20 @@ An upload takes about twice as long with EWWW active (jpeg-24mp 0.43 s against 0
 |---|---:|---:|---|---|
 | jpeg-2mp | 0.58 | 0.58 | sanitized, 0.02s, 8.0 MiB | sanitized, 0.02s, 8.0 MiB |
 | jpeg-12mp | 3.45 | 3.45 | sanitized, 0.10s, 28.2 MiB | sanitized, 0.10s, 28.2 MiB |
-| jpeg-24mp | 6.92 | 6.91 | sanitized, 0.20s, 52.5 MiB | sanitized, 0.20s, 52.5 MiB |
+| jpeg-24mp | 6.92 | 6.91 | sanitized, 0.20s, 52.5 MiB | sanitized, 0.21s, 52.5 MiB |
 | png-4mp | 0.39 | 0.39 | sanitized, 0.00s, 4.0 MiB | sanitized, 0.00s, 4.0 MiB |
 | png-20mp | 1.90 | 1.90 | sanitized, 0.01s, 10.0 MiB | sanitized, 0.01s, 10.0 MiB |
-| png-12mp-photo | 18.35 | 18.35 | sanitized, 0.11s, 59.1 MiB | sanitized, 0.12s, 59.1 MiB |
+| png-12mp-photo | 18.35 | 18.35 | sanitized, 0.11s, 59.1 MiB | sanitized, 0.11s, 59.1 MiB |
 | webp-12mp | 2.61 | 2.61 | sanitized, 0.02s, 19.7 MiB | sanitized, 0.02s, 19.7 MiB |
-| gif-animated-50 | 14.35 | 14.35 | sanitized, 0.09s, 47.1 MiB | sanitized, 0.09s, 47.1 MiB |
-| svg-1mb | 1.00 | 0.75 | sanitized, 0.05s, 8.0 MiB | sanitized, 0.04s, 8.0 MiB |
+| gif-animated-50 | 14.35 | 14.35 | sanitized, 0.10s, 47.1 MiB | sanitized, 0.08s, 47.1 MiB |
+| svg-1mb | 1.00 | 0.75 | sanitized, 0.04s, 8.0 MiB | sanitized, 0.04s, 8.0 MiB |
 | docx-1mb | 0.85 | 0.85 | sanitized, 0.01s, 6.0 MiB | sanitized, 0.01s, 6.0 MiB |
-| docx-20mb | 19.40 | 19.40 | too_large (memory), 0.03s, 42.8 MiB | sanitized, 0.15s, 62.2 MiB |
+| docx-20mb | 19.40 | 19.40 | too_large (memory), 0.04s, 42.8 MiB | sanitized, 0.15s, 62.2 MiB |
 | xlsx-1mb | 0.98 | 0.98 | sanitized, 0.01s, 6.0 MiB | sanitized, 0.01s, 6.0 MiB |
-| xlsx-20mb | 19.05 | 19.05 | too_large (memory), 0.04s, 42.1 MiB | sanitized, 0.15s, 61.2 MiB |
+| xlsx-20mb | 19.05 | 19.05 | too_large (memory), 0.03s, 42.1 MiB | sanitized, 0.16s, 61.2 MiB |
 | pptx-1mb | 0.84 | 0.84 | sanitized, 0.01s, 6.0 MiB | sanitized, 0.01s, 6.0 MiB |
-| pptx-20mb | 19.43 | 19.43 | too_large (memory), 0.05s, 42.9 MiB | sanitized, 0.20s, 62.3 MiB |
-| mp4-10mb | 10.05 | 10.05 | sanitized, 0.17s, 44.2 MiB | sanitized, 0.17s, 44.2 MiB |
+| pptx-20mb | 19.43 | 19.43 | too_large (memory), 0.03s, 42.9 MiB | sanitized, 0.15s, 62.3 MiB |
+| mp4-10mb | 10.05 | 10.05 | sanitized, 0.19s, 44.2 MiB | sanitized, 0.18s, 44.2 MiB |
 | mp4-100mb | 96.89 | 96.89 | too_large (memory), 0.00s, 4.0 MiB | too_large (memory), 0.00s, 4.0 MiB |
 
 ### Corpus fixtures (PDF)
@@ -141,25 +145,40 @@ The same two directories of real PDFs as before (set A with 44 files and set B w
 
 - Set A at 128M: 44 files, input p50/p90/max 0.20/1.07/5.06 MiB, time p50/p90/max 0.01/0.15/1.34 s, peak p50/p90/max 4.0/6.0/27.4 MiB. Outcomes: flagged (encrypted) 2, flagged (signed) 2, sanitized 40.
 - Set A at 256M: 44 files, input p50/p90/max 0.20/1.07/5.06 MiB, time p50/p90/max 0.01/0.15/1.36 s, peak p50/p90/max 4.0/6.0/27.4 MiB. Outcomes: flagged (encrypted) 2, flagged (signed) 2, sanitized 40.
-- Set B at 128M: 60 files, input p50/p90/max 0.31/2.32/12.30 MiB, time p50/p90/max 0.02/0.12/0.66 s, peak p50/p90/max 4.0/10.8/24.3 MiB. Outcomes: sanitized 60.
-- Set B at 256M: 60 files, input p50/p90/max 0.31/2.32/12.30 MiB, time p50/p90/max 0.02/0.13/0.67 s, peak p50/p90/max 4.0/10.8/29.0 MiB. Outcomes: sanitized 60.
+- Set B at 128M: 60 files, input p50/p90/max 0.31/2.32/12.30 MiB, time p50/p90/max 0.02/0.11/0.68 s, peak p50/p90/max 4.0/10.1/24.3 MiB. Outcomes: sanitized 60.
+- Set B at 256M: 60 files, input p50/p90/max 0.31/2.32/12.30 MiB, time p50/p90/max 0.02/0.11/0.68 s, peak p50/p90/max 4.0/10.1/24.3 MiB. Outcomes: sanitized 60.
 
 By file size (maximum per bucket):
 
 | Set | Limit | Size | Files | Max time s | Max peak MiB |
 |---|---|---|---:|---:|---:|
-| A | 128M | under 1 MiB | 38 | 0.42 | 12.0 |
+| A | 128M | under 1 MiB | 38 | 0.41 | 12.0 |
 | A | 128M | 1 to 5 MiB | 5 | 1.34 | 27.4 |
 | A | 128M | 5 to 20 MiB | 1 | 0.00 | 4.0 |
-| B | 128M | under 1 MiB | 48 | 0.16 | 6.0 |
-| B | 128M | 1 to 5 MiB | 8 | 0.66 | 16.0 |
-| B | 128M | 5 to 20 MiB | 4 | 0.57 | 24.3 |
-| A | 256M | under 1 MiB | 38 | 0.42 | 12.0 |
+| B | 128M | under 1 MiB | 48 | 0.15 | 6.0 |
+| B | 128M | 1 to 5 MiB | 8 | 0.68 | 16.0 |
+| B | 128M | 5 to 20 MiB | 4 | 0.49 | 24.3 |
+| A | 256M | under 1 MiB | 38 | 0.43 | 12.0 |
 | A | 256M | 1 to 5 MiB | 5 | 1.36 | 27.4 |
 | A | 256M | 5 to 20 MiB | 1 | 0.00 | 4.0 |
-| B | 256M | under 1 MiB | 48 | 0.15 | 6.0 |
-| B | 256M | 1 to 5 MiB | 8 | 0.67 | 16.0 |
-| B | 256M | 5 to 20 MiB | 4 | 0.57 | 29.0 |
+| B | 256M | under 1 MiB | 48 | 0.16 | 6.0 |
+| B | 256M | 1 to 5 MiB | 8 | 0.68 | 16.0 |
+| B | 256M | 5 to 20 MiB | 4 | 0.48 | 24.3 |
+
+### PDFs that are one large JPEG
+
+A PDF that is nearly all one JPEG costs the most memory for its size, because the writer reads the image, strips it into a new string, and appends it to the output. A review found that such a file passed the budget of three file sizes and then ran out of memory: a 34 MiB image at 128M and a 75 MiB one at 256M. Nothing was recorded, so the file stayed public. The verifier now reads images in chunks and the largest image is budgeted before the rewrite (file size times three, plus twice the image). The inputs are `pdf-onejpeg-<size>mb`, from `tests/bench/generate.php`: one page, one JPEG that is almost the whole file, with EXIF, XMP and IPTC.
+
+| Case | File MiB | 128M: outcome, time, peak | 256M: outcome, time, peak |
+|---|---:|---|---|
+| pdf-onejpeg-20mb | 20.02 | sanitized, 0.28s, 84.1 MiB | sanitized, 0.27s, 84.1 MiB |
+| pdf-onejpeg-34mb | 34.04 | too_large (image size), 0.00s | sanitized, 0.47s, 140.2 MiB |
+| pdf-onejpeg-60mb | 59.99 | too_large (memory), 0.00s | too_large (image size), 0.00s |
+| pdf-onejpeg-75mb | 75.06 | too_large (memory), 0.00s | too_large (image size), 0.00s |
+
+Every case is sanitized or `too_large`; none runs out of memory. The peak of a cleaned file is 4.1 times the file (84.1 MiB for 20 MiB, 140.2 MiB for 34 MiB). The extra copy comes from `strip_jpeg_metadata()`: when the image has an allowlisted XMP value, such as a title or copyright, it rebuilds the output with `substr()` and a concatenation after the scans are copied, so the raw bytes, the output, and two temporary copies are in memory together. A JPEG with no allowed fields peaks at 3.1 times the file. The verifier adds nothing to the peak now. The budget (five times the file for such a file) holds with about 20 percent to spare in the worst case.
+
+The budget costs a multi-image PDF memory it does not need: `pdf-images-35mb` has images of several MiB each and peaked at 47.8 MiB when it ran at 128M before, but its largest image makes it `too_large` there now. The extra copies are one image at a time, so a bound such as the file size plus three times the largest image would fit it.
 
 ### PDF byte ceilings, before and after
 

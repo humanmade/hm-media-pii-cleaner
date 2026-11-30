@@ -142,6 +142,7 @@ function hm_bench_outcome( array $row ) : array {
 		return [
 			'too_large',
 			match ( true ) {
+				str_contains( $detail, 'PDF has a JPEG image' ) => 'image size',
 				str_contains( $detail, 'PDF has ' ) => 'object count',
 				str_contains( $detail, 'configured maximum' ) => 'configured maximum',
 				default => 'memory',
