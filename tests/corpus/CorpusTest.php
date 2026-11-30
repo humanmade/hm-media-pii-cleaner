@@ -299,18 +299,13 @@ final class CorpusTest extends TestCase {
 
 	#[DataProvider( 'metadata_files' )]
 	public function test_the_metadata_check_judges_the_file_itself( string $file, ?string $reason ) : void {
-		$dir = self::$scratch . '/' . bin2hex( random_bytes( 4 ) );
-		mkdir( $dir . '/streams', 0777, true );
-
-		$problems = Metadata::problems( __DIR__ . '/fixtures/harness/' . $file, $dir . '/streams' );
+		$problems = Metadata::problems( __DIR__ . '/fixtures/harness/' . $file );
 
 		if ( null === $reason ) {
 			$this->assertSame( [], $problems );
 		} else {
 			$this->assertNotSame( [], array_filter( $problems, static fn( string $problem ) : bool => str_contains( $problem, $reason ) ), implode( "\n", $problems ) );
 		}
-
-		self::remove_directory( $dir );
 	}
 
 	/**
@@ -617,12 +612,9 @@ final class CorpusTest extends TestCase {
 		}
 
 		// The /Info dictionary and every XMP packet, read by qpdf and judged without exiftool.
-		$streams = $copy . '.streams';
-		mkdir( $streams, 0777 );
-		foreach ( Metadata::problems( $copy, $streams ) as $problem ) {
+		foreach ( Metadata::problems( $copy ) as $problem ) {
 			$failures[] = "Metadata: $problem";
 		}
-		rmdir( $streams );
 
 		// exiftool is a second opinion. It reads the QDF view: it can't read every encoding of the output itself.
 		$tags = $qdf_ready ? Tools::exiftool( $qdf ) : null;

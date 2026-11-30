@@ -37,13 +37,11 @@ class Metadata {
 	 * is well-formed and holds only allowed properties, and the catalog's /Metadata was among them.
 	 * The messages name keys and properties, never their values.
 	 *
-	 * @param string $file    The PDF.
-	 * @param string $workdir An empty directory to write decoded streams to; it is emptied afterwards.
+	 * @param string $file The PDF.
 	 * @return string[]
 	 */
-	public static function problems( string $file, string $workdir ) : array {
-		$prefix = $workdir . '/stream';
-		$result = Tools::run( [ 'qpdf', '--json=2', '--json-key=qpdf', '--json-stream-data=file', '--json-stream-prefix=' . $prefix, $file ] );
+	public static function problems( string $file ) : array {
+		$result = Tools::run( [ 'qpdf', '--json=2', '--json-key=qpdf', '--json-stream-data=inline', $file ] );
 		$json   = in_array( $result['exit'], [ 0, 3 ], true ) ? json_decode( $result['stdout'], true ) : null;
 		$objects = $json['qpdf'][1] ?? null;
 
@@ -71,10 +69,6 @@ class Metadata {
 			if ( ! in_array( $reference, $found, true ) ) {
 				$problems[] = "A /Metadata entry points at $reference, which is not an XMP stream that could be read and checked.";
 			}
-		}
-
-		foreach ( glob( $prefix . '*' ) ?: [] as $stream ) {
-			unlink( $stream );
 		}
 
 		return $problems;
@@ -144,20 +138,20 @@ class Metadata {
 			}
 
 			$reference = substr( (string) $key, 4 );
-			$data      = $stream['datafile'] ?? null;
+			$data      = is_string( $stream['data'] ?? null ) ? base64_decode( $stream['data'], true ) : false;
 			$typed     = '/Metadata' === ( $stream['dict']['/Type'] ?? null );
 
-			if ( ! is_string( $data ) || ! is_file( $data ) || ( ! $typed && ! isset( $linked[ $reference ] ) && ! self::looks_like_xmp( $data ) ) ) {
+			if ( false === $data || ( ! $typed && ! isset( $linked[ $reference ] ) && ! self::looks_like_xmp( $data ) ) ) {
 				continue;
 			}
 
-			if ( filesize( $data ) > self::MAX_PACKET ) {
+			if ( strlen( $data ) > self::MAX_PACKET ) {
 				$problems[] = "The XMP stream $reference is too large to check.";
 				continue;
 			}
 
 			$found[] = $reference;
-			foreach ( self::packet_problems( (string) file_get_contents( $data ) ) as $problem ) {
+			foreach ( self::packet_problems( $data ) as $problem ) {
 				$problems[] = "XMP stream $reference: $problem";
 			}
 		}
@@ -170,32 +164,13 @@ class Metadata {
 	 * XMP start tag or a packet instruction, in UTF-8 or UTF-16 with either byte order, with or
 	 * without a byte order mark and whatever the prefixes.
 	 */
-	private static function looks_like_xmp( string $file ) : bool {
-		$needles = [];
+	private static function looks_like_xmp( string $data ) : bool {
 		foreach ( [ 'adobe:ns:meta/', self::RDF_NS, '<?xpacket', '<x:xmpmeta', '<rdf:RDF' ] as $word ) {
-			array_push( $needles, $word, mb_convert_encoding( $word, 'UTF-16LE', 'UTF-8' ), mb_convert_encoding( $word, 'UTF-16BE', 'UTF-8' ) );
-		}
-
-		$overlap = max( array_map( 'strlen', $needles ) );
-		$handle  = fopen( $file, 'rb' );
-		$carry   = '';
-
-		while ( false !== $handle && ! feof( $handle ) ) {
-			$text = $carry . (string) fread( $handle, 1048576 );
-
-			foreach ( $needles as $needle ) {
-				if ( str_contains( $text, $needle ) ) {
-					fclose( $handle );
-
+			foreach ( [ $word, mb_convert_encoding( $word, 'UTF-16LE', 'UTF-8' ), mb_convert_encoding( $word, 'UTF-16BE', 'UTF-8' ) ] as $needle ) {
+				if ( str_contains( $data, $needle ) ) {
 					return true;
 				}
 			}
-
-			$carry = substr( $text, -$overlap );
-		}
-
-		if ( false !== $handle ) {
-			fclose( $handle );
 		}
 
 		return false;
