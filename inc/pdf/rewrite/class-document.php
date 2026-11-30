@@ -45,6 +45,11 @@ final class Document {
 	private const CONTAINER_BUDGET = 67108864;
 
 	/**
+	 * Size an in-memory copy may reach before PHP moves it to a temporary file.
+	 */
+	private const MEMORY_COPY = 8388608;
+
+	/**
 	 * Trailer keys that belong to a cross-reference stream's own dictionary.
 	 */
 	private const XREF_STREAM_KEYS = [ 'Type', 'W', 'Index', 'Filter', 'DecodeParms', 'Length', 'Prev', 'XRefStm', 'DL' ];
@@ -162,6 +167,31 @@ final class Document {
 			throw new Exception( Exception::UNREADABLE, 'PDF file could not be opened.' );
 		}
 
+		return self::from_stream( $handle );
+	}
+
+	/**
+	 * Read a PDF held in memory.
+	 *
+	 * @param string $bytes The whole file.
+	 * @return self
+	 * @throws Exception When the cross-reference data is unusable.
+	 */
+	public static function from_string( string $bytes ) : self {
+		$handle = fopen( 'php://temp/maxmemory:' . self::MEMORY_COPY, 'r+b' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+		fwrite( $handle, $bytes ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+
+		return self::from_stream( $handle );
+	}
+
+	/**
+	 * Read a PDF from a seekable stream, which the document then owns.
+	 *
+	 * @param resource $handle Stream.
+	 * @return self
+	 * @throws Exception When the cross-reference data is unusable.
+	 */
+	private static function from_stream( $handle ) : self {
 		try {
 			$document = new self( new Parser( new StreamReader( $handle, true ) ) );
 			$document->load();
@@ -894,6 +924,64 @@ final class Document {
 	}
 
 	/**
+	 * Every object reachable from the trailer, each parsed once.
+	 *
+	 * Objects come in the order they are found, with the catalog first. A stream
+	 * is yielded as a PdfStream, with its body left in the file.
+	 *
+	 * @return \Generator<int, PdfType> Source object number => value.
+	 * @throws Exception When an object can't be read.
+	 */
+	public function reachable() : \Generator {
+		$seen  = [];
+		$queue = [];
+		foreach ( $this->trailer as $entry ) {
+			foreach ( self::descendants( $entry ) as $value ) {
+				if ( $value instanceof PdfIndirectObjectReference ) {
+					$queue[] = $value;
+				}
+			}
+		}
+
+		for ( $position = 0; $position < count( $queue ); $position++ ) {
+			$number = $queue[ $position ]->value;
+			if ( isset( $seen[ $number ] ) || ! $this->has( $number ) || $this->generation( $number ) !== $queue[ $position ]->generationNumber ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- FPDI property.
+				continue;
+			}
+			$seen[ $number ] = true;
+
+			$value = $this->get( $number );
+			yield $number => $value;
+
+			foreach ( self::descendants( $value ) as $inner ) {
+				if ( $inner instanceof PdfIndirectObjectReference ) {
+					$queue[] = $inner;
+				}
+			}
+		}
+	}
+
+	/**
+	 * A value and every value nested inside it, without recursion.
+	 *
+	 * A stream counts as its dictionary. References are not followed.
+	 *
+	 * @param PdfType $value Value.
+	 * @return \Generator<int, PdfType>
+	 */
+	public static function descendants( PdfType $value ) : \Generator {
+		$pending = [ $value instanceof PdfStream ? $value->value : $value ];
+		while ( [] !== $pending ) {
+			$current = array_pop( $pending );
+			yield $current;
+
+			if ( $current instanceof PdfDictionary || $current instanceof PdfArray ) {
+				array_push( $pending, ...array_values( $current->value ) );
+			}
+		}
+	}
+
+	/**
 	 * Look for signatures: the AcroForm's /SigFlags, then any /ByteRange.
 	 *
 	 * @return bool
@@ -908,36 +996,10 @@ final class Document {
 			}
 		}
 
-		$seen  = [];
-		$queue = [];
-		foreach ( $this->trailer as $entry ) {
-			if ( $entry instanceof PdfIndirectObjectReference ) {
-				$queue[] = $entry->value;
-			}
-		}
-
-		while ( [] !== $queue ) {
-			$number = array_pop( $queue );
-			if ( isset( $seen[ $number ] ) ) {
-				continue;
-			}
-			$seen[ $number ] = true;
-
-			$value = $this->read_object( $number );
-
-			// Walk the value's arrays and dictionaries without recursing.
-			$pending = [ $value instanceof PdfStream ? $value->value : $value ];
-			while ( [] !== $pending ) {
-				$current = array_pop( $pending );
-				if ( $current instanceof PdfIndirectObjectReference ) {
-					$queue[] = $current->value;
-				} elseif ( $current instanceof PdfDictionary ) {
-					if ( ( $current->value['ByteRange'] ?? null ) instanceof PdfArray ) {
-						return true;
-					}
-					array_push( $pending, ...array_values( $current->value ) );
-				} elseif ( $current instanceof PdfArray ) {
-					array_push( $pending, ...array_values( $current->value ) );
+		foreach ( $this->reachable() as $value ) {
+			foreach ( self::descendants( $value ) as $inner ) {
+				if ( $inner instanceof PdfDictionary && ( $inner->value['ByteRange'] ?? null ) instanceof PdfArray ) {
+					return true;
 				}
 			}
 		}

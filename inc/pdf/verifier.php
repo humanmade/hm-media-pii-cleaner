@@ -1,9 +1,9 @@
 <?php
 /**
- * Mandatory verification gate for sanitized PDFs. A file is only ever
- * treated as "sanitized" if it passes every check here — never inferred from
- * the absence of expected byte patterns alone (a corrupt/truncated output
- * would also show "no metadata strings found").
+ * Mandatory verification gate for cleaned PDFs. A file is only treated as
+ * sanitized if the output, read back from its own bytes, passes every check
+ * here: nothing is inferred from the absence of byte patterns, which a
+ * corrupt or truncated output would also show.
  *
  * @package HM\MediaPiiCleaner
  */
@@ -11,121 +11,159 @@
 namespace HM\MediaPiiCleaner\Pdf;
 
 use HM\MediaPiiCleaner\Fields;
+use HM\MediaPiiCleaner\Pdf\Rewrite\Document;
+use HM\MediaPiiCleaner\Pdf\Rewrite\Exception;
+use HM\MediaPiiCleaner\XmpFilter;
+use setasign\Fpdi\PdfParser\Type\PdfArray;
+use setasign\Fpdi\PdfParser\Type\PdfDictionary;
+use setasign\Fpdi\PdfParser\Type\PdfIndirectObjectReference;
+use setasign\Fpdi\PdfParser\Type\PdfStream;
 
 /**
- * Namespace/field tokens unique to real authoring-tool XMP metadata — never
- * present in this plugin's own filtered/empty XMP replacement (see
- * XmpFilter\filter_xmp_packet(), which only ever keeps the documented
- * dc:/xmp:/xmpMM: allowlist) or in the sanitized Info dictionary, and not
- * the kind of text that occurs in ordinary (compressed) page content by
- * coincidence.
+ * Dictionary entries that must not be reachable in a cleaned PDF.
  */
-const RESIDUAL_METADATA_TOKENS = [
-	'illustrator:',
-	'photoshop:',
-	'xmpMM:DocumentID',
-	'xmpMM:InstanceID',
-	'pdfx:CreatorVersion',
-	'dc:creator',
-];
+const FORBIDDEN_KEYS = [ 'JavaScript', 'EmbeddedFiles', 'PieceInfo', 'XFA', 'AA', 'AF' ];
 
 /**
- * Verify a Stage 1 + Stage 2 sanitized PDF before it's trusted as clean.
+ * Verify the bytes of a cleaned PDF before it is trusted as clean.
  *
- * @param string $source_path       Path to the original (pre-sanitization) PDF.
- * @param string $stage1_data       Stage 1 (FPDI rebuild) output bytes.
- * @param string $final_data        Stage 2 (metadata-stream-stripped) output bytes.
+ * @param Document $source Source document, for its page count.
+ * @param string   $output Bytes of the cleaned PDF.
  * @return array{ok: bool, reason: string}
  */
-function verify( string $source_path, string $stage1_data, string $final_data ) : array {
-	if ( '' === $final_data || '%PDF-' !== substr( $final_data, 0, 5 ) ) {
-		return fail( 'Output is empty or missing the %PDF- header (possible corruption).' );
-	}
-
-	if ( strlen( $final_data ) !== strlen( $stage1_data ) ) {
-		// Stage 2 only ever does same-length in-place patches — any length
-		// change means something unexpected happened.
-		return fail( 'Stage 2 output length does not match Stage 1 output length.' );
-	}
-
-	// Residual checks follow the active allowlist: a property a developer has
-	// allowed through the hm_media_pii_cleaner_allowed_fields filter is
-	// expected in the output and must not flag (and quarantine) the file.
-	$fields         = Fields\get_fields();
-	$xmp_properties = Fields\xmp_properties( $fields );
-	$info_keys      = Fields\pdf_info_keys( $fields );
-
-	if ( ! is_xmp_token_allowed( 'xmp:CreatorTool', $xmp_properties )
-		&& preg_match( '/<xmp:CreatorTool>(?!<\/xmp:CreatorTool>)/', $final_data )
-	) {
-		return fail( 'Residual xmp:CreatorTool value found.' );
-	}
-
-	// Allowed /Info keys are passed through from the source document.
-	// Producer is never populated by this pipeline and never allowed, so any
-	// non-empty value there means something leaked through unexpectedly.
-	foreach ( [ 'Author', 'Subject', 'Keywords', 'Producer' ] as $info_key ) {
-		if ( ! in_array( $info_key, $info_keys, true ) && preg_match( '/\/' . $info_key . '\s*\((?!\))/', $final_data ) ) {
-			return fail( 'Residual non-empty Info dictionary field found.' );
-		}
-	}
-
-	foreach ( RESIDUAL_METADATA_TOKENS as $token ) {
-		if ( is_xmp_token_allowed( $token, $xmp_properties ) ) {
-			continue;
-		}
-		if ( false !== strpos( $final_data, $token ) ) {
-			return fail( "Residual metadata token found: $token" );
-		}
-	}
-
+function verify( Document $source, string $output ) : array {
 	try {
-		$source_pages = count_pages( $source_path );
-	} catch ( \RuntimeException $e ) {
-		return fail( 'Could not re-count source page count: ' . $e->getMessage() );
+		$document = Document::from_string( $output );
+		$problem  = verify_document( $document );
+
+		if ( null === $problem ) {
+			$source_pages = count_pages( $source );
+			$output_pages = count_pages( $document );
+			if ( null === $source_pages || null === $output_pages ) {
+				$problem = 'The page tree loops, so its pages cannot be counted.';
+			} elseif ( $source_pages !== $output_pages ) {
+				$problem = "Page count mismatch: source had $source_pages, output has $output_pages.";
+			}
+		}
+	} catch ( Exception $e ) {
+		return fail( 'Cleaned output could not be read back (' . $e->get_reason() . ').' );
 	}
 
-	$tmp_path = wp_tempnam( 'hm-media-pii-cleaner-verify.pdf' );
-	file_put_contents( $tmp_path, $final_data ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-
-	try {
-		$output_pages = count_pages( $tmp_path );
-	} catch ( \RuntimeException $e ) {
-		wp_delete_file( $tmp_path );
-		return fail( 'Sanitized output does not re-parse as a valid PDF: ' . $e->getMessage() );
-	}
-
-	wp_delete_file( $tmp_path );
-
-	if ( $source_pages !== $output_pages ) {
-		return fail( "Page count mismatch: source had $source_pages, output has $output_pages." );
-	}
-
-	return [
+	return null === $problem ? [
 		'ok'     => true,
 		'reason' => '',
-	];
+	] : fail( $problem );
 }
 
 /**
- * Is a residual-token check covered by an allowed XMP property? A token is
- * either a whole prefix ("photoshop:") or a qualified name ("dc:creator"),
- * matched against the prefix each allowed property is written with.
+ * Check a cleaned document for anything the cleaning should have removed.
  *
- * @param string $token          Residual token.
- * @param array  $xmp_properties Allowed [namespace, local name, prefix] list.
- * @return bool
+ * @param Document $document Cleaned document, read back from its bytes.
+ * @return string|null The problem found, or null if there is none.
+ * @throws Exception When an object can't be read.
  */
-function is_xmp_token_allowed( string $token, array $xmp_properties ) : bool {
-	[ $token_prefix, $token_local ] = array_pad( explode( ':', $token, 2 ), 2, '' );
+function verify_document( Document $document ) : ?string {
+	if ( $document->is_encrypted() ) {
+		return 'Output is encrypted.';
+	}
+	if ( 1 !== $document->get_section_count() ) {
+		return 'Output has more than one revision.';
+	}
 
-	foreach ( $xmp_properties as [ , $local_name, $prefix ] ) {
-		if ( $prefix === $token_prefix && ( '' === $token_local || $local_name === $token_local ) ) {
-			return true;
+	$info = $document->resolve( $document->get_trailer()->value['Info'] ?? null );
+	if ( $info instanceof PdfDictionary && [] !== array_diff( array_keys( $info->value ), Fields\pdf_info_keys() ) ) {
+		return 'Output Info dictionary has entries that are not allowed.';
+	}
+
+	foreach ( $document->reachable() as $value ) {
+		if ( $value instanceof PdfStream && 'Metadata' === Document::name_of( $document->resolve( $value->value->value['Type'] ?? null ) ) && ! is_filtered_xmp( $document, $value ) ) {
+			return 'Output has an XMP stream that is not in its filtered form.';
+		}
+
+		foreach ( Document::descendants( $value ) as $inner ) {
+			if ( ! $inner instanceof PdfDictionary ) {
+				continue;
+			}
+			$forbidden = array_intersect( FORBIDDEN_KEYS, array_keys( $inner->value ) );
+			if ( [] !== $forbidden ) {
+				return 'Output still has a /' . reset( $forbidden ) . ' entry.';
+			}
+			if ( 'JavaScript' === Document::name_of( $inner->value['S'] ?? null ) ) {
+				return 'Output still has a JavaScript action.';
+			}
 		}
 	}
 
-	return false;
+	return null;
+}
+
+/**
+ * Whether an XMP stream equals its own filtered form.
+ *
+ * @param Document  $document Document the stream belongs to.
+ * @param PdfStream $stream   The /Type /Metadata stream.
+ * @return bool
+ */
+function is_filtered_xmp( Document $document, PdfStream $stream ) : bool {
+	try {
+		$xmp = $document->decode( $stream );
+
+		return XmpFilter\filter_xmp_packet( $xmp ) === $xmp;
+	} catch ( \RuntimeException $e ) {
+		return false;
+	}
+}
+
+/**
+ * Count the pages in a document's page tree.
+ *
+ * @param Document $document Document.
+ * @return int|null The number of pages, or null if the page tree loops.
+ * @throws Exception When a page tree node can't be read.
+ */
+function count_pages( Document $document ) : ?int {
+	$catalog = $document->get( $document->get_trailer()->value['Root']->value );
+	$stack   = $catalog instanceof PdfDictionary ? [ [ $catalog->value['Pages'] ?? null, false ] ] : [];
+	$active  = [];
+	$seen    = [];
+	$pages   = 0;
+
+	while ( [] !== $stack ) {
+		[ $reference, $leaving ] = array_pop( $stack );
+		$id                      = $reference instanceof PdfIndirectObjectReference ? $reference->value : null;
+
+		if ( $leaving ) {
+			unset( $active[ $id ] );
+			continue;
+		}
+		if ( null !== $id ) {
+			if ( isset( $active[ $id ] ) ) {
+				return null;
+			}
+			if ( isset( $seen[ $id ] ) ) {
+				continue;
+			}
+			$seen[ $id ]   = true;
+			$active[ $id ] = true;
+			$stack[]       = [ $reference, true ];
+		}
+
+		$node = $document->resolve( $reference );
+		if ( ! $node instanceof PdfDictionary ) {
+			continue;
+		}
+
+		$kids = $document->resolve( $node->value['Kids'] ?? null );
+		if ( $kids instanceof PdfArray ) {
+			foreach ( $kids->value as $kid ) {
+				$stack[] = [ $kid, false ];
+			}
+		} else {
+			++$pages;
+		}
+	}
+
+	return $pages;
 }
 
 /**

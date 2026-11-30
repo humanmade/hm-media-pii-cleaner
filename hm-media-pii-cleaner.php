@@ -22,8 +22,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-// Load bundled dependencies (FPDI) unless the site's Composer autoloader already provides them.
-if ( ! class_exists( \setasign\Fpdi\Fpdi::class ) && is_readable( __DIR__ . '/vendor/autoload.php' ) ) {
+// Load bundled dependencies (FPDI's parser) unless the site's Composer autoloader already provides them.
+if ( ! class_exists( \setasign\Fpdi\PdfParser\PdfParser::class ) && is_readable( __DIR__ . '/vendor/autoload.php' ) ) {
 	require_once __DIR__ . '/vendor/autoload.php';
 }
 
@@ -43,8 +43,15 @@ require_once __DIR__ . '/inc/images/svg-sanitizer.php';
 require_once __DIR__ . '/inc/images/png-sanitizer.php';
 require_once __DIR__ . '/inc/images/webp-sanitizer.php';
 require_once __DIR__ . '/inc/images/jpeg-sanitizer.php';
-require_once __DIR__ . '/inc/pdf/rebuilder.php';
-require_once __DIR__ . '/inc/pdf/metadata-stripper.php';
+// The PDF rewrite classes extend FPDI's parser, so they load only where FPDI is available.
+if ( class_exists( \setasign\Fpdi\PdfParser\PdfParser::class ) ) {
+	require_once __DIR__ . '/inc/pdf/rewrite/class-exception.php';
+	require_once __DIR__ . '/inc/pdf/rewrite/class-parser.php';
+	require_once __DIR__ . '/inc/pdf/rewrite/class-document.php';
+	require_once __DIR__ . '/inc/pdf/rewrite/class-writer.php';
+	require_once __DIR__ . '/inc/pdf/rewrite/class-policy.php';
+	require_once __DIR__ . '/inc/pdf/rewrite/classify.php';
+}
 require_once __DIR__ . '/inc/pdf/verifier.php';
 require_once __DIR__ . '/inc/pdf/bootstrap.php';
 require_once __DIR__ . '/inc/video/sanitizer.php';
