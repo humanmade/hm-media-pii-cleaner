@@ -554,6 +554,48 @@ class StorageClientBackedTest extends TestCase {
 		$this->assertSame( [], $this->s3_command_names(), 'Nothing is sent.' );
 	}
 
+	public function test_a_handler_made_fresh_by_the_filter_each_time_still_copies_and_moves_within_its_own_class() : void {
+		$directory = sys_get_temp_dir() . '/hmpc-custom-' . bin2hex( random_bytes( 6 ) );
+		mkdir( $directory );
+		DirectoryStreamWrapper::register( 'hmpcx', $directory );
+		Filters\expectApplied( 'hm_media_pii_cleaner_storage_handlers' )->andReturnUsing(
+			static function ( array $defaults ) : array {
+				return array_merge(
+					[
+						new class() extends Handler {
+							public function supports( string $path ) : bool {
+								return str_starts_with( $path, 'hmpcx://' );
+							}
+
+							public function copy_private( string $source, string $destination ) : bool {
+								$GLOBALS['hm_test_own_copies'] = ( $GLOBALS['hm_test_own_copies'] ?? 0 ) + 1;
+
+								return parent::copy_private( $source, $destination );
+							}
+						},
+					],
+					$defaults
+				);
+			}
+		);
+		$GLOBALS['hm_test_own_copies'] = 0;
+		file_put_contents( $directory . '/doc.pdf', 'unsafe bytes' );
+
+		try {
+			$this->assertTrue( Storage\copy_private( 'hmpcx://doc.pdf', 'hmpcx://copy.pdf' ) );
+			$this->assertTrue( Storage\move_private( 'hmpcx://doc.pdf', 'hmpcx://moved.pdf' ) );
+
+			$this->assertSame( 2, $GLOBALS['hm_test_own_copies'], 'One handler class copies both, though every lookup builds a new instance.' );
+			$this->assertSame( 'unsafe bytes', file_get_contents( $directory . '/moved.pdf' ) );
+			$this->assertFileDoesNotExist( $directory . '/doc.pdf' );
+		} finally {
+			unset( $GLOBALS['hm_test_own_copies'] );
+			DirectoryStreamWrapper::unregister( 'hmpcx' );
+			array_map( 'unlink', glob( $directory . '/*' ) ?: [] );
+			rmdir( $directory );
+		}
+	}
+
 	public function test_a_failed_put_into_s3_deletes_nothing() : void {
 		$this->queue_s3( $this->s3_error( 'PutObject', 'AccessDenied', 403 ) );
 

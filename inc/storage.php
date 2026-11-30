@@ -248,7 +248,7 @@ function delete( string $path ) : bool {
 /**
  * Copy a file to a destination that is never public, and check the copy.
  *
- * Two paths that share a handler are copied by that handler. Otherwise the
+ * Two paths whose handlers are of the same class are copied by the source's handler. Otherwise the
  * source's handler opens the file for reading and the destination's handler
  * writes it from that stream, so each side uses its own storage's access.
  * Nothing is copied from or to a path whose handler can't trust its storage.
@@ -265,7 +265,7 @@ function copy_private( string $source, string $destination ) : bool {
 		return false;
 	}
 
-	if ( $from === $to ) {
+	if ( get_class( $from ) === get_class( $to ) ) {
 		return $from->copy_private( $source, $destination );
 	}
 
@@ -293,7 +293,7 @@ function copy_private( string $source, string $destination ) : bool {
 /**
  * Move a file to a destination that is never public.
  *
- * Two paths that share a handler are moved by that handler. Any other move
+ * Two paths whose handlers are of the same class are moved by the source's handler. Any other move
  * copies the file, then deletes the source through its own handler once the
  * copy is verified. Nothing is moved from or to a path whose handler can't
  * trust its storage.
@@ -310,7 +310,7 @@ function move_private( string $source, string $destination ) : bool {
 		return false;
 	}
 
-	if ( $from === $to ) {
+	if ( get_class( $from ) === get_class( $to ) ) {
 		return $from->move_private( $source, $destination );
 	}
 
