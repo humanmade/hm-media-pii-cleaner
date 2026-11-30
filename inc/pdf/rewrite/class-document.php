@@ -42,7 +42,7 @@ final class Document {
 	/**
 	 * Decoded object stream bytes kept in memory at most.
 	 */
-	private const CONTAINER_BUDGET = 67108864;
+	private const CONTAINER_BUDGET = 16777216;
 
 	/**
 	 * Size an in-memory copy may reach before PHP moves it to a temporary file.
@@ -114,7 +114,7 @@ final class Document {
 	/**
 	 * Decoded object streams, least recently used first: data and member list.
 	 *
-	 * @var array<int, array{0: string, 1: array<int, array{0: int, 1: int}>}>
+	 * @var array<int, array{0: string, 1: int[]}>
 	 */
 	private array $containers = [];
 
@@ -462,10 +462,15 @@ final class Document {
 
 			[ $kinds, $fields, $trailer ] = $this->read_section( $offset );
 
-			foreach ( $kinds as $number => $kind ) {
-				if ( ! isset( $this->kinds[ $number ] ) ) {
-					$this->kinds[ $number ]  = $kind;
-					$this->fields[ $number ] = $fields[ $number ];
+			if ( [] === $this->kinds ) {
+				$this->kinds  = $kinds;
+				$this->fields = $fields;
+			} else {
+				foreach ( $kinds as $number => $kind ) {
+					if ( ! isset( $this->kinds[ $number ] ) ) {
+						$this->kinds[ $number ]  = $kind;
+						$this->fields[ $number ] = $fields[ $number ];
+					}
 				}
 			}
 			if ( $first ) {
@@ -693,12 +698,12 @@ final class Document {
 	private function read_compressed_object( int $number, int $container, int $index ) : PdfType {
 		[ $data, $members ] = $this->load_container( $container );
 
-		if ( ! isset( $members[ $index + 1 ] ) || $members[ $index ][0] !== $number ) {
+		if ( ! isset( $members[ 2 * $index + 3 ] ) || $members[ 2 * $index ] !== $number ) {
 			throw new Exception( Exception::OBJECT_STREAM, 'PDF object stream disagrees with the cross-reference.' );
 		}
 
-		$start  = $members[ $index ][1];
-		$parser = Parser::from_string( substr( $data, $start, $members[ $index + 1 ][1] - $start ) );
+		$start  = $members[ 2 * $index + 1 ];
+		$parser = Parser::from_string( substr( $data, $start, $members[ 2 * $index + 3 ] - $start ) );
 		$value  = $parser->readValue();
 		if ( ! $value instanceof PdfType || false !== $parser->token() ) {
 			throw new Exception( Exception::OBJECT_STREAM, 'PDF object stream member is malformed.' );
@@ -711,7 +716,7 @@ final class Document {
 	 * Decode an object stream, or take it from the cache.
 	 *
 	 * @param int $container Object number of the object stream.
-	 * @return array{0: string, 1: array<int, array{0: int, 1: int}>} Decoded data, and each member's number and start offset, with an end marker.
+	 * @return array{0: string, 1: int[]} Decoded data, and a flat list of each member's number and start offset, with an end marker.
 	 * @throws Exception When the object stream is invalid.
 	 */
 	private function load_container( int $container ) : array {
@@ -761,9 +766,10 @@ final class Document {
 				throw new Exception( Exception::OBJECT_STREAM, 'PDF object stream header is malformed.' );
 			}
 			$previous  = (int) $offset;
-			$members[] = [ (int) $number, $first + $previous ];
+			$members[] = (int) $number;
+			$members[] = $first + $previous;
 		}
-		$members[] = [ 0, strlen( $data ) ];
+		array_push( $members, 0, strlen( $data ) );
 
 		$this->containers[ $container ] = [ $data, $members ];
 		$this->container_bytes         += strlen( $data );
@@ -934,30 +940,40 @@ final class Document {
 	 */
 	public function reachable() : \Generator {
 		$seen  = [];
-		$queue = [];
+		$queue = new \SplQueue();
 		foreach ( $this->trailer as $entry ) {
-			foreach ( self::descendants( $entry ) as $value ) {
-				if ( $value instanceof PdfIndirectObjectReference ) {
-					$queue[] = $value;
-				}
-			}
+			$this->enqueue_references( $entry, $seen, $queue );
 		}
 
-		for ( $position = 0; $position < count( $queue ); $position++ ) {
-			$number = $queue[ $position ]->value;
-			if ( isset( $seen[ $number ] ) || ! $this->has( $number ) || $this->generation( $number ) !== $queue[ $position ]->generationNumber ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- FPDI property.
-				continue;
-			}
-			$seen[ $number ] = true;
+		while ( ! $queue->isEmpty() ) {
+			$number = $queue->dequeue();
 
 			$value = $this->get( $number );
 			yield $number => $value;
 
-			foreach ( self::descendants( $value ) as $inner ) {
-				if ( $inner instanceof PdfIndirectObjectReference ) {
-					$queue[] = $inner;
-				}
+			$this->enqueue_references( $value, $seen, $queue );
+		}
+	}
+
+	/**
+	 * Queue the objects a value refers to that haven't been queued before.
+	 *
+	 * @param PdfType   $value Value.
+	 * @param array     $seen  Numbers queued so far, by number.
+	 * @param \SplQueue $queue Numbers waiting to be read.
+	 */
+	private function enqueue_references( PdfType $value, array &$seen, \SplQueue $queue ) : void {
+		foreach ( self::descendants( $value ) as $inner ) {
+			if ( ! $inner instanceof PdfIndirectObjectReference ) {
+				continue;
 			}
+
+			$number = $inner->value;
+			if ( isset( $seen[ $number ] ) || ! $this->has( $number ) || $this->generation( $number ) !== $inner->generationNumber ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- FPDI property.
+				continue;
+			}
+			$seen[ $number ] = true;
+			$queue->enqueue( $number );
 		}
 	}
 

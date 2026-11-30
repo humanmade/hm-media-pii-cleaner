@@ -64,7 +64,9 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
 			return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $refusal, false );
 		}
 
-		$output = Rewrite\Writer::write( $document, Rewrite\Policy::overrides( $document ) );
+		$output       = Rewrite\Writer::write( $document, Rewrite\Policy::overrides( $document ) );
+		$source_pages = count_pages( $document );
+		$document     = null;
 		Limits\assert_data_processable( $output, HM_MEDIA_PII_CLEANER_PDF_MIME );
 	} catch ( Rewrite\Exception $e ) {
 		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, refusal_detail( 'unreadable', $e ), false );
@@ -72,7 +74,7 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
 		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, 'PDF rewrite failed: ' . $e->getMessage(), false );
 	}
 
-	$verification = verify( $document, $output );
+	$verification = verify( $source_pages, $output );
 
 	if ( ! $verification['ok'] ) {
 		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $verification['reason'], false );

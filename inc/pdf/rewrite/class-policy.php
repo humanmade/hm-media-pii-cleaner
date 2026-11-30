@@ -76,7 +76,7 @@ final class Policy {
 	private array $keys = [];
 
 	/**
-	 * What each object is, from where it was first found: catalog, names, acroform, threads, thread, annots or any.
+	 * What each object is, from where it was first found: catalog, names, acroform, threads, thread, annots or annot. An object that is none of these has no entry.
 	 *
 	 * @var array<int, string>
 	 */
@@ -282,7 +282,7 @@ final class Policy {
 			return;
 		}
 
-		if ( ! isset( $this->roles[ $number ] ) || ( 'any' === $this->roles[ $number ] && 'any' !== $role ) ) {
+		if ( 'any' !== $role && ! isset( $this->roles[ $number ] ) ) {
 			$this->roles[ $number ] = $role;
 		}
 		if ( ! isset( $this->found[ $number ] ) ) {

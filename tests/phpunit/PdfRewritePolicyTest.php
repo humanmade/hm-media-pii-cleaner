@@ -27,7 +27,7 @@ class PdfRewritePolicyTest extends PdfRewriteTestCase {
 	}
 
 	private function assert_verified( string $source, string $output ) : void {
-		$result = Pdf\verify( Document::open( $this->temp_file( $source ) ), $output );
+		$result = Pdf\verify( Pdf\count_pages( Document::open( $this->temp_file( $source ) ) ), $output );
 
 		$this->assertSame( [ 'ok' => true, 'reason' => '' ], $result );
 	}
@@ -258,7 +258,7 @@ class PdfRewritePolicyTest extends PdfRewriteTestCase {
 		$objects[1] = '<< /Type /Catalog /Pages 2 0 R /Custom << /S /JavaScript /JS (HIDDEN-JS) >> >>';
 		$source     = $this->classic_pdf( $objects );
 
-		$result = Pdf\verify( Document::open( $this->temp_file( $source ) ), $this->clean( $source ) );
+		$result = Pdf\verify( Pdf\count_pages( Document::open( $this->temp_file( $source ) ) ), $this->clean( $source ) );
 
 		$this->assertFalse( $result['ok'] );
 		$this->assertStringContainsString( 'JavaScript', $result['reason'] );
@@ -427,7 +427,7 @@ class PdfRewritePolicyTest extends PdfRewriteTestCase {
 		foreach ( $cases as $reason => $catalog ) {
 			$objects    = $this->page_objects();
 			$objects[1] = $catalog;
-			$result     = Pdf\verify( Document::open( $this->temp_file( $source ) ), $this->classic_pdf( $objects ) );
+			$result     = Pdf\verify( Pdf\count_pages( Document::open( $this->temp_file( $source ) ) ), $this->classic_pdf( $objects ) );
 
 			$this->assertFalse( $result['ok'], $reason );
 			$this->assertStringContainsString( ltrim( $reason, '/' ), $result['reason'] );
@@ -439,7 +439,7 @@ class PdfRewritePolicyTest extends PdfRewriteTestCase {
 		$objects    = $this->page_objects();
 		$objects[6] = '<< /Title (ok) /Author (nope) >>';
 
-		$result = Pdf\verify( Document::open( $this->temp_file( $source ) ), $this->classic_pdf( $objects, [ 'trailer' => '/Info 6 0 R' ] ) );
+		$result = Pdf\verify( Pdf\count_pages( Document::open( $this->temp_file( $source ) ) ), $this->classic_pdf( $objects, [ 'trailer' => '/Info 6 0 R' ] ) );
 
 		$this->assertFalse( $result['ok'] );
 		$this->assertStringContainsString( 'Info', $result['reason'] );
@@ -451,7 +451,7 @@ class PdfRewritePolicyTest extends PdfRewriteTestCase {
 		$objects[1] = '<< /Type /Catalog /Pages 2 0 R /Metadata 6 0 R >>';
 		$objects[6] = $this->stream_body( '/Type /Metadata /Subtype /XML', $this->xmp( '<dc:creator>Someone</dc:creator>' ) );
 
-		$result = Pdf\verify( Document::open( $this->temp_file( $source ) ), $this->classic_pdf( $objects ) );
+		$result = Pdf\verify( Pdf\count_pages( Document::open( $this->temp_file( $source ) ) ), $this->classic_pdf( $objects ) );
 
 		$this->assertFalse( $result['ok'] );
 		$this->assertStringContainsString( 'XMP', $result['reason'] );
@@ -462,18 +462,18 @@ class PdfRewritePolicyTest extends PdfRewriteTestCase {
 		$document = Document::open( $this->temp_file( $source ) );
 
 		$revised = $this->append_revision( $source, [ 5 => '<< /Type /Font /BaseFont /Courier >>' ], 6 );
-		$this->assertStringContainsString( 'revision', Pdf\verify( $document, $revised )['reason'] );
+		$this->assertStringContainsString( 'revision', Pdf\verify( Pdf\count_pages( $document ), $revised )['reason'] );
 
 		$objects    = $this->page_objects();
 		$objects[2] = '<< /Type /Pages /Kids [3 0 R 3 0 R 6 0 R] /Count 2 >>';
 		$objects[6] = $objects[3];
-		$this->assertStringContainsString( 'Page count', Pdf\verify( $document, $this->classic_pdf( $objects ) )['reason'] );
+		$this->assertStringContainsString( 'Page count', Pdf\verify( Pdf\count_pages( $document ), $this->classic_pdf( $objects ) )['reason'] );
 
 		$objects    = $this->page_objects();
 		$objects[2] = '<< /Type /Pages /Kids [2 0 R 3 0 R] /Count 1 >>';
-		$this->assertStringContainsString( 'loops', Pdf\verify( $document, $this->classic_pdf( $objects ) )['reason'] );
+		$this->assertStringContainsString( 'loops', Pdf\verify( Pdf\count_pages( $document ), $this->classic_pdf( $objects ) )['reason'] );
 
-		$this->assertStringContainsString( 'read back', Pdf\verify( $document, 'not a pdf' )['reason'] );
-		$this->assertStringContainsString( 'read back', Pdf\verify( $document, '' )['reason'] );
+		$this->assertStringContainsString( 'read back', Pdf\verify( Pdf\count_pages( $document ), 'not a pdf' )['reason'] );
+		$this->assertStringContainsString( 'read back', Pdf\verify( Pdf\count_pages( $document ), '' )['reason'] );
 	}
 }

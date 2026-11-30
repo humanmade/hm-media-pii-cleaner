@@ -120,11 +120,18 @@ final class Writer {
 	private string $output = '';
 
 	/**
-	 * Cross-reference entry of each new object: type, offset or object stream number, index.
+	 * Cross-reference type of each new object (1 in the file, 2 in an object stream) in the low two bits, and its index in the object stream above.
 	 *
-	 * @var array<int, array{0: int, 1: int, 2: int}>
+	 * @var array<int, int>
 	 */
-	private array $entries = [];
+	private array $kinds = [];
+
+	/**
+	 * Byte offset, or object stream number, of each new object.
+	 *
+	 * @var array<int, int>
+	 */
+	private array $fields = [];
 
 	/**
 	 * Encoded objects waiting to go into the next object stream: number and text.
@@ -244,8 +251,8 @@ final class Writer {
 
 		$text = $this->encode( $value );
 		if ( $this->classic ) {
-			$this->entries[ $number ] = [ 1, strlen( $this->output ), 0 ];
-			$this->output            .= "$number 0 obj\n$text\nendobj\n";
+			$this->record( $number, 1, strlen( $this->output ) );
+			$this->output .= "$number 0 obj\n$text\nendobj\n";
 
 			return;
 		}
@@ -309,8 +316,8 @@ final class Writer {
 		$entries['Length'] = PdfNumeric::create( strlen( $bytes ) );
 
 		// Appended in parts so a large body is not copied into a temporary string first.
-		$this->entries[ $number ] = [ 1, strlen( $this->output ), 0 ];
-		$this->output            .= "$number 0 obj\n" . $this->encode( PdfDictionary::create( $entries ) ) . "\nstream\n";
+		$this->record( $number, 1, strlen( $this->output ) );
+		$this->output .= "$number 0 obj\n" . $this->encode( PdfDictionary::create( $entries ) ) . "\nstream\n";
 		$this->output            .= $bytes;
 		$this->output            .= "\nendstream\nendobj\n";
 	}
@@ -375,28 +382,24 @@ final class Writer {
 		$next = count( $this->queue ) + 1;
 
 		foreach ( $this->containers as $container ) {
-			$this->entries[ $next ] = [ 1, strlen( $this->output ), 0 ];
+			$this->record( $next, 1, strlen( $this->output ) );
 			foreach ( $container['members'] as $index => $member ) {
-				$this->entries[ $member ] = [ 2, $next, $index ];
+				$this->record( $member, 2, $next, $index );
 			}
 
 			$this->output .= "$next 0 obj\n<< /Type /ObjStm /N " . count( $container['members'] ) . ' /First ' . $container['first'] . ' /Filter /FlateDecode /Length ' . strlen( $container['data'] ) . " >>\nstream\n" . $container['data'] . "\nendstream\nendobj\n";
 			++$next;
 		}
 
-		$xref_offset            = strlen( $this->output );
-		$this->entries[ $next ] = [ 1, $xref_offset, 0 ];
-		$size                   = $next + 1;
+		$xref_offset = strlen( $this->output );
+		$this->record( $next, 1, $xref_offset );
+		$size = $next + 1;
 
-		$widest = 1;
-		foreach ( $this->entries as $entry ) {
-			$widest = max( $widest, intdiv( strlen( decbin( $entry[1] ) ) + 7, 8 ) );
-		}
+		$widest = max( 1, intdiv( strlen( decbin( max( $this->fields ) ) ) + 7, 8 ) );
 
 		$rows = pack( 'C', 0 ) . str_repeat( "\x00", $widest ) . pack( 'n', 65535 );
 		for ( $number = 1; $number < $size; $number++ ) {
-			[ $type, $field2, $field3 ] = $this->entries[ $number ];
-			$rows                      .= pack( 'C', $type ) . substr( pack( 'J', $field2 ), 8 - $widest ) . pack( 'n', $field3 );
+			$rows .= pack( 'C', $this->kinds[ $number ] & 3 ) . substr( pack( 'J', $this->fields[ $number ] ), 8 - $widest ) . pack( 'n', $this->kinds[ $number ] >> 2 );
 		}
 		$rows = gzcompress( $rows );
 
@@ -406,7 +409,22 @@ final class Writer {
 			. ( 'null' === $info ? '' : " /Info $info" )
 			. " /ID [<$id> <$id>] /Filter /FlateDecode /Length " . strlen( $rows ) . " >>\nstream\n" . $rows . "\nendstream\nendobj\n";
 
-		return $this->output . "startxref\n$xref_offset\n%%EOF\n";
+		$this->output .= "startxref\n$xref_offset\n%%EOF\n";
+
+		return $this->output;
+	}
+
+	/**
+	 * Note where an object is for the cross-reference.
+	 *
+	 * @param int $number Object number.
+	 * @param int $type   1 for an object in the file, 2 for one in an object stream.
+	 * @param int $field  Byte offset, or the number of the object stream.
+	 * @param int $index  Position in the object stream.
+	 */
+	private function record( int $number, int $type, int $field, int $index = 0 ) : void {
+		$this->kinds[ $number ]  = $type | ( $index << 2 );
+		$this->fields[ $number ] = $field;
 	}
 
 	/**
@@ -426,12 +444,14 @@ final class Writer {
 
 		$this->output .= "xref\n0 $size\n0000000000 65535 f \n";
 		for ( $number = 1; $number < $size; $number++ ) {
-			$this->output .= sprintf( "%010d 00000 n \n", $this->entries[ $number ][1] );
+			$this->output .= sprintf( "%010d 00000 n \n", $this->fields[ $number ] );
 		}
 
 		$id = bin2hex( random_bytes( 16 ) );
 
-		return $this->output . "trailer\n<< /Size $size /Root $root" . ( 'null' === $info ? '' : " /Info $info" ) . " /ID [<$id> <$id>] >>\nstartxref\n$offset\n%%EOF\n";
+		$this->output .= "trailer\n<< /Size $size /Root $root" . ( 'null' === $info ? '' : " /Info $info" ) . " /ID [<$id> <$id>] >>\nstartxref\n$offset\n%%EOF\n";
+
+		return $this->output;
 	}
 
 	/**

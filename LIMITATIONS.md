@@ -113,7 +113,7 @@ Limits to know about:
 - **Unreadable XMP is dropped.** An XMP stream that can't be decoded or isn't valid XML is removed, not copied.
 - **No linearization.** The output isn't linearized, so a file that was set up for fast web view loses that. It still opens normally.
 - **PDF/A and PDF/UA conformance isn't validated again.** The identification is kept, but removing properties can make a file stop meeting the standard.
-- **Memory.** Peak memory is roughly twice the largest stream plus the output, because the output is built in memory. Exact numbers will come from a performance pass. `HM_MEDIA_PII_CLEANER_MAX_PDF_BYTES` still caps the size of a file.
+- **Memory.** The output is built in memory, so peak memory is about the size of the output plus twice the largest stream, plus about 0.4 KB for every object. Measured with only the plugin loaded: an 88 MB file with a 40 MB and a 30 MB stream (32 MB output) peaked at about 104 MB, and a 3.6 MB file with 300,000 objects in object streams peaked at about 130 MB. `HM_MEDIA_PII_CLEANER_MAX_PDF_BYTES` still caps the size of a file, and the performance pass will set limits on the number of objects.
 - **Not removed:** annotation subjects and rich text (they are visible text), and content inside page streams.
 
 ## JPEG: byte-level stripping
