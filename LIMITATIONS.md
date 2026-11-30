@@ -12,16 +12,7 @@ or remap fields with the `hm_media_pii_cleaner_allowed_fields` filter (see the R
 defaults live in `inc/fields.php`. The default fields are kept only where a safe, reliable
 mapping to a real file-format field exists:
 
-- **PDF**: `/Title` and `/CreationDate` in the `/Info` dictionary are read from the source
-  document and passed through (Stage 1, `rebuilder.php`). `/CreationDate` is only preserved
-  when the source value uses the same fixed format FPDF generates
-  (`D:YYYYMMDDHHMMSS+HH'MM'`, 23 bytes). This is required for the same-length in-place swap
-  that keeps every other object's byte offset valid; a source date in any other format falls
-  back to the processing timestamp. The Catalog's document-level XMP is filtered and written
-  into a new Metadata stream during FPDI's normal object-writing phase, before its xref table
-  is generated. Residual per-object XMP streams handled by Stage 2 are filtered down to
-  `dc:title`/`dc:rights`/`dc:language`/`dc:publisher`/`xmp:CreateDate`/`xmpMM:VersionID`,
-  padded to their original byte length.
+- **PDF**: the `/Info` dictionary is written again with only the allowed keys, by default `/Title` and `/CreationDate`, copied from the source. If no allowed key has a value, the dictionary is left out. Every XMP stream in the file, not only the catalog's, is replaced by its filtered form, and one that keeps nothing is removed. The PDF/A and PDF/UA identification properties are always kept. See [PDF: object-preserving rewrite](#pdf-object-preserving-rewrite).
 - **JPEG/WebP**: plain XMP is filtered through the same allowlist. Before binary EXIF is
   removed, its standard title, copyright, and created-date values are converted into a fresh
   filtered XMP packet. JPEG applies the same conversion to allowlisted IPTC values.
@@ -83,8 +74,8 @@ its attachments are never touched or given a status.
 
 - **No shell access or custom binaries needed.** The sanitizers never call
   `shell_exec`/`exec`/`proc_open`/`system`/`popen`. They use byte-level chunk/segment
-  rewriting in plain PHP, `DOMDocument`/`DOMXPath` for XMP/SVG, and `setasign/fpdi` (a
-  pure-PHP Composer library) for PDF. This makes the plugin usable on managed hosts that
+  rewriting in plain PHP, `DOMDocument`/`DOMXPath` for XMP/SVG, and `setasign/fpdi`'s
+  tokenizer (a pure-PHP Composer library) for PDF. This makes the plugin usable on managed hosts that
   disable process execution, where exiftool/qpdf/ghostscript are not an option.
 - **Imagick and GD are not required.** Nothing is decoded and re-encoded.
 - XMP and SVG parsing never expands XML entities, never resolves external resources, and
@@ -104,6 +95,26 @@ owns image compression; this plugin owns metadata policy.
 JPEG, PNG, and WebP stripping is never delegated to EWWW, whether through its local binaries,
 its Cloud API, or Imagick. EWWW cannot implement the field-level allowlist, and its real
 coverage (IPTC/XMP as well as EXIF) depends on its configuration and available binaries.
+
+## PDF: object-preserving rewrite
+
+A PDF is read with a small reader built on FPDI's tokenizer and value classes, then written again as one new revision. The reader follows classic cross-reference tables, cross-reference streams, hybrid files and `/Prev` chains, with the newest revision winning, and reads objects inside object streams. It parses an object only when asked and leaves stream bodies in the file until they are copied. The writer starts at the catalog and the allowed `/Info` and copies only the objects it reaches, renumbered from 1. Streams keep their stored bytes and filters. Streams that have no filter are compressed with Flate, except images and XMP. Objects that aren't streams go into compressed object streams under a cross-reference stream. A file older than PDF 1.5 or declaring PDF/A-1 is written with a classic table and no object streams, so its version is never raised.
+
+A policy decides what is changed on the way: it filters XMP, removes `/PieceInfo`, `/AA`, `/AF` and `/EF` entries, JavaScript, embedded files, rich media, screen and movie annotations, `/XFA`, markup annotation authors and dates, article thread info, and unallowed `/Info` keys. It leaves structure, links, bookmarks, form fields, page labels, output intents and viewer preferences alone.
+
+Before anything is written, the output is read back and checked: it isn't encrypted, has one revision and the same page count as the source, has only allowed `/Info` keys, every XMP stream equals its own filtered form, and none of the removed keys, actions or annotation types can be reached. A page tree that loops fails the check. If a check fails, the file is flagged and the original is not touched.
+
+Limits to know about:
+
+- **Signed PDFs are refused.** Any rewrite invalidates a digital signature, so a file with a signature field or a `/ByteRange` is flagged for manual review.
+- **Encrypted PDFs are refused.** The objects can't be copied without the password, because renumbering them breaks their keys.
+- **Damaged files are refused, not repaired.** A file with a missing or wrong cross-reference table, an offset that doesn't point at its object, a stream whose `/Length` doesn't match the file, a loop in `/Prev` or an object stream that can't be decoded is flagged with the reason. There is no recovery scan.
+- **Structural streams must use Flate.** Cross-reference streams and object streams are decoded with FlateDecode and the PNG predictors only. Other filters on them flag the file. Other streams are copied as stored and need no decoding.
+- **Unreadable XMP is dropped.** An XMP stream that can't be decoded or isn't valid XML is removed, not copied.
+- **No linearization.** The output isn't linearized, so a file that was set up for fast web view loses that. It still opens normally.
+- **PDF/A and PDF/UA conformance isn't validated again.** The identification is kept, but removing properties can make a file stop meeting the standard.
+- **Memory.** Peak memory is roughly twice the largest stream plus the output, because the output is built in memory. Exact numbers will come from a performance pass. `HM_MEDIA_PII_CLEANER_MAX_PDF_BYTES` still caps the size of a file.
+- **Not removed:** annotation subjects and rich text (they are visible text), and content inside page streams.
 
 ## JPEG: byte-level stripping
 
@@ -317,15 +328,6 @@ Every path is `present`, `missing` or `unknown`, and only `missing` lets the plu
   attachments still pass through the dispatcher (it hooks the generic
   `wp_generate_attachment_metadata` filter), but there is no product-specific guard; use the
   render guard above if you need one.
-- **Complex PDFs using compressed cross-reference/object streams.** Stage 2 (metadata-stream
-  stripping) only operates on the classic, uncompressed xref structure that Stage 1's FPDI
-  rebuild produces. A PDF that retains that structure after rebuild is flagged for manual
-  review rather than silently passed. This is a structural limit of pure-PHP PDF rewriting
-  without shell tools.
-- **Compressed (`/Filter`-encoded) Metadata streams inside a PDF.** Stage 2 only rewrites
-  uncompressed Metadata stream content (a same-length in-place patch that never needs to touch
-  the xref table). A compressed Metadata stream is left alone and the attachment is flagged
-  rather than risking a corrupt decompress/recompress round-trip.
 - **Media replacement plugins** (e.g. "Enable Media Replace") are untested. A replaced file
   that goes through `wp_generate_attachment_metadata` will be re-sanitized like any other
   upload.
@@ -388,16 +390,9 @@ wp hm-media-pii-cleaner set-status <id> sanitized --detail="manually remediated 
 
 ## Verification approach
 
-Production verification stays pure PHP: the PDF verifier's residual-token and page-count
-checks, `find_residual_jpeg_metadata()`'s `exif_read_data()`/`iptcparse()` spot-check, and
-`wp hm-media-pii-cleaner status-report`. `exiftool` is useful as a local development aid for
-spot-checking changes to the sanitizers, but it is never part of the runtime path.
+Production verification stays pure PHP: the PDF check that reads the rewritten file back (see [PDF: object-preserving rewrite](#pdf-object-preserving-rewrite)), `find_residual_jpeg_metadata()`'s `exif_read_data()`/`iptcparse()` spot-check, and `wp hm-media-pii-cleaner status-report`. `exiftool` and `qpdf` are useful as local development aids for spot-checking changes to the sanitizers, but they are never part of the runtime path.
 
-The PDF verifier's residual checks follow the active field rules. A property allowed through
-the filter (for example `dc:creator` or `/Author`) is expected in the output and does not flag
-the file. Tokens that cover a whole XMP prefix (`photoshop:`, `illustrator:`) are skipped once
-any property with that prefix is allowed, so the XMP filter alone then keeps the rest of that
-namespace out. `/Producer` is always checked.
+The PDF check follows the active field rules. A property allowed through the filter (for example `dc:creator` or `/Author`) is expected in the output and does not flag the file, because the check compares each XMP stream with the filter's own output.
 
 The unit suite uses hand-crafted fixtures with known metadata for each format: allowlisted
 values (Title, Copyright, Language) alongside disallowed ones (creator usernames,
@@ -422,10 +417,6 @@ treating metadata as opaque byte ranges. Covered by tests and review:
   empty or a 0-byte SVG. Every `loadXML()` call site (`filter_xmp_packet()`,
   `strip_svg_metadata()`, `get_svg_dimensions()`) and the related `saveXML()`-returns-`false`
   path fail via `\RuntimeException` instead. Keep this in mind for any new `DOMDocument` code.
-- **PDF `/CreationDate` passthrough**: the value is located structurally via the rendered
-  file's own trailer/xref and the search is bounded to the `/Info` object. A global search
-  for `/CreationDate (` would match the same literal text inside an attacker-controlled,
-  uncompressed page content stream and patch visible content instead of the metadata.
 
 This is not a full security audit. The binary chunk/segment parsers (PNG/WebP/JPEG/GIF) have
 been exercised against a large corpus of real files, but have not been adversarially reviewed
