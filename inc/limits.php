@@ -304,9 +304,10 @@ function assert_pdf_objects_processable( int $objects, int $size, ?int $memory_l
 /**
  * Assert that a PDF with a large JPEG image fits the memory that is left.
  *
- * Cleaning an image copies its bytes: the writer reads them and strips them into a new string,
- * and the output then holds them again. Counted with the copies of the file, that is the file
- * times the multiplier, and twice the largest image on top.
+ * Cleaning an image copies its bytes up to four times, one image at a time: the writer reads
+ * them, strips them into a new string, rebuilds that string, and the output then holds them
+ * again. The file needs its size plus four times the largest image, or the usual copies of the
+ * file if that is more.
  *
  * @param int      $largest_image      Length of the longest DCTDecode image stream in bytes.
  * @param int      $size               File size in bytes.
@@ -322,7 +323,7 @@ function assert_pdf_images_processable( int $largest_image, int $size, ?int $mem
 
 	$memory_usage_bytes ??= memory_get_usage( true );
 	$available            = max( 0, $memory_limit_bytes - $memory_usage_bytes - max( 0, (int) HM_MEDIA_PII_CLEANER_MEMORY_RESERVE_BYTES ) );
-	$needed               = $size * memory_multiplier_for_mime( HM_MEDIA_PII_CLEANER_PDF_MIME ) + 2 * $largest_image;
+	$needed               = max( $size * memory_multiplier_for_mime( HM_MEDIA_PII_CLEANER_PDF_MIME ), $size + 4 * $largest_image );
 
 	if ( $needed > $available ) {
 		throw new Too_Large_Exception(

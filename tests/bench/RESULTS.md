@@ -26,7 +26,7 @@ The harness changed with the code. In `upload` mode the worker runs the prefilte
 |---|---|---|---|---|
 | pdf-300k-objects (4.3 MiB, 304,011 objects) | OUT-OF-MEMORY, 6.0 s, 129 MiB | too_large (object count), 0.06 s, 26.1 MiB, no fatal | sanitized, 7.9 s, 173.2 MiB | sanitized, 7.5 s, 173.2 MiB |
 | pdf-images-20mb (20.9 MiB) | flagged (size ceiling) | sanitized, 0.32 s, 45.7 MiB | sanitized | sanitized |
-| pdf-images-35mb (35.5 MiB) | flagged (size ceiling) | too_large (image size), see below | rewritten, then flagged | sanitized, 0.54 s, 45.8 MiB |
+| pdf-images-35mb (35.5 MiB) | flagged (size ceiling) | sanitized, 0.56 s, 45.8 MiB | rewritten, then flagged | sanitized, 0.53 s, 45.8 MiB |
 | pdf-images-60mb (60.5 MiB) | flagged (size ceiling) | too_large (memory) | flagged (size ceiling) | sanitized, 0.93 s, 70.7 MiB |
 | docx, xlsx and pptx 20 MiB | flagged after the read | too_large (memory) | sanitized | sanitized |
 | mp4-100mb (96.9 MiB) | flagged (size ceiling) | too_large (memory) | flagged (size ceiling) | too_large (memory) |
@@ -88,7 +88,7 @@ The small tagged report costs more an object than the larger ones, but its peak 
 | pdf-text-500p | 1.41 | 1.33 | sanitized, 0.07s, 8.0 MiB | sanitized, 0.08s, 8.0 MiB |
 | pdf-images-10mb | 10.44 | 10.42 | sanitized, 0.17s, 20.7 MiB | sanitized, 0.16s, 20.7 MiB |
 | pdf-images-20mb | 20.88 | 20.85 | sanitized, 0.32s, 45.7 MiB | sanitized, 0.32s, 41.5 MiB |
-| pdf-images-35mb | 35.52 | 35.52 | too_large (image size), 0.00s, 4.0 MiB | sanitized, 0.54s, 45.8 MiB |
+| pdf-images-35mb | 35.52 | 35.46 | sanitized, 0.56s, 45.8 MiB | sanitized, 0.53s, 45.8 MiB |
 | pdf-images-60mb | 60.54 | 60.54 | too_large (memory), 0.00s, 4.0 MiB | sanitized, 0.93s, 70.7 MiB |
 | pdf-tagged-1000p | 0.93 | 0.88 | sanitized, 1.01s, 22.0 MiB | sanitized, 1.04s, 22.0 MiB |
 | pdf-onejpeg-20mb | 20.02 | 20.02 | sanitized, 0.28s, 84.1 MiB | sanitized, 0.27s, 84.1 MiB |
@@ -167,7 +167,7 @@ By file size (maximum per bucket):
 
 ### PDFs that are one large JPEG
 
-A PDF that is nearly all one JPEG costs the most memory for its size, because the writer reads the image, strips it into a new string, and appends it to the output. A review found that such a file passed the budget of three file sizes and then ran out of memory: a 34 MiB image at 128M and a 75 MiB one at 256M. Nothing was recorded, so the file stayed public. The verifier now reads images in chunks and the largest image is budgeted before the rewrite (file size times three, plus twice the image). The inputs are `pdf-onejpeg-<size>mb`, from `tests/bench/generate.php`: one page, one JPEG that is almost the whole file, with EXIF, XMP and IPTC.
+A PDF that is nearly all one JPEG costs the most memory for its size, because the writer reads the image, strips it into a new string, and appends it to the output. A review found that such a file passed the budget of three file sizes and then ran out of memory: a 34 MiB image at 128M and a 75 MiB one at 256M. Nothing was recorded, so the file stayed public. The verifier now reads images in chunks and the largest image is budgeted before the rewrite (the file size plus four times the image, or three file sizes if that is more). The inputs are `pdf-onejpeg-<size>mb`, from `tests/bench/generate.php`: one page, one JPEG that is almost the whole file, with EXIF, XMP and IPTC.
 
 | Case | File MiB | 128M: outcome, time, peak | 256M: outcome, time, peak |
 |---|---:|---|---|
@@ -178,7 +178,7 @@ A PDF that is nearly all one JPEG costs the most memory for its size, because th
 
 Every case is sanitized or `too_large`; none runs out of memory. The peak of a cleaned file is 4.1 times the file (84.1 MiB for 20 MiB, 140.2 MiB for 34 MiB). The extra copy comes from `strip_jpeg_metadata()`: when the image has an allowlisted XMP value, such as a title or copyright, it rebuilds the output with `substr()` and a concatenation after the scans are copied, so the raw bytes, the output, and two temporary copies are in memory together. A JPEG with no allowed fields peaks at 3.1 times the file. The verifier adds nothing to the peak now. The budget (five times the file for such a file) holds with about 20 percent to spare in the worst case.
 
-The budget costs a multi-image PDF memory it does not need: `pdf-images-35mb` has images of several MiB each and peaked at 47.8 MiB when it ran at 128M before, but its largest image makes it `too_large` there now. The extra copies are one image at a time, so a bound such as the file size plus three times the largest image would fit it.
+The image bound is the file size plus four times the largest image, or three file sizes if that is more, so a PDF of many images (`pdf-images-35mb`, images of several MiB each) is budgeted as before and is cleaned at 128M again.
 
 ### PDF byte ceilings, before and after
 

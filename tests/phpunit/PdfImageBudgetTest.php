@@ -92,17 +92,25 @@ class PdfImageBudgetTest extends PdfRewriteTestCase {
 	public function test_the_budget_counts_twice_the_largest_image_on_top_of_the_file() : void {
 		$mib = 1024 * 1024;
 
-		// 108 MiB is left at 128M with 4 MiB in use: three file sizes of 20 MiB and two images of 24 MiB make 108.
-		Limits\assert_pdf_images_processable( 24 * $mib, 20 * $mib, 128 * $mib, 4 * $mib );
+		// 108 MiB is left at 128M with 4 MiB in use: a file of 20 MiB and four copies of a 22 MiB image make 108.
+		Limits\assert_pdf_images_processable( 22 * $mib, 20 * $mib, 128 * $mib, 4 * $mib );
 		Limits\assert_pdf_images_processable( 1, 1, -1, 4 * $mib );
 
 		try {
-			Limits\assert_pdf_images_processable( 24 * $mib + 1, 20 * $mib, 128 * $mib, 4 * $mib );
+			Limits\assert_pdf_images_processable( 22 * $mib + 1, 20 * $mib, 128 * $mib, 4 * $mib );
 			$this->fail( 'A larger image should not fit.' );
 		} catch ( Limits\Too_Large_Exception $e ) {
 			$this->assertSame( Limits\Too_Large_Exception::CAUSE_MEMORY, $e->get_cause() );
-			$this->assertStringContainsString( 'PDF has a JPEG image of 24 MiB', $e->getMessage() );
+			$this->assertStringContainsString( 'PDF has a JPEG image of 22 MiB', $e->getMessage() );
 		}
+	}
+
+	public function test_a_pdf_of_many_small_images_needs_no_more_than_the_usual_copies_of_the_file() : void {
+		$mib = 1024 * 1024;
+
+		// 35.5 MiB in images of 7 MiB: three file sizes (106.5) are within the 108 MiB left, and the image bound (63.5) is lower.
+		Limits\assert_pdf_images_processable( 7 * $mib, (int) ( 35.5 * $mib ), 128 * $mib, 4 * $mib );
+		$this->assertTrue( true );
 	}
 
 	public function test_a_pdf_with_an_image_that_does_not_fit_is_too_large_and_untouched() : void {
@@ -110,7 +118,7 @@ class PdfImageBudgetTest extends PdfRewriteTestCase {
 		$path   = $this->attach( $source );
 		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine' )->zeroOrMoreTimes()->andReturn( true );
 
-		// 24M leaves 8 MiB: the 2 MiB file passes the budget of three file sizes, but its image needs 6 + 4 MiB.
+		// 24M leaves 8 MiB: the 2 MiB file passes the budget of three file sizes, but its image needs 2 + 8 MiB.
 		$this->limit_memory( '24M' );
 
 		$outcome = Pdf\sanitize_attachment( 1 );
