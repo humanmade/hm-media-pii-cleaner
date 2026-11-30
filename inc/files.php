@@ -197,18 +197,40 @@ function is_in_served_directory( string $directory ) : bool {
 }
 
 /**
+ * Can PHP write to a directory, or to the nearest parent of it that exists?
+ *
+ * @param string $directory Directory path.
+ * @return bool
+ */
+function is_writable_location( string $directory ) : bool {
+	$path = rtrim( $directory, '/' );
+
+	while ( '' !== $path && ! file_exists( $path ) ) {
+		$parent = dirname( $path );
+
+		if ( $parent === $path ) {
+			return false;
+		}
+
+		$path = $parent;
+	}
+
+	return '' !== $path && is_dir( $path ) && wp_is_writable( $path );
+}
+
+/**
  * Get the default directory that holds the quarantine directories.
  *
  * It is a directory in the system temporary directory, named with the install's
- * random suffix. WordPress's temporary directory can be inside the content
- * directory, so PHP's system temporary directory is used when it is, and there is
- * no default when both are inside a served directory.
+ * random suffix. WordPress's temporary directory is used unless it is inside a
+ * served directory or can't be written to. Then PHP's system temporary directory
+ * is tried the same way, and there is no default when it can't be used either.
  *
  * @return string Directory path, or an empty string when there is no usable default.
  */
 function default_quarantine_base_dir() : string {
 	foreach ( [ get_temp_dir(), sys_get_temp_dir() ] as $temp_dir ) {
-		if ( '' === $temp_dir || is_in_served_directory( $temp_dir ) ) {
+		if ( '' === $temp_dir || is_in_served_directory( $temp_dir ) || ! is_writable_location( $temp_dir ) ) {
 			continue;
 		}
 
@@ -276,6 +298,15 @@ function quarantine_dir_is_default_temp() : bool {
 	$default = default_quarantine_base_dir();
 
 	return '' !== $default && quarantine_base_dir() === $default;
+}
+
+/**
+ * Say that there is no private quarantine location.
+ *
+ * @return string A complete sentence for an administrator.
+ */
+function no_quarantine_location_message() : string {
+	return __( "No private quarantine location is available, so flagged files that can't be copied are deleted (files on S3 are left in place with their URL hidden). Set a private location.", 'hm-media-pii-cleaner' );
 }
 
 /**

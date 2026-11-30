@@ -307,8 +307,12 @@ function render_admin_notice() : void {
 		);
 		echo ' <a href="' . esc_url( admin_url( 'upload.php' ) ) . '">' . esc_html__( 'Review in Media Library', 'hm-media-pii-cleaner' ) . '</a>';
 
-		if ( current_user_can( 'manage_options' ) && should_quarantine( 0, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED ) && Files\quarantine_dir_is_default_temp() ) {
-			echo ' ' . esc_html__( 'Quarantined copies are in a temporary directory that may not persist; set a private, persistent location (see https://github.com/humanmade/hm-media-pii-cleaner#quarantine-location).', 'hm-media-pii-cleaner' );
+		if ( current_user_can( 'manage_options' ) && should_quarantine( 0, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED ) ) {
+			if ( '' === Files\quarantine_base_dir() ) {
+				echo ' ' . esc_html( Files\no_quarantine_location_message() );
+			} elseif ( Files\quarantine_dir_is_default_temp() ) {
+				echo ' ' . esc_html__( 'Quarantined copies are in a temporary directory that may not persist; set a private, persistent location (see https://github.com/humanmade/hm-media-pii-cleaner#quarantine-location).', 'hm-media-pii-cleaner' );
+			}
 		}
 
 		echo '</p></div>';

@@ -412,7 +412,7 @@ class Command extends \WP_CLI_Command {
 		$quarantine_dir = Files\quarantine_base_dir();
 
 		if ( '' === $quarantine_dir ) {
-			$quarantine_dir = $quarantining ? 'none (the system temporary directories are served publicly, so set a private, persistent location)' : 'none';
+			$quarantine_dir = $quarantining ? 'none. ' . Files\no_quarantine_location_message() : 'none';
 		}
 
 		\WP_CLI::log(

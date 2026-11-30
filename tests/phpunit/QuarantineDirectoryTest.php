@@ -35,19 +35,38 @@ class KeepWithoutCopyHandler extends Handler {
 #[PreserveGlobalState( false )]
 class QuarantineDirectoryTest extends TestCase {
 
-	private const SUFFIX       = 'a1b2c3d4e5f60718';
-	private const TEMP_DEFAULT = '/scratch-temp/hm-media-pii-cleaner-quarantine-' . self::SUFFIX;
+	private const SUFFIX = 'a1b2c3d4e5f60718';
+
+	private const NO_LOCATION_MESSAGE = "No private quarantine location is available, so flagged files that can't be copied are deleted (files on S3 are left in place with their URL hidden). Set a private location.";
+
+	/**
+	 * A real directory that holds the test's temporary directory, so there is something to write to.
+	 */
+	private string $root = '';
+
+	/**
+	 * The default quarantine directory when the temporary directory is the test's own.
+	 */
+	private string $temp_default = '';
 
 	protected function setUp() : void {
 		parent::setUp();
-		$GLOBALS['hm_test_temp_dir']       = '/scratch-temp';
+		$this->root                        = sys_get_temp_dir() . '/hmpc-qd-' . bin2hex( random_bytes( 6 ) );
+		$this->temp_default                = $this->root . '/scratch-temp/hm-media-pii-cleaner-quarantine-' . self::SUFFIX;
+		mkdir( $this->root, 0700 );
+		$GLOBALS['hm_test_temp_dir']       = $this->root . '/scratch-temp';
 		$GLOBALS['hm_test_site_options']   = [ HM_MEDIA_PII_CLEANER_QUARANTINE_SUFFIX_OPTION => self::SUFFIX ];
 		$GLOBALS['hm_test_upload_basedir'] = '/srv/site/uploads';
 		Functions\when( 'trailingslashit' )->alias( static fn( string $path ) : string => rtrim( $path, '/' ) . '/' );
 	}
 
+	protected function tearDown() : void {
+		$this->remove_directory( $this->root );
+		parent::tearDown();
+	}
+
 	public function test_the_default_is_a_directory_in_the_system_temporary_directory() : void {
-		$this->assertSame( self::TEMP_DEFAULT, Files\quarantine_base_dir() );
+		$this->assertSame( $this->temp_default, Files\quarantine_base_dir() );
 		$this->assertTrue( Files\quarantine_dir_is_default_temp() );
 	}
 
@@ -58,7 +77,7 @@ class QuarantineDirectoryTest extends TestCase {
 		$first  = Files\quarantine_base_dir();
 		$second = Files\quarantine_base_dir();
 
-		$this->assertMatchesRegularExpression( '#^/scratch-temp/hm-media-pii-cleaner-quarantine-[0-9a-f]{16}$#', $first );
+		$this->assertMatchesRegularExpression( '#^' . preg_quote( $this->root . '/scratch-temp/hm-media-pii-cleaner-quarantine-', '#' ) . '[0-9a-f]{16}$#', $first );
 		$this->assertSame( $first, $second );
 		$this->assertSame( [ HM_MEDIA_PII_CLEANER_QUARANTINE_SUFFIX_OPTION ], $GLOBALS['hm_test_site_option_adds'], 'The suffix is stored once.' );
 		$this->assertSame( basename( $first ), 'hm-media-pii-cleaner-quarantine-' . $GLOBALS['hm_test_site_options'][ HM_MEDIA_PII_CLEANER_QUARANTINE_SUFFIX_OPTION ] );
@@ -68,8 +87,10 @@ class QuarantineDirectoryTest extends TestCase {
 		$GLOBALS['hm_test_site_options']     = [];
 		$GLOBALS['hm_test_site_option_race'] = [ HM_MEDIA_PII_CLEANER_QUARANTINE_SUFFIX_OPTION => '0123456789abcdef' ];
 
-		$this->assertSame( '/scratch-temp/hm-media-pii-cleaner-quarantine-0123456789abcdef', Files\quarantine_base_dir() );
-		$this->assertSame( '/scratch-temp/hm-media-pii-cleaner-quarantine-0123456789abcdef', Files\quarantine_base_dir() );
+		$expected = $this->root . '/scratch-temp/hm-media-pii-cleaner-quarantine-0123456789abcdef';
+
+		$this->assertSame( $expected, Files\quarantine_base_dir() );
+		$this->assertSame( $expected, Files\quarantine_base_dir() );
 	}
 
 	public function test_a_stored_suffix_that_is_not_16_hex_characters_leaves_no_default() : void {
@@ -102,9 +123,9 @@ class QuarantineDirectoryTest extends TestCase {
 	}
 
 	public function test_a_temporary_directory_beside_a_served_directory_is_not_inside_it() : void {
-		define( 'WP_CONTENT_DIR', '/scratch' );
+		define( 'WP_CONTENT_DIR', $this->root . '/content' );
 
-		$this->assertSame( self::TEMP_DEFAULT, Files\quarantine_base_dir() );
+		$this->assertSame( $this->temp_default, Files\quarantine_base_dir() );
 	}
 
 	public function test_a_link_to_a_served_directory_counts_as_inside_it() : void {
@@ -129,6 +150,44 @@ class QuarantineDirectoryTest extends TestCase {
 
 		$this->assertSame( '', Files\quarantine_base_dir() );
 		$this->assertFalse( Files\quarantine_dir_is_default_temp() );
+	}
+
+	public function test_a_temporary_directory_that_does_not_exist_yet_is_used_when_its_nearest_parent_can_be_written_to() : void {
+		$GLOBALS['hm_test_temp_dir'] = $this->root . '/not/yet/there';
+
+		$this->assertSame( $this->root . '/not/yet/there/hm-media-pii-cleaner-quarantine-' . self::SUFFIX, Files\quarantine_base_dir() );
+		$this->assertTrue( Files\quarantine_dir_is_default_temp() );
+	}
+
+	public function test_a_temporary_directory_that_cannot_be_written_to_falls_back_to_the_system_one() : void {
+		$this->skip_when_everything_is_writable();
+		$locked = $this->root . '/locked';
+		mkdir( $locked, 0500 );
+		$GLOBALS['hm_test_temp_dir'] = $locked;
+
+		$this->assertSame( rtrim( sys_get_temp_dir(), '/' ) . '/hm-media-pii-cleaner-quarantine-' . self::SUFFIX, Files\quarantine_base_dir() );
+
+		$GLOBALS['hm_test_temp_dir'] = $locked . '/below';
+
+		$this->assertSame( rtrim( sys_get_temp_dir(), '/' ) . '/hm-media-pii-cleaner-quarantine-' . self::SUFFIX, Files\quarantine_base_dir(), 'A directory whose nearest parent cannot be written to is skipped too.' );
+	}
+
+	public function test_there_is_no_default_when_neither_temporary_directory_can_be_used() : void {
+		$this->skip_when_everything_is_writable();
+		define( 'WP_CONTENT_DIR', sys_get_temp_dir() );
+		$GLOBALS['hm_test_temp_dir'] = '/usr';
+
+		$this->assertSame( '', Files\quarantine_base_dir() );
+		$this->assertFalse( Files\quarantine_dir_is_default_temp() );
+	}
+
+	/**
+	 * Skip a test that needs `/usr` to be a directory this process can't write to.
+	 */
+	private function skip_when_everything_is_writable() : void {
+		if ( ! is_dir( '/usr' ) || is_writable( '/usr' ) ) {
+			$this->markTestSkipped( 'Needs a process that cannot write to /usr.' );
+		}
 	}
 
 	public function test_a_filter_still_sets_the_location_when_there_is_no_default() : void {
@@ -411,7 +470,7 @@ class QuarantineDirectoryTest extends TestCase {
 	}
 
 	public function test_the_filter_replaces_the_default() : void {
-		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine_dir' )->with( self::TEMP_DEFAULT )->andReturn( 's3://bucket/hm-media-pii-cleaner-quarantine' );
+		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine_dir' )->with( $this->temp_default )->andReturn( 's3://bucket/hm-media-pii-cleaner-quarantine' );
 
 		$this->assertSame( 's3://bucket/hm-media-pii-cleaner-quarantine', Files\quarantine_base_dir() );
 		$this->assertFalse( Files\quarantine_dir_is_default_temp() );
@@ -425,7 +484,7 @@ class QuarantineDirectoryTest extends TestCase {
 	}
 
 	public function test_a_filter_that_returns_the_default_unchanged_still_counts_as_the_default() : void {
-		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine_dir' )->andReturn( self::TEMP_DEFAULT );
+		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine_dir' )->andReturn( $this->temp_default );
 
 		$this->assertTrue( Files\quarantine_dir_is_default_temp() );
 	}
@@ -434,9 +493,9 @@ class QuarantineDirectoryTest extends TestCase {
 		Functions\expect( '_doing_it_wrong' )->times( 3 )->with( 'hm_media_pii_cleaner_quarantine_dir', \Mockery::type( 'string' ), \Mockery::type( 'string' ) );
 		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine_dir' )->times( 3 )->andReturn( '', [ '/a' ], null );
 
-		$this->assertSame( self::TEMP_DEFAULT, Files\quarantine_base_dir() );
-		$this->assertSame( self::TEMP_DEFAULT, Files\quarantine_base_dir() );
-		$this->assertSame( self::TEMP_DEFAULT, Files\quarantine_base_dir() );
+		$this->assertSame( $this->temp_default, Files\quarantine_base_dir() );
+		$this->assertSame( $this->temp_default, Files\quarantine_base_dir() );
+		$this->assertSame( $this->temp_default, Files\quarantine_base_dir() );
 	}
 
 	public function test_a_bad_filter_result_falls_back_to_the_constant() : void {
@@ -490,7 +549,7 @@ class QuarantineDirectoryTest extends TestCase {
 	public function test_status_report_prints_the_directory_and_says_when_it_is_the_temporary_default() : void {
 		$logged = $this->status_report_output();
 
-		$this->assertContains( 'Quarantine directory: ' . self::TEMP_DEFAULT . ' (system temporary directory; it may not persist, so set a private, persistent location)', $logged );
+		$this->assertContains( 'Quarantine directory: ' . $this->temp_default . ' (system temporary directory; it may not persist, so set a private, persistent location)', $logged );
 	}
 
 	public function test_status_report_prints_a_configured_directory_without_the_warning() : void {
@@ -520,14 +579,55 @@ class QuarantineDirectoryTest extends TestCase {
 	public function test_status_report_leaves_out_the_temporary_note_when_quarantine_is_off() : void {
 		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine' )->andReturn( false );
 
-		$this->assertContains( 'Quarantine directory: ' . self::TEMP_DEFAULT, $this->status_report_output() );
+		$this->assertContains( 'Quarantine directory: ' . $this->temp_default, $this->status_report_output() );
 	}
 
 	public function test_status_report_says_when_there_is_no_usable_default() : void {
 		define( 'WP_CONTENT_DIR', sys_get_temp_dir() );
 		$GLOBALS['hm_test_temp_dir'] = sys_get_temp_dir() . '/hmpc-served';
 
-		$this->assertContains( 'Quarantine directory: none (the system temporary directories are served publicly, so set a private, persistent location)', $this->status_report_output() );
+		$this->assertContains( 'Quarantine directory: none. ' . self::NO_LOCATION_MESSAGE, $this->status_report_output() );
+	}
+
+	public function test_status_report_says_nothing_about_a_missing_location_when_quarantine_is_off() : void {
+		define( 'WP_CONTENT_DIR', sys_get_temp_dir() );
+		$GLOBALS['hm_test_temp_dir'] = sys_get_temp_dir() . '/hmpc-served';
+		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine' )->andReturn( false );
+
+		$this->assertContains( 'Quarantine directory: none', $this->status_report_output() );
+	}
+
+	public function test_the_admin_notice_tells_an_administrator_when_there_is_no_usable_location() : void {
+		define( 'WP_CONTENT_DIR', sys_get_temp_dir() );
+		$GLOBALS['hm_test_temp_dir'] = sys_get_temp_dir() . '/hmpc-served';
+
+		$html = $this->admin_notice( [ 'upload_files' => true, 'manage_options' => true ] );
+
+		$this->assertStringContainsString( esc_html( self::NO_LOCATION_MESSAGE ), $html );
+		$this->assertStringNotContainsString( 'temporary directory', $html );
+	}
+
+	public function test_the_admin_notice_does_not_tell_a_user_who_cannot_manage_options_about_a_missing_location() : void {
+		define( 'WP_CONTENT_DIR', sys_get_temp_dir() );
+		$GLOBALS['hm_test_temp_dir'] = sys_get_temp_dir() . '/hmpc-served';
+
+		$this->assertStringNotContainsString( 'No private quarantine location', $this->admin_notice( [ 'upload_files' => true, 'manage_options' => false ] ) );
+	}
+
+	public function test_the_admin_notice_does_not_report_a_missing_location_when_quarantine_is_off() : void {
+		define( 'WP_CONTENT_DIR', sys_get_temp_dir() );
+		$GLOBALS['hm_test_temp_dir'] = sys_get_temp_dir() . '/hmpc-served';
+		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine' )->andReturn( false );
+
+		$this->assertStringNotContainsString( 'No private quarantine location', $this->admin_notice( [ 'upload_files' => true, 'manage_options' => true ] ) );
+	}
+
+	public function test_the_admin_notice_does_not_report_a_missing_location_when_one_is_configured() : void {
+		define( 'WP_CONTENT_DIR', sys_get_temp_dir() );
+		$GLOBALS['hm_test_temp_dir'] = sys_get_temp_dir() . '/hmpc-served';
+		define( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIR', '/private/volume' );
+
+		$this->assertStringNotContainsString( 'No private quarantine location', $this->admin_notice( [ 'upload_files' => true, 'manage_options' => true ] ) );
 	}
 
 	public function test_the_admin_notice_does_not_warn_a_user_who_cannot_manage_options() : void {
@@ -549,8 +649,9 @@ class QuarantineDirectoryTest extends TestCase {
 
 	public function test_the_media_column_never_shows_the_directory() : void {
 		Functions\when( 'esc_html__' )->returnArg();
+		$default = $this->temp_default;
 		Functions\when( 'get_post_meta' )->alias(
-			static fn( int $attachment_id, string $key ) : string => HM_MEDIA_PII_CLEANER_QUARANTINE_META === $key ? self::TEMP_DEFAULT . '/15' : 'flagged'
+			static fn( int $attachment_id, string $key ) : string => HM_MEDIA_PII_CLEANER_QUARANTINE_META === $key ? $default . '/15' : 'flagged'
 		);
 
 		ob_start();

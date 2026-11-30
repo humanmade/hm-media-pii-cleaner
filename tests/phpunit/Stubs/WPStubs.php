@@ -176,6 +176,12 @@ if ( ! function_exists( 'get_temp_dir' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_is_writable' ) ) {
+	function wp_is_writable( string $path ) : bool {
+		return is_writable( $path );
+	}
+}
+
 if ( ! function_exists( 'get_site_option' ) ) {
 	function get_site_option( string $option, mixed $default_value = false ) : mixed {
 		return $GLOBALS['hm_test_site_options'][ $option ] ?? $default_value;
