@@ -162,6 +162,143 @@ function strip_jpeg_metadata( string $data ) : array {
 }
 
 /**
+ * Most bytes outside the scans that is_stripped_jpeg_stream() keeps in memory.
+ */
+const JPEG_HEADER_BUDGET = 16777216;
+
+/**
+ * Whether a JPEG is unchanged by strip_jpeg_metadata(), without reading it all into memory.
+ *
+ * The scans, which are nearly all of a photograph, are skipped over in chunks. The bytes outside
+ * them (the header segments) are then stripped, and they must come out as they went in. That
+ * is the same answer as stripping the whole file, since the stripper copies every scan as it is.
+ * A file with more than JPEG_HEADER_BUDGET bytes outside its scans, or bytes after the EOI
+ * marker, is not unchanged.
+ *
+ * @param int      $length Length of the JPEG in bytes.
+ * @param callable $read   Called with an offset and a length, returns that part of the JPEG.
+ * @return bool
+ */
+function is_stripped_jpeg_stream( int $length, callable $read ) : bool {
+	try {
+		if ( $length < 4 || "\xFF\xD8" !== $read( 0, 2 ) ) {
+			return false;
+		}
+
+		$skeleton = "\xFF\xD8";
+		$pos      = 2;
+
+		while ( $pos < $length ) {
+			if ( "\xFF" !== $read( $pos, 1 ) ) {
+				return false;
+			}
+
+			$marker_start = $pos;
+			while ( $pos < $length && "\xFF" === $read( $pos, 1 ) ) {
+				++$pos;
+			}
+			if ( $pos >= $length ) {
+				return false;
+			}
+
+			$marker_id = ord( $read( $pos, 1 ) );
+			++$pos;
+
+			if ( 0xD9 === $marker_id ) {
+				$skeleton .= "\xFF\xD9";
+				// Anything after the EOI is dropped by the stripper.
+				if ( $pos < $length ) {
+					return false;
+				}
+				break;
+			}
+
+			if ( 0x01 === $marker_id || ( $marker_id >= 0xD0 && $marker_id <= 0xD7 ) ) {
+				$skeleton .= $read( $marker_start, $pos - $marker_start );
+				continue;
+			}
+
+			if ( $pos + 2 > $length ) {
+				return false;
+			}
+			$seg_len = unpack( 'n', $read( $pos, 2 ) )[1];
+			if ( $seg_len < 2 || $pos + $seg_len > $length ) {
+				return false;
+			}
+
+			$skeleton .= $read( $marker_start, ( $pos - $marker_start ) + $seg_len );
+			if ( strlen( $skeleton ) > JPEG_HEADER_BUDGET ) {
+				return false;
+			}
+			$pos += $seg_len;
+
+			if ( 0xDA === $marker_id ) {
+				$pos = find_jpeg_scan_end_in_stream( $length, $read, $pos );
+			}
+		}
+
+		return strip_jpeg_metadata( $skeleton )['data'] === $skeleton;
+	} catch ( \RuntimeException $e ) {
+		return false;
+	}
+}
+
+/**
+ * Find the first marker after entropy-coded scan data, reading the JPEG in chunks.
+ *
+ * The same rules as find_jpeg_scan_end(): FF 00 and FF D0..D7 belong to the scan.
+ *
+ * @param int      $length Length of the JPEG in bytes.
+ * @param callable $read   Called with an offset and a length, returns that part of the JPEG.
+ * @param int      $pos    First entropy-coded byte after the SOS header.
+ * @return int Offset of the next marker's first FF byte.
+ * @throws \RuntimeException If the scan reaches the end without another marker.
+ */
+function find_jpeg_scan_end_in_stream( int $length, callable $read, int $pos ) : int {
+	$chunk_size = 65536;
+
+	while ( $pos < $length ) {
+		$chunk = $read( $pos, min( $chunk_size, $length - $pos ) );
+		$size  = strlen( $chunk );
+		$at    = 0;
+
+		if ( 0 === $size ) {
+			break;
+		}
+
+		while ( $at < $size ) {
+			$ff = strpos( $chunk, "\xFF", $at );
+			if ( false === $ff ) {
+				$at = $size;
+				break;
+			}
+
+			$marker_start = $pos + $ff;
+			$next         = $marker_start;
+			while ( $next < $length && "\xFF" === ( $next - $pos < $size ? $chunk[ $next - $pos ] : $read( $next, 1 ) ) ) {
+				++$next;
+			}
+			if ( $next >= $length ) {
+				throw new \RuntimeException( 'Truncated JPEG scan (marker fill bytes ran to EOF).' );
+			}
+
+			$marker_id = ord( $next - $pos < $size ? $chunk[ $next - $pos ] : $read( $next, 1 ) );
+			if ( 0x00 === $marker_id || ( $marker_id >= 0xD0 && $marker_id <= 0xD7 ) ) {
+				$at = $next + 1 - $pos;
+				continue;
+			}
+
+			return $marker_start;
+		}
+
+		// Carry on from the end of the chunk, or from where a marker that ran past it ended.
+		$pos += max( $size, $at );
+	}
+
+	throw new \RuntimeException( 'Truncated JPEG scan (no marker before the end of the file).' );
+}
+
+/**
  * Find the first marker after entropy-coded scan data.
  *
  * FF 00 is a stuffed literal FF byte and FF D0..D7 are restart markers; both

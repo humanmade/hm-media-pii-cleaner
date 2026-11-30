@@ -88,7 +88,7 @@ function verify_document( Document $document ) : ?string {
 			return 'Output has an XMP stream that is not in its filtered form.';
 		}
 
-		if ( $value instanceof PdfStream && $document->is_jpeg_image( $value ) && ! is_stripped_jpeg( $document->raw_stream( $value ) ) ) {
+		if ( $value instanceof PdfStream && $document->is_jpeg_image( $value ) && ! is_stripped_jpeg( $document, $value ) ) {
 			return 'Output has a JPEG image that still has EXIF, XMP or IPTC metadata, or can\'t be checked.';
 		}
 
@@ -114,14 +114,20 @@ function verify_document( Document $document ) : ?string {
 }
 
 /**
- * Whether a JPEG is unchanged by the metadata stripper, so it has nothing left to remove.
+ * Whether a JPEG image stream is unchanged by the metadata stripper, so it has nothing left to remove.
  *
- * @param string $jpeg JPEG file bytes.
+ * The image is read in chunks, never as a whole.
+ *
+ * @param Document  $document Document the stream belongs to.
+ * @param PdfStream $stream   The JPEG image stream.
  * @return bool
  */
-function is_stripped_jpeg( string $jpeg ) : bool {
+function is_stripped_jpeg( Document $document, PdfStream $stream ) : bool {
 	try {
-		return Images\strip_jpeg_metadata( $jpeg )['data'] === $jpeg;
+		return Images\is_stripped_jpeg_stream(
+			$document->get_stream_length( $stream ),
+			static fn( int $offset, int $length ) : string => $document->read_stream_part( $stream, $offset, $length )
+		);
 	} catch ( \RuntimeException $e ) {
 		return false;
 	}
