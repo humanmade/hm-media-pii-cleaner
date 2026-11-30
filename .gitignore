@@ -8,3 +8,4 @@ tests/corpus/report.md
 tests/corpus/report-extra.md
 tests/corpus/external/
 __pycache__/
+tests/bench/tmp/
