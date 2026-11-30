@@ -10,6 +10,7 @@ namespace HM\MediaPiiCleaner\Cli;
 
 use HM\MediaPiiCleaner\Limits;
 use HM\MediaPiiCleaner\Status;
+use HM\MediaPiiCleaner\Storage;
 
 /**
  * Register the `wp hm-media-pii-cleaner` command with WP-CLI.
@@ -64,6 +65,8 @@ function walk_attachments( array $args, array $assoc_args, $mime_types, callable
 					}
 					continue;
 				}
+
+				Storage\flush_cache();
 
 				try {
 					$callback( $attachment );
@@ -126,6 +129,7 @@ function walk_attachments( array $args, array $assoc_args, $mime_types, callable
 				if ( empty( $assoc_args['force'] ) && Status\is_sanitized( $attachment->ID ) ) {
 					continue;
 				}
+				Storage\flush_cache();
 				$callback( $attachment );
 			}
 		} finally {

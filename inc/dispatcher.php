@@ -13,16 +13,20 @@ use HM\MediaPiiCleaner\Pdf;
 use HM\MediaPiiCleaner\Video;
 use HM\MediaPiiCleaner\Ooxml;
 use HM\MediaPiiCleaner\Limits;
+use HM\MediaPiiCleaner\Storage;
 
 /**
  * Bootstrap dispatcher hooks.
  */
 function bootstrap() {
 	add_filter( 'wp_handle_upload_prefilter', __NAMESPACE__ . '\\reject_unsafe_upload' );
-	// EWWW hooks this filter at priorities 8 and 15. Sanitize supported images
-	// before optimization, then run the normal idempotent pass afterward to
-	// catch anything an optimizer introduced or rewrote.
-	add_filter( 'wp_generate_attachment_metadata', __NAMESPACE__ . '\\sanitize_images_before_ewww', 7, 2 );
+	// EWWW hooks this filter at priorities 8 and 15. Where it is active, sanitize
+	// supported images before optimization, then run the normal idempotent pass
+	// afterward to catch anything an optimizer introduced or rewrote. Without it
+	// the second pass would only repeat the first.
+	if ( defined( 'EWWW_IMAGE_OPTIMIZER_VERSION' ) ) {
+		add_filter( 'wp_generate_attachment_metadata', __NAMESPACE__ . '\\sanitize_images_before_ewww', 7, 2 );
+	}
 	add_filter( 'wp_generate_attachment_metadata', __NAMESPACE__ . '\\sanitize_and_verify', 20, 2 );
 }
 
@@ -49,7 +53,10 @@ function sanitize_images_before_ewww( array $metadata, int $attachment_id ) : ar
  * Cheap pre-attachment reject for files this plugin can't safely handle at all.
  *
  * This runs before an attachment exists, so no sanitization happens here —
- * only a hard reject for structurally unsafe uploads (e.g. unparseable PDFs).
+ * only a hard reject for uploads over the configured maximum size and for
+ * structurally unsafe uploads (e.g. unparseable PDFs). An upload that only
+ * exceeds what the current memory limit allows is accepted, and recorded as too
+ * large to check when processing it is attempted.
  *
  * @param array $file Upload data, per wp_handle_upload_prefilter.
  * @return array
@@ -68,7 +75,7 @@ function reject_unsafe_upload( array $file ) : array {
 		}
 
 		if ( false !== $size ) {
-			$error = Limits\size_error( $size, $mime );
+			$error = Limits\size_error( $size, $mime, configured_only: true );
 			if ( '' !== $error ) {
 				$file['error'] = sprintf(
 					/* translators: %s: explanation of the active resource limit. */
@@ -112,6 +119,9 @@ function sanitize_and_verify( array $metadata, int $attachment_id ) : array {
 	if ( ! Limits\is_enabled_mime( (string) $mime ) ) {
 		return $metadata;
 	}
+
+	Limits\raise_memory_limit();
+	Storage\flush_cache();
 
 	$metadata = Images\filter_attachment_metadata( $metadata );
 

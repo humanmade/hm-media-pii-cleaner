@@ -41,6 +41,19 @@
 			"@putenv HM_PII_CORPUS_EXTRA=tests/corpus/external",
 			"phpunit --testsuite corpus --group extra"
 		],
+		"bench": [
+			"Composer\\Config::disableProcessTimeout",
+			"php tests/bench/bench.php"
+		],
+		"bench:ceilings": [
+			"php -d memory_limit=128M tests/bench/ceilings.php",
+			"php -d memory_limit=256M tests/bench/ceilings.php"
+		],
+		"bench:s3": [
+			"@php -r \"@unlink('tests/bench/tmp/s3-requests.jsonl');\"",
+			"phpunit tests/bench/S3RequestCountTest.php",
+			"@php -r \"echo file_get_contents('tests/bench/tmp/s3-requests.jsonl');\""
+		],
 		"playground": [
 			"Composer\\Config::disableProcessTimeout",
 			"npx @wp-playground/cli@latest server --blueprint=blueprint.json --auto-mount"

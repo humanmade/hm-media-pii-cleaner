@@ -310,6 +310,34 @@ class UnavailableStatusTest extends TestCase {
 		$this->assertSame( [ 'HeadObject' ], $this->s3_command_names() );
 	}
 
+	public function test_each_upload_run_and_each_cli_attachment_starts_without_kept_head_answers() : void {
+		$path = 's3://bucket/uploads/doc.pdf';
+		Functions\when( 'get_attached_file' )->justReturn( $path );
+		Functions\when( 'get_post_mime_type' )->justReturn( 'application/pdf' );
+		Functions\when( 'wp_get_attachment_metadata' )->justReturn( [] );
+		Functions\when( 'get_post' )->alias( static fn( int $id ) => new \WP_Post( [ 'ID' => $id, 'post_type' => 'attachment', 'post_mime_type' => 'application/pdf' ] ) );
+		Functions\when( 'clean_attachment_cache' )->justReturn( null );
+
+		// The object was there when it was last looked at, and is gone when the next run starts.
+		$this->queue_s3( $this->s3_head( 4 ), $this->s3_error( 'HeadObject', 'NoSuchKey', 404 ) );
+		$this->assertSame( 'present', \HM\MediaPiiCleaner\Storage\state( $path ) );
+		\HM\MediaPiiCleaner\Dispatcher\sanitize_and_verify( [], 28 );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE, $this->recorded_status() );
+
+		$this->meta = [];
+		\HM\MediaPiiCleaner\Storage\flush_cache();
+		$this->queue_s3( $this->s3_head( 4 ), $this->s3_error( 'HeadObject', 'NoSuchKey', 404 ) );
+		$this->assertSame( 'present', \HM\MediaPiiCleaner\Storage\state( $path ) );
+		$previous_wpdb   = $GLOBALS['wpdb'] ?? null;
+		$GLOBALS['wpdb'] = new \HM\MediaPiiCleaner\Tests\Stubs\FakeWpdb();
+		try {
+			\HM\MediaPiiCleaner\Cli\walk_attachments( [ '29' ], [], 'application/pdf', static fn( \WP_Post $attachment ) => Pdf\sanitize_attachment( $attachment->ID ) );
+		} finally {
+			$GLOBALS['wpdb'] = $previous_wpdb;
+		}
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE, $this->recorded_status() );
+	}
+
 	public function test_s3_generated_size_that_returns_404_is_skipped_and_one_that_errors_is_not() : void {
 		Functions\when( 'get_attached_file' )->justReturn( 's3://bucket/uploads/doc.pdf' );
 

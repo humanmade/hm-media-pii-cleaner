@@ -26,6 +26,7 @@ require_once $plugin_dir . '/inc/fields.php';
 require_once $plugin_dir . '/inc/cli/helpers.php';
 require_once $plugin_dir . '/inc/cli/class-results.php';
 require_once $plugin_dir . '/inc/cli/class-command.php';
+require_once $plugin_dir . '/inc/class-too-large-exception.php';
 require_once $plugin_dir . '/inc/limits.php';
 require_once $plugin_dir . '/inc/storage/class-handler.php';
 require_once $plugin_dir . '/inc/storage/class-s3-uploads-handler.php';

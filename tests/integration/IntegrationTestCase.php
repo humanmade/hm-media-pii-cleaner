@@ -74,6 +74,7 @@ abstract class IntegrationTestCase extends TestCase {
 
 	protected function setUp() : void {
 		parent::setUp();
+		\HM\MediaPiiCleaner\Storage\flush_cache();
 
 		foreach (
 			[

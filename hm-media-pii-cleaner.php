@@ -29,6 +29,7 @@ if ( ! class_exists( \setasign\Fpdi\PdfParser\PdfParser::class ) && is_readable(
 
 require_once __DIR__ . '/inc/constants.php';
 require_once __DIR__ . '/inc/fields.php';
+require_once __DIR__ . '/inc/class-too-large-exception.php';
 require_once __DIR__ . '/inc/limits.php';
 require_once __DIR__ . '/inc/storage/class-handler.php';
 require_once __DIR__ . '/inc/storage/class-s3-uploads-handler.php';

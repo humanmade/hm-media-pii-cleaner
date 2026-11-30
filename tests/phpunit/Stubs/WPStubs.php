@@ -230,3 +230,12 @@ if ( ! function_exists( 'ewww_image_optimizer_get_option' ) ) {
 	}
 }
 
+
+// Records the contexts memory was raised for, so tests can check when it happens.
+if ( ! function_exists( 'wp_raise_memory_limit' ) ) {
+	function wp_raise_memory_limit( string $context = 'admin' ) : string|int|false {
+		$GLOBALS['hm_test_raised_memory'][] = $context;
+
+		return false;
+	}
+}

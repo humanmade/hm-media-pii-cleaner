@@ -9,6 +9,7 @@
 namespace HM\MediaPiiCleaner\Status;
 
 use HM\MediaPiiCleaner\Files;
+use HM\MediaPiiCleaner\Limits;
 
 /**
  * Bootstrap status-related hooks.
@@ -166,6 +167,129 @@ function record_unavailable( int $attachment_id, string $detail, bool $dry_run =
 }
 
 /**
+ * Name the WP-CLI command that processes one attachment.
+ *
+ * @param int $attachment_id Attachment post ID.
+ * @return string For example `wp hm-media-pii-cleaner sanitize-pdfs 12`.
+ */
+function cli_command( int $attachment_id ) : string {
+	$mime    = (string) get_post_mime_type( $attachment_id );
+	$command = match ( true ) {
+		HM_MEDIA_PII_CLEANER_PDF_MIME === $mime                              => 'sanitize-pdfs',
+		in_array( $mime, [ 'image/jpeg', 'image/png', 'image/webp' ], true ) => 'verify-images',
+		'image/gif' === $mime                                                => 'sanitize-gifs',
+		'image/svg+xml' === $mime                                            => 'sanitize-svgs',
+		in_array( $mime, HM_MEDIA_PII_CLEANER_VIDEO_MIMES, true )            => 'sanitize-videos',
+		in_array( $mime, HM_MEDIA_PII_CLEANER_OOXML_MIMES, true )            => 'sanitize-ooxml',
+		default                                                              => 'sanitize-all',
+	};
+
+	return sprintf( 'wp hm-media-pii-cleaner %s %d', $command, $attachment_id );
+}
+
+/**
+ * Record that processing of an attachment has begun.
+ *
+ * If the request dies part-way (out of memory, time limit), the status stays
+ * `in_progress` and the attachment can be found afterwards. A flagged or failed
+ * attachment, and one with a quarantine record, keeps its status.
+ *
+ * @param int $attachment_id Attachment post ID.
+ */
+function mark_in_progress( int $attachment_id ) : void {
+	$status = get_status( $attachment_id );
+
+	if ( in_array( $status, [ HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, HM_MEDIA_PII_CLEANER_STATUS_FAILED ], true ) || Files\is_quarantined( $attachment_id ) ) {
+		return;
+	}
+
+	update_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_META, HM_MEDIA_PII_CLEANER_STATUS_IN_PROGRESS );
+	store_detail( $attachment_id, 'Processing started at ' . gmdate( 'Y-m-d\TH:i:s\Z' ) . '.' );
+}
+
+/**
+ * Has an attachment been in progress for so long that its run must have stopped?
+ *
+ * @param int $attachment_id Attachment post ID.
+ * @return bool
+ */
+function is_interrupted( int $attachment_id ) : bool {
+	if ( HM_MEDIA_PII_CLEANER_STATUS_IN_PROGRESS !== get_status( $attachment_id ) ) {
+		return false;
+	}
+
+	// The detail holds the start time, as `Processing started at 2026-11-30T16:40:00Z.`
+	$started = 1 === preg_match( '/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ/', get_detail( $attachment_id ), $match ) ? strtotime( $match[0] ) : false;
+
+	return false === $started || $started < time() - HM_MEDIA_PII_CLEANER_INTERRUPTED_AFTER;
+}
+
+/**
+ * Describe an attachment whose processing stopped part-way.
+ *
+ * @param int $attachment_id Attachment post ID.
+ * @return string
+ */
+function interrupted_detail( int $attachment_id ) : string {
+	return sprintf(
+		'Interrupted (out of memory or time limit?). Run `%s` with a higher memory_limit.',
+		cli_command( $attachment_id )
+	);
+}
+
+/**
+ * Explain what an administrator can do about a file that is too large to check.
+ *
+ * @param int                        $attachment_id Attachment post ID.
+ * @param Limits\Too_Large_Exception $error         The refusal.
+ * @return string
+ */
+function too_large_detail( int $attachment_id, Limits\Too_Large_Exception $error ) : string {
+	$run = sprintf( '`wp hm-media-pii-cleaner sanitize-all` (or, for this file only, `%s`)', cli_command( $attachment_id ) );
+
+	if ( Limits\Too_Large_Exception::CAUSE_MAXIMUM === $error->get_cause() ) {
+		return sprintf(
+			'Too large to check: the file is over the configured maximum size for its type (the HM_MEDIA_PII_CLEANER_MAX_*_BYTES constants). Raise the maximum, then run %s. %s',
+			$run,
+			$error->getMessage()
+		);
+	}
+
+	return sprintf(
+		'Too large to check with the current memory limit (%s). Run %s with a higher PHP memory_limit. %s',
+		(string) ini_get( 'memory_limit' ),
+		$run,
+		$error->getMessage()
+	);
+}
+
+/**
+ * Record that a file was too large to check with the current limits.
+ *
+ * The file isn't known to be unsafe, so it is neither flagged nor quarantined,
+ * and it stays unsanitized so a bulk run processes it again. A flagged or failed
+ * attachment, and one with a quarantine record, keeps its status and detail.
+ *
+ * @param int    $attachment_id Attachment post ID.
+ * @param string $detail        Free-text explanation, from too_large_detail().
+ * @param bool   $dry_run       Whether to report the outcome without writing it.
+ * @return bool Whether the too-large status is recorded.
+ */
+function record_too_large( int $attachment_id, string $detail, bool $dry_run = false ) : bool {
+	$status = get_status( $attachment_id );
+
+	if ( in_array( $status, [ HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, HM_MEDIA_PII_CLEANER_STATUS_FAILED ], true ) || Files\is_quarantined( $attachment_id ) ) {
+		return false;
+	}
+
+	if ( ! $dry_run ) {
+		set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_TOO_LARGE, $detail );
+	}
+
+	return true;
+}
+
+/**
  * Describe why a missing file left an attachment's status unchanged.
  *
  * @param int $attachment_id Attachment post ID.
@@ -244,14 +368,22 @@ function render_media_column( string $column_name, int $attachment_id ) : void {
 		HM_MEDIA_PII_CLEANER_STATUS_FLAGGED     => [ '#B32D2E', __( 'Flagged for review', 'hm-media-pii-cleaner' ) ],
 		HM_MEDIA_PII_CLEANER_STATUS_FAILED      => [ '#B32D2E', __( 'Failed', 'hm-media-pii-cleaner' ) ],
 		HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE => [ '#646970', __( 'File not available', 'hm-media-pii-cleaner' ) ],
+		HM_MEDIA_PII_CLEANER_STATUS_TOO_LARGE   => [ '#646970', __( 'Too large to check', 'hm-media-pii-cleaner' ) ],
+		HM_MEDIA_PII_CLEANER_STATUS_IN_PROGRESS => [ '#646970', __( 'Processing', 'hm-media-pii-cleaner' ) ],
 	];
 
 	[ $color, $label ] = $labels[ $status ] ?? [ '#999', $status ];
+	$detail            = get_detail( $attachment_id );
+
+	if ( is_interrupted( $attachment_id ) ) {
+		$label  = __( 'Interrupted', 'hm-media-pii-cleaner' );
+		$detail = interrupted_detail( $attachment_id );
+	}
 
 	printf(
 		'<span style="color:%1$s;font-weight:600;" title="%2$s">%3$s</span>',
 		esc_attr( $color ),
-		esc_attr( get_detail( $attachment_id ) ),
+		esc_attr( $detail ),
 		esc_html( $label )
 	);
 }
@@ -282,8 +414,9 @@ function find_attachments_with_status( array $statuses ) : array {
 }
 
 /**
- * Show persistent admin notices enumerating flagged/failed attachments, and
- * attachments whose files weren't available to process.
+ * Show persistent admin notices enumerating flagged/failed attachments,
+ * attachments whose files weren't available to process, and attachments that
+ * were too large to check, and attachments whose processing stopped part-way.
  */
 function render_admin_notice() : void {
 	if ( ! current_user_can( 'upload_files' ) ) {
@@ -292,6 +425,8 @@ function render_admin_notice() : void {
 
 	$flagged     = find_attachments_with_status( [ HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, HM_MEDIA_PII_CLEANER_STATUS_FAILED ] );
 	$unavailable = find_attachments_with_status( [ HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE ] );
+	$too_large   = find_attachments_with_status( [ HM_MEDIA_PII_CLEANER_STATUS_TOO_LARGE ] );
+	$interrupted = array_values( array_filter( find_attachments_with_status( [ HM_MEDIA_PII_CLEANER_STATUS_IN_PROGRESS ] ), __NAMESPACE__ . '\\is_interrupted' ) );
 
 	if ( ! empty( $flagged ) ) {
 		echo '<div class="notice notice-warning"><p>';
@@ -330,6 +465,39 @@ function render_admin_notice() : void {
 			) ),
 			count( $unavailable )
 		);
+		echo ' <a href="' . esc_url( admin_url( 'upload.php' ) ) . '">' . esc_html__( 'View in Media Library', 'hm-media-pii-cleaner' ) . '</a>';
+		echo '</p></div>';
+	}
+
+	if ( ! empty( $too_large ) ) {
+		echo '<div class="notice notice-info"><p>';
+		printf(
+			/* translators: %d: number of attachments that were too large to check. */
+			esc_html( _n(
+				'%d file was too large to check with the current memory limit, so it was not processed. Run the WP-CLI commands with a higher PHP memory_limit to process it.',
+				'%d files were too large to check with the current memory limit, so they were not processed. Run the WP-CLI commands with a higher PHP memory_limit to process them.',
+				count( $too_large ),
+				'hm-media-pii-cleaner'
+			) ),
+			count( $too_large )
+		);
+		echo ' <a href="' . esc_url( admin_url( 'upload.php' ) ) . '">' . esc_html__( 'View in Media Library', 'hm-media-pii-cleaner' ) . '</a>';
+		echo '</p></div>';
+	}
+
+	if ( ! empty( $interrupted ) ) {
+		echo '<div class="notice notice-info"><p>';
+		printf(
+			/* translators: %d: number of attachments whose processing stopped part-way. */
+			esc_html( _n(
+				'Processing %d file stopped part-way, so it was not checked (out of memory or time limit?). Run the WP-CLI command for it with a higher PHP memory_limit.',
+				'Processing %d files stopped part-way, so they were not checked (out of memory or time limit?). Run the WP-CLI commands for them with a higher PHP memory_limit.',
+				count( $interrupted ),
+				'hm-media-pii-cleaner'
+			) ),
+			count( $interrupted )
+		);
+		echo ' ' . esc_html( implode( '; ', array_map( static fn( int $id ) : string => cli_command( $id ), array_slice( $interrupted, 0, 5 ) ) ) );
 		echo ' <a href="' . esc_url( admin_url( 'upload.php' ) ) . '">' . esc_html__( 'View in Media Library', 'hm-media-pii-cleaner' ) . '</a>';
 		echo '</p></div>';
 	}

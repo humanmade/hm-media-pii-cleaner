@@ -75,6 +75,62 @@ class PdfSanitizeAttachmentTest extends PdfRewriteTestCase {
 		$this->assertStringContainsString( 'Hello rewrite', $this->pdf_text( $written ) );
 	}
 
+	public function test_the_budget_before_the_rewrite_also_covers_the_output() : void {
+		$path = $this->attach( $this->leaky_pdf() );
+
+		// The memory in use grows after the first reading, as it does once the file and its output are in memory.
+		$readings = 0;
+		\Patchwork\redefine( 'ini_get', fn( string $name ) => 'memory_limit' === $name ? '24M' : \Patchwork\relay() );
+		\Patchwork\redefine( 'memory_get_usage', static function () use ( &$readings ) : int {
+			return 1 === ++$readings ? 0 : 22 * 1024 * 1024;
+		} );
+
+		$outcome = Pdf\sanitize_attachment( 1 );
+
+		$this->assertTrue( $outcome['ok'], $outcome['reason'] );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_SANITIZED, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertStringNotContainsString( 'INFO-AUTHOR-MARKER', $this->everything_in( (string) file_get_contents( $path ) ) );
+	}
+
+	private function many_objects_pdf() : string {
+		$objects = $this->page_objects();
+
+		for ( $number = 7; $number < 3007; $number++ ) {
+			$objects[ $number ] = "<< /K $number >>";
+		}
+
+		return $this->classic_pdf( $objects );
+	}
+
+	public function test_a_pdf_with_too_many_objects_for_the_memory_is_too_large_and_untouched() : void {
+		$source = $this->many_objects_pdf();
+		$path   = $this->attach( $source );
+
+		// 3,000 objects need about 2.1 MiB at 700 bytes each; 2 MiB is left once the reserve is taken off.
+		\Patchwork\redefine( 'ini_get', fn( string $name ) => 'memory_limit' === $name ? '18M' : \Patchwork\relay() );
+		\Patchwork\redefine( 'memory_get_usage', fn() => 0 );
+
+		$outcome = Pdf\sanitize_attachment( 1 );
+
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_TOO_LARGE, $outcome['status'] );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_TOO_LARGE, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertStringContainsString( 'PDF has 3007 objects', $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
+		$this->assertSame( $source, file_get_contents( $path ), 'The file is not rewritten.' );
+	}
+
+	public function test_a_pdf_with_many_objects_is_cleaned_when_the_memory_is_there() : void {
+		$path = $this->attach( $this->many_objects_pdf() );
+
+		\Patchwork\redefine( 'ini_get', fn( string $name ) => 'memory_limit' === $name ? '40M' : \Patchwork\relay() );
+		\Patchwork\redefine( 'memory_get_usage', fn() => 0 );
+
+		$outcome = Pdf\sanitize_attachment( 1 );
+
+		$this->assertTrue( $outcome['ok'], $outcome['reason'] );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_SANITIZED, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertNotSame( '', (string) file_get_contents( $path ) );
+	}
+
 	public function test_a_dry_run_changes_nothing() : void {
 		$source = $this->leaky_pdf();
 		$path   = $this->attach( $source );

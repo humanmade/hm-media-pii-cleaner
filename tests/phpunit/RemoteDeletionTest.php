@@ -150,6 +150,7 @@ class RemoteDeletionTest extends TestCase {
 		// The object is still there after the delete.
 		$this->queue_s3( $this->s3_head( 12 ), new Result( [] ), $this->s3_head( 12 ) );
 		$this->assertFalse( Images\remove_pdf_preview_images( 47, $metadata ) );
+		Storage\flush_cache();
 
 		// The lookups error, so the file is never confirmed gone.
 		$this->queue_s3(
@@ -158,9 +159,11 @@ class RemoteDeletionTest extends TestCase {
 			$this->s3_error( 'HeadObject', 'InternalError', 500 )
 		);
 		$this->assertFalse( Images\remove_pdf_preview_images( 47, $metadata ) );
+		Storage\flush_cache();
 
 		$this->queue_s3( $this->s3_head( 12 ), ...$this->confirmed_delete() );
 		$this->assertTrue( Images\remove_pdf_preview_images( 47, $metadata ) );
+		Storage\flush_cache();
 
 		$this->queue_s3( $this->s3_error( 'HeadObject', 'NotFound', 404 ) );
 		$this->assertTrue( Images\remove_pdf_preview_images( 47, $metadata ), 'A preview that is already missing counts as removed.' );
@@ -176,6 +179,7 @@ class RemoteDeletionTest extends TestCase {
 		);
 
 		$this->assertNull( Images\find_residual_jpeg_metadata( 48 ) );
+		Storage\flush_cache();
 
 		$this->assertStringContainsString( self::FIRST, (string) Images\find_residual_jpeg_metadata( 48 ) );
 	}

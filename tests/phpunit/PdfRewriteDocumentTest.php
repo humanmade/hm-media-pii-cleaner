@@ -35,6 +35,12 @@ class PdfRewriteDocumentTest extends PdfRewriteTestCase {
 		return $value instanceof PdfDictionary ? Document::name_of( $value->value['Type'] ?? null ) : null;
 	}
 
+	public function test_the_object_count_is_the_size_of_the_cross_reference_table() : void {
+		$document = $this->open_bytes( $this->classic_pdf( $this->page_objects() ) );
+
+		$this->assertSame( 6, $document->get_object_count(), 'Objects 1 to 5 and the free entry 0.' );
+	}
+
 	public function test_reads_a_classic_table() : void {
 		$document = $this->open_bytes( $this->classic_pdf( $this->page_objects(), [ 'version' => '1.4' ] ) );
 

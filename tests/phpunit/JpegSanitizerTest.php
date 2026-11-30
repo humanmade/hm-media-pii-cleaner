@@ -209,4 +209,67 @@ class JpegSanitizerTest extends TestCase {
 		$this->assertStringContainsString( '2026-07-22T12:34:56+03:00', $result['data'] );
 		$this->assertStringContainsString( 'en-GB', $result['data'] );
 	}
+
+	/**
+	 * What is_stripped_jpeg_stream() says about a JPEG held in a string.
+	 */
+	private function streamed_verdict( string $jpeg ) : bool {
+		return Images\is_stripped_jpeg_stream( strlen( $jpeg ), static fn( int $offset, int $length ) : string => substr( $jpeg, $offset, $length ) );
+	}
+
+	public static function streamed_jpegs() : array {
+		$scan     = static fn( string $body ) : string => "\xFF\xDA" . pack( 'n', 2 ) . $body;
+		$segment  = static fn( int $id, string $payload ) : string => "\xFF" . chr( $id ) . pack( 'n', strlen( $payload ) + 2 ) . $payload;
+		$jfif     = $segment( 0xE0, "JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00" );
+		$exif     = $segment( 0xE1, "Exif\x00\x00II*\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00" );
+		$comment  = $segment( 0xFE, 'a comment' );
+		$noise    = str_replace( "\xFF", "\xFF\x00", random_bytes( 200000 ) );
+		$boundary = str_repeat( 'a', 65535 ) . "\xFF\x00" . str_repeat( 'b', 65534 ) . "\xFF\xD0" . str_repeat( 'c', 100 );
+		$fill     = str_repeat( 'a', 65535 ) . "\xFF\xFF\xFF\xFE";
+
+		return [
+			'clean'                          => [ "\xFF\xD8" . $jfif . $scan( 'data' ) . "\xFF\xD9" ],
+			'exif'                           => [ "\xFF\xD8" . $jfif . $exif . $scan( 'data' ) . "\xFF\xD9" ],
+			'comment between scans'          => [ "\xFF\xD8" . $jfif . $scan( 'one' ) . $comment . $scan( 'two' ) . "\xFF\xD9" ],
+			'clean, two scans'               => [ "\xFF\xD8" . $jfif . $scan( 'one' ) . $scan( 'two' ) . "\xFF\xD9" ],
+			'noise scan'                     => [ "\xFF\xD8" . $jfif . $scan( $noise ) . "\xFF\xD9" ],
+			'noise scan with exif'           => [ "\xFF\xD8" . $exif . $scan( $noise ) . "\xFF\xD9" ],
+			'stuffed byte at a chunk end'    => [ "\xFF\xD8" . $jfif . $scan( $boundary ) . "\xFF\xD9" ],
+			'fill bytes across a chunk end'  => [ "\xFF\xD8" . $jfif . $scan( $fill ) . "\xFF\xD9" ],
+			'comment after a long scan'      => [ "\xFF\xD8" . $jfif . $scan( $boundary ) . $comment . "\xFF\xD9" ],
+			'bytes after the EOI'            => [ "\xFF\xD8" . $jfif . $scan( 'data' ) . "\xFF\xD9trailing" ],
+			'no EOI'                         => [ "\xFF\xD8" . $jfif . $scan( 'data' ) . $comment ],
+			'scan to the end of the file'    => [ "\xFF\xD8" . $jfif . $scan( 'data without an end' ) ],
+			'truncated segment'              => [ "\xFF\xD8" . $jfif . "\xFF\xE1\x10\x00short" ],
+			'bad SOI'                        => [ 'not a jpeg at all' ],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider( 'streamed_jpegs' )]
+	public function test_the_streamed_check_agrees_with_stripping_the_whole_file( string $jpeg ) : void {
+		try {
+			$expected = Images\strip_jpeg_metadata( $jpeg )['data'] === $jpeg;
+		} catch ( \RuntimeException $e ) {
+			$expected = false;
+		}
+
+		$this->assertSame( $expected, $this->streamed_verdict( $jpeg ) );
+	}
+
+	public function test_the_streamed_check_never_asks_for_the_whole_image() : void {
+		$jpeg    = "\xFF\xD8" . "\xFF\xE0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00" . "\xFF\xDA\x00\x02" . str_repeat( 'x', 300000 ) . "\xFF\xD9";
+		$largest = 0;
+
+		$clean = Images\is_stripped_jpeg_stream(
+			strlen( $jpeg ),
+			static function ( int $offset, int $length ) use ( $jpeg, &$largest ) : string {
+				$largest = max( $largest, $length );
+
+				return substr( $jpeg, $offset, $length );
+			}
+		);
+
+		$this->assertTrue( $clean );
+		$this->assertLessThanOrEqual( 65536, $largest );
+	}
 }

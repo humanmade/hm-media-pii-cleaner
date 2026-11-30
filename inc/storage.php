@@ -172,6 +172,16 @@ function clear_stat_cache( string $path ) : void {
 }
 
 /**
+ * Forget what the storage handlers kept about files, such as an object's size.
+ *
+ * Call this when processing of an attachment starts, so a file another process
+ * has changed since the last run is looked at again.
+ */
+function flush_cache() : void {
+	s3_uploads_handler()->flush_cache();
+}
+
+/**
  * Check that an `s3://` object has the given size and SHA-256 hash, reading
  * it back through the S3 client.
  *

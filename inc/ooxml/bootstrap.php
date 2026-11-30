@@ -34,6 +34,8 @@ function sanitize_ooxml_attachment( int $attachment_id, array $metadata ) : void
 		return;
 	}
 
+	Status\mark_in_progress( $attachment_id );
+
 	foreach ( $paths as $index => $path ) {
 		$state = 0 === $index ? $main_state : Storage\state( $path );
 
@@ -51,6 +53,9 @@ function sanitize_ooxml_attachment( int $attachment_id, array $metadata ) : void
 			$original  = Limits\read_file( $path, $mime );
 			$result    = strip_ooxml_metadata( $original );
 			$rechecked = strip_ooxml_metadata( $result['data'] );
+		} catch ( Limits\Too_Large_Exception $e ) {
+			Status\record_too_large( $attachment_id, Status\too_large_detail( $attachment_id, $e ) );
+			return;
 		} catch ( \RuntimeException $e ) {
 			Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, "OOXML parse error on $path: " . $e->getMessage() );
 			return;

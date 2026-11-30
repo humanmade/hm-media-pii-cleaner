@@ -23,6 +23,13 @@ namespace HM\MediaPiiCleaner\Storage;
 class S3_Uploads_Handler extends Handler {
 
 	/**
+	 * Answers of `headObject` requests made during this request, by path: `present` with the result, or `missing` with null.
+	 *
+	 * @var array<string, array{0: string, 1: object|null}>
+	 */
+	private array $heads = [];
+
+	/**
 	 * Does this handler claim the path?
 	 *
 	 * That is every `s3://` URL, unless S3 Uploads' local mode is on.
@@ -58,7 +65,8 @@ class S3_Uploads_Handler extends Handler {
 	 * Work out whether an object is there to be read.
 	 *
 	 * A `headObject` request decides: a 404 means missing and any other failure
-	 * means unknown.
+	 * means unknown. The answer is kept until the object is written, deleted or
+	 * copied over, or until `flush_cache()`, so a state and a size cost one request.
 	 *
 	 * @param string $path `s3://bucket/key` URL.
 	 * @return string `present`, `missing` or `unknown`.
@@ -68,51 +76,22 @@ class S3_Uploads_Handler extends Handler {
 			return 'unknown';
 		}
 
-		$location = self::parse_path( $path );
-
-		if ( null === $location ) {
-			return 'missing';
-		}
-
-		try {
-			self::client()->headObject(
-				[
-					'Bucket' => $location[0],
-					'Key'    => $location[1],
-				]
-			);
-		} catch ( \Throwable $error ) {
-			return self::is_missing_error( $error ) ? 'missing' : 'unknown';
-		}
-
-		return 'present';
+		return $this->head( $path )[0];
 	}
 
 	/**
-	 * Get an object's size in bytes with a `headObject` request.
+	 * Get an object's size in bytes from its `headObject` result.
 	 *
 	 * @param string $path `s3://bucket/key` URL.
 	 * @return int|null Size in bytes, or null when it can't be determined.
 	 */
 	public function size( string $path ) : ?int {
-		$location = $this->has_client() ? self::parse_path( $path ) : null;
-
-		if ( null === $location ) {
+		if ( ! $this->has_client() ) {
 			return null;
 		}
 
-		try {
-			$head = self::client()->headObject(
-				[
-					'Bucket' => $location[0],
-					'Key'    => $location[1],
-				]
-			);
-		} catch ( \Throwable $error ) {
-			return null;
-		}
-
-		$length = $head['ContentLength'] ?? null;
+		[ $state, $head ] = $this->head( $path );
+		$length            = 'present' === $state ? ( $head['ContentLength'] ?? null ) : null;
 
 		return is_numeric( $length ) && $length >= 0 ? (int) $length : null;
 	}
@@ -141,7 +120,8 @@ class S3_Uploads_Handler extends Handler {
 
 	/**
 	 * Check that an object has the given size and SHA-256 hash, reading it back
-	 * through the S3 client.
+	 * through the S3 client. The size comes from a new `headObject` request, not
+	 * from the answers kept.
 	 *
 	 * @param string $path          `s3://bucket/key` URL.
 	 * @param int    $length        Expected size in bytes.
@@ -161,13 +141,13 @@ class S3_Uploads_Handler extends Handler {
 		];
 
 		try {
-			$client = self::client();
-			$head   = $client->headObject( $params );
+			[ $state, $head ] = $this->head( $path, true );
 
-			if ( $length !== (int) ( $head['ContentLength'] ?? -1 ) ) {
+			if ( 'present' !== $state || $length !== (int) ( $head['ContentLength'] ?? -1 ) ) {
 				return false;
 			}
 
+			$client = self::client();
 			$body    = $client->getObject( $params )['Body'] ?? null;
 			$context = hash_init( 'sha256' );
 
@@ -370,7 +350,7 @@ class S3_Uploads_Handler extends Handler {
 	}
 
 	/**
-	 * Drop cached `stat()` results for a path.
+	 * Drop cached `stat()` results and kept `headObject` answers for a path.
 	 *
 	 * S3 Uploads' stream wrapper keeps `url_stat` results in a cache stored in the
 	 * default stream context, so a write or delete made through the S3 client
@@ -387,7 +367,63 @@ class S3_Uploads_Handler extends Handler {
 			$cache->remove( $path );
 		}
 
+		unset( $this->heads[ $path ] );
+
 		parent::clear_stat_cache( $path );
+	}
+
+	/**
+	 * Forget every `headObject` answer kept.
+	 *
+	 * Something other than this handler, such as an image optimizer, can change an
+	 * object between two runs of the sanitizers, so each run starts with none.
+	 */
+	public function flush_cache() : void {
+		$this->heads = [];
+	}
+
+	/**
+	 * Ask S3 whether an object is there, and keep the answer until the object changes.
+	 *
+	 * A 404 is `missing` and any other failure is `unknown`. Only `present` and `missing`
+	 * are kept.
+	 *
+	 * @param string $path  `s3://bucket/key` URL.
+	 * @param bool   $fresh Whether to send a new request even when an answer is kept. The new answer is kept.
+	 * @return array{0: string, 1: object|null} `present` with the `headObject` result, `missing` or `unknown`, with null.
+	 */
+	private function head( string $path, bool $fresh = false ) : array {
+		$location = self::parse_path( $path );
+
+		if ( null === $location ) {
+			return [ 'missing', null ];
+		}
+
+		if ( ! $fresh && isset( $this->heads[ $path ] ) ) {
+			return $this->heads[ $path ];
+		}
+
+		try {
+			$answer = [
+				'present',
+				self::client()->headObject(
+					[
+						'Bucket' => $location[0],
+						'Key'    => $location[1],
+					]
+				),
+			];
+		} catch ( \Throwable $error ) {
+			if ( ! self::is_missing_error( $error ) ) {
+				return [ 'unknown', null ];
+			}
+
+			$answer = [ 'missing', null ];
+		}
+
+		$this->heads[ $path ] = $answer;
+
+		return $answer;
 	}
 
 	/**
@@ -627,12 +663,11 @@ class S3_Uploads_Handler extends Handler {
 			$acl_params = null === $fixed_acl ? [] : [ 'ACL' => $fixed_acl ];
 
 			if ( null === $fixed_acl ) {
-				$existing = $client->headObject(
-					[
-						'Bucket' => $bucket,
-						'Key'    => $key,
-					]
-				);
+				[ $state, $existing ] = $this->head( $path );
+
+				if ( 'present' !== $state ) {
+					return false;
+				}
 
 				foreach ( self::preserved_headers() as $header ) {
 					$value = $existing[ $header ] ?? null;
@@ -659,6 +694,9 @@ class S3_Uploads_Handler extends Handler {
 			if ( isset( $put_params['ACL'] ) && '' !== $put_params['ACL'] ) {
 				$put_params = array_diff_key( $put_params, array_flip( array_diff( self::acl_param_keys(), [ 'ACL' ] ) ) );
 			}
+
+			// Whatever the PUT does, the answers kept for the object are out of date.
+			unset( $this->heads[ $path ] );
 
 			try {
 				$client->putObject( $put_params );
@@ -706,14 +744,9 @@ class S3_Uploads_Handler extends Handler {
 		}
 
 		try {
-			$client = self::client();
-			$head   = $client->headObject(
-				[
-					'Bucket' => $from[0],
-					'Key'    => $from[1],
-				]
-			);
-			$length = (int) ( $head['ContentLength'] ?? -1 );
+			$client           = self::client();
+			[ $state, $head ] = $this->head( $source );
+			$length           = 'present' === $state ? (int) ( $head['ContentLength'] ?? -1 ) : -1;
 
 			if ( $length < 0 ) {
 				return false;
@@ -733,6 +766,9 @@ class S3_Uploads_Handler extends Handler {
 				$params = array_diff_key( $params, array_flip( array_diff( self::acl_param_keys(), [ 'ACL' ] ) ) );
 			}
 
+			// Whatever the copy does, the answers kept for the destination are out of date.
+			unset( $this->heads[ $destination ] );
+
 			try {
 				$client->copyObject( $params );
 			} catch ( \Throwable $error ) {
@@ -747,16 +783,11 @@ class S3_Uploads_Handler extends Handler {
 
 			$this->clear_stat_cache( $destination );
 
-			$copied = $client->headObject(
-				[
-					'Bucket' => $to[0],
-					'Key'    => $to[1],
-				]
-			);
+			[ $copied_state, $copied ] = $this->head( $destination, true );
 		} catch ( \Throwable $error ) {
 			return false;
 		}
 
-		return $length === (int) ( $copied['ContentLength'] ?? -1 );
+		return 'present' === $copied_state && $length === (int) ( $copied['ContentLength'] ?? -1 );
 	}
 }

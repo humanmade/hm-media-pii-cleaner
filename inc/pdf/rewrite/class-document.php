@@ -252,6 +252,18 @@ final class Document {
 	}
 
 	/**
+	 * Number of object numbers the cross-reference sections of every revision list, free entries included.
+	 *
+	 * Each number counts once, however many revisions list it. It is the size of the merged table
+	 * built when the file is opened, so it is known without reading any object.
+	 *
+	 * @return int
+	 */
+	public function get_object_count() : int {
+		return count( $this->kinds );
+	}
+
+	/**
 	 * Number of cross-reference sections on the /Prev chain; one for a file with a single revision.
 	 *
 	 * @return int
@@ -382,6 +394,48 @@ final class Document {
 	public function raw_stream( PdfStream $stream ) : string {
 		try {
 			return $this->read_body( $stream );
+		} catch ( \Throwable $error ) {
+			throw Exception::wrap( $error );
+		}
+	}
+
+	/**
+	 * Length of a stream's stored bytes.
+	 *
+	 * A stream from the file has its length checked against the file, as raw_stream() does.
+	 *
+	 * @param PdfStream $stream Stream from get() or built with PdfStream::create().
+	 * @return int
+	 * @throws Exception When the length is invalid or disagrees with the file.
+	 */
+	public function get_stream_length( PdfStream $stream ) : int {
+		try {
+			return isset( $this->bodies[ $stream ] ) ? $this->body_length( $stream ) : strlen( (string) $stream->getStream() );
+		} catch ( \Throwable $error ) {
+			throw Exception::wrap( $error );
+		}
+	}
+
+	/**
+	 * Read part of a stream's stored bytes, without reading the rest.
+	 *
+	 * Call get_stream_length() first to check the stream against the file.
+	 *
+	 * @param PdfStream $stream Stream from get() or built with PdfStream::create().
+	 * @param int       $offset Offset from the start of the stored bytes.
+	 * @param int       $length Number of bytes, cut short at the end of the stream.
+	 * @return string
+	 * @throws Exception When the stream can't be read.
+	 */
+	public function read_stream_part( PdfStream $stream, int $offset, int $length ) : string {
+		try {
+			if ( ! isset( $this->bodies[ $stream ] ) ) {
+				return substr( (string) $stream->getStream(), $offset, $length );
+			}
+
+			$available = self::int_of( $this->resolve( $stream->value->value['Length'] ?? null ), Exception::BAD_STREAM ) - $offset;
+
+			return $available > 0 && $length > 0 ? $this->parser->read_bytes( $this->bodies[ $stream ] + $offset, min( $length, $available ) ) : '';
 		} catch ( \Throwable $error ) {
 			throw Exception::wrap( $error );
 		}
@@ -813,6 +867,17 @@ final class Document {
 			return (string) $stream->getStream();
 		}
 
+		return $this->parser->read_bytes( $this->bodies[ $stream ], $this->body_length( $stream ) );
+	}
+
+	/**
+	 * Length of the stored bytes of a stream parsed from the file, checked against the file.
+	 *
+	 * @param PdfStream $stream Stream with a recorded start in the file.
+	 * @return int
+	 * @throws Exception When the length is invalid, the stream runs past the file, or `endstream` doesn't follow it.
+	 */
+	private function body_length( PdfStream $stream ) : int {
 		$start  = $this->bodies[ $stream ];
 		$length = self::int_of( $this->resolve( $stream->value->value['Length'] ?? null ), Exception::BAD_STREAM );
 		if ( $start + $length >= $this->parser->get_length() ) {
@@ -824,7 +889,7 @@ final class Document {
 			throw new Exception( Exception::BAD_STREAM, 'PDF stream /Length disagrees with the file.' );
 		}
 
-		return $this->parser->read_bytes( $start, $length );
+		return $length;
 	}
 
 	/**

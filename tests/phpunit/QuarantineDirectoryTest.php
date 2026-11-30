@@ -1055,7 +1055,7 @@ class QuarantineDirectoryTest extends TestCase {
 		);
 		Functions\when( 'get_post_stati' )->justReturn( [ 'inherit' => 'inherit' ] );
 		Functions\when( 'get_posts' )->alias(
-			static fn( array $args ) : array => [ HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE ] === $args['meta_query'][0]['value'] ? [] : [ 1 ]
+			static fn( array $args ) : array => [ HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, HM_MEDIA_PII_CLEANER_STATUS_FAILED ] === $args['meta_query'][0]['value'] ? [ 1 ] : []
 		);
 
 		ob_start();
