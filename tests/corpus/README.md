@@ -71,7 +71,7 @@ The script needs `qpdf`. It also writes `fixtures/harness/superseded-revision-le
 
 ## Extra files
 
-`HM_PII_CORPUS_EXTRA=/some/dir` also sanitizes every PDF under that directory, for example a folder of private samples that must not be committed. These files get only the generic checks: the sanitizer must not crash, a sanitized file must show no personal field in exiftool (the list above), have one revision, leave no other file beside it and keep its page count must match, and `qpdf --check` must pass on the output when it passes on the input. When the input already fails `qpdf --check`, the output isn't held to it and the report says "input already damaged". The results go to `tests/corpus/report-extra.md`.
+`HM_PII_CORPUS_EXTRA=/some/dir` also sanitizes every PDF under that directory, for example a folder of private samples that must not be committed. These files get only the generic checks: the sanitizer must not crash, a sanitized file must show no personal field in exiftool (the list above), have one revision, leave no other file beside it and keep its page count, and `qpdf --check` must pass on the output when it passes on the input. When the input already fails `qpdf --check`, the output isn't held to it and the report says "input already damaged". The results go to `tests/corpus/report-extra.md`.
 
 ```
 HM_PII_CORPUS_EXTRA=/some/dir composer test:corpus
