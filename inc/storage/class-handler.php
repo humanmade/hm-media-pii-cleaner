@@ -179,7 +179,7 @@ class Handler {
 	 * into place, without loading the file into memory, and any other stream
 	 * destination is copied to directly.
 	 *
-	 * `Storage\copy_private()` calls this when this handler handles both paths.
+	 * `Storage\copy_private()` calls this when the handlers of both paths are of the same class.
 	 * Any other copy goes through `open_read()` and `write_private_from()`.
 	 *
 	 * @param string $source      Source file path.
@@ -359,7 +359,7 @@ class Handler {
 	 * checked, and must end up with mode 0700. The other rules are for a location
 	 * the site's implementer chose. The parent may be a link, such as a shared
 	 * directory a deployment tool links to, but the directory itself may not be.
-	 * Neither may belong to a particular user, and neither may be accessible to
+	 * Neither has to belong to the user PHP runs as, and neither may be accessible to
 	 * other users after the plugin tries to set the mode 0700, so a directory
 	 * that is shared with a group is accepted. For any other stream directory and
 	 * its parent, a failure to change the mode is ignored.

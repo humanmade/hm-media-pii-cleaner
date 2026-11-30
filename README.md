@@ -106,6 +106,10 @@ Optional constants for `wp-config.php`:
 ```php
 add_filter( 'hm_media_pii_cleaner_quarantine', function ( bool $quarantine, int $attachment_id ) : bool {
 	// Only quarantine PDFs; flag everything else and leave the files in place.
+	if ( 0 === $attachment_id ) {
+		return $quarantine;
+	}
+
 	return 'application/pdf' === get_post_mime_type( $attachment_id ) ? $quarantine : false;
 }, 10, 2 );
 ```
