@@ -1,67 +1,116 @@
 name: Release
 
-# Publish a release in GitHub with a new tag like v1.2.0. This workflow then
-# writes the version into the plugin header, commits that onto the tag, and
-# attaches the installable zip (with production vendor/) to the release.
+# Run from the Actions tab with a version such as 1.2.0. The workflow writes
+# the version into the plugin header on a commit off main, builds the
+# installable zip (with production vendor/), tags that commit once as v1.2.0,
+# then publishes a GitHub release with the zip attached. The tag is never moved
+# or force-pushed, so Packagist sees each version exactly once.
+#
+# If the tag exists but its release doesn't (a run failed after the push),
+# running it again with the same version builds from the tag and publishes it.
 
 on:
-  release:
-    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, without a leading "v" (for example 1.2.0 or 1.2.0-beta.1)'
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.event.release.tag_name }}
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
-    name: Version and attach plugin zip
+    name: Tag and publish
     runs-on: ubuntu-latest
     env:
-      TAG: ${{ github.event.release.tag_name }}
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Check out the tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.release.tag_name }}
-
-      - name: Read version from tag
+      - name: Validate version
         run: |
-          VERSION="${TAG#v}"
-          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Tag $TAG is not a version like v1.2.0"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|RC)\.[0-9]+)?$ ]]; then
+            echo "::error::Version must look like 1.2.0 or 1.2.0-beta.1 (alpha, beta or RC), without a leading v. Got: $VERSION"
             exit 1
           fi
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "TAG=v$VERSION" >> "$GITHUB_ENV"
+
+      - name: Check for an existing tag
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --silent 2> /dev/null; then
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+              echo "::error::$TAG is already released. Tags are never moved, so pick a new version."
+              exit 1
+            fi
+            echo "::notice::$TAG exists without a release. Publishing it from the existing tag."
+            echo "RESUME=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RESUME == '1' && env.TAG || 'main' }}
+
+      - name: Write version to the plugin header
+        if: env.RESUME != '1'
+        run: |
+          if ! grep -q '^ \* Version: __VERSION__$' hm-media-pii-cleaner.php; then
+            echo "::error::Plugin header on main has no Version: __VERSION__ placeholder"
+            exit 1
+          fi
+          sed -i "s/^ \* Version: __VERSION__$/ * Version: $VERSION/" hm-media-pii-cleaner.php
+
+      - name: Check the tagged version
+        if: env.RESUME == '1'
+        run: |
+          if ! grep -q "^ \* Version: $VERSION\$" hm-media-pii-cleaner.php; then
+            echo "::error::Plugin header on $TAG is not Version: $VERSION"
+            exit 1
+          fi
 
       - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
         with:
           php-version: '8.3'
           tools: composer
 
-      # Keeps the tag's source (and Composer installs from it) showing the real
-      # version. Skipped when the tag already carries it, e.g. on a re-run.
-      - name: Write version to the tag
-        run: |
-          if grep -q '^ \* Version: __VERSION__$' hm-media-pii-cleaner.php; then
-            sed -i "s/__VERSION__/$VERSION/" hm-media-pii-cleaner.php
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -am "Set version to $VERSION"
-            git tag -fa "$TAG" -m "Release $TAG"
-            git push origin "refs/tags/$TAG" --force
-          elif ! grep -q "^ \* Version: $VERSION\$" hm-media-pii-cleaner.php; then
-            echo "::error::Plugin header has neither __VERSION__ nor $VERSION"
-            exit 1
-          fi
-
       - name: Build plugin zip
         run: |
-          bash bin/build-zip.sh --version="$VERSION"
+          bash bin/build-zip.sh
           mv build/hm-media-pii-cleaner.zip "build/hm-media-pii-cleaner-$TAG.zip"
 
-      - name: Attach zip to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" "build/hm-media-pii-cleaner-$TAG.zip" --repo "$GITHUB_REPOSITORY" --clobber
+      # The release commit is reachable only from the tag; main keeps the
+      # placeholder. The push has no --force, so it fails if the tag appeared
+      # since the check above.
+      - name: Commit and push the tag
+        if: env.RESUME != '1'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Release $TAG" -- hm-media-pii-cleaner.php
+          git tag -a "$TAG" -m "Release $TAG"
+          git push origin "refs/tags/$TAG"
+
+      # Release tags sit on commits off main, so GitHub can't find the previous
+      # one by ancestry. The notes start from the latest stable release instead.
+      - name: Publish the release
+        run: |
+          flags=()
+          if [[ "$VERSION" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          prev=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+            --json tagName --jq '[.[].tagName | select(startswith("v"))][0] // empty')
+          if [[ -n "$prev" ]]; then
+            flags+=(--notes-start-tag "$prev")
+          fi
+          gh release create "$TAG" "build/hm-media-pii-cleaner-$TAG.zip" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "$TAG" \
+            --generate-notes \
+            "${flags[@]}"
