@@ -35,6 +35,12 @@
 		"lint": "phpcs",
 		"test": "phpunit",
 		"test:integration": "phpunit --testsuite integration",
+		"test:corpus": "phpunit --testsuite corpus",
+		"test:corpus-external": [
+			"Composer\\Config::disableProcessTimeout",
+			"@putenv HM_PII_CORPUS_EXTRA=tests/corpus/external",
+			"phpunit --testsuite corpus --group extra"
+		],
 		"playground": [
 			"Composer\\Config::disableProcessTimeout",
 			"npx @wp-playground/cli@latest server --blueprint=blueprint.json --auto-mount"

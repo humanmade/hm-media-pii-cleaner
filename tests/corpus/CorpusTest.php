@@ -1,0 +1,467 @@
+<?php
+/**
+ * Runs the PDF sanitizer over the corpus in tests/corpus/fixtures and checks the
+ * result with qpdf and exiftool. See tests/corpus/README.md.
+ */
+
+namespace HM\MediaPiiCleaner\Tests\Corpus;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\TestCase;
+
+require_once __DIR__ . '/Tools.php';
+
+final class CorpusTest extends TestCase {
+
+	private const MANIFEST = __DIR__ . '/manifest.json';
+
+	/** @var array<string, array<string, mixed>> Result rows for manifest fixtures. */
+	private static array $rows = [];
+
+	/** @var array<string, array<string, mixed>> Result rows for HM_PII_CORPUS_EXTRA files. */
+	private static array $extra_rows = [];
+
+	/** @var array<string, array<string, mixed>> Observed `expect` values, used when HM_PII_CORPUS_UPDATE is set. */
+	private static array $observed = [];
+
+	private static string $scratch = '';
+
+	public static function setUpBeforeClass() : void {
+		$missing = array_values( array_filter( [ 'qpdf', 'exiftool' ], static fn( string $tool ) : bool => ! Tools::has( $tool ) ) );
+
+		if ( [] !== $missing ) {
+			$message = 'The corpus tests need ' . implode( ' and ', $missing ) . ' on the PATH.';
+			'1' === getenv( 'HM_PII_REQUIRE_TOOLS' ) ? self::fail( $message ) : self::markTestSkipped( $message . ' Set HM_PII_REQUIRE_TOOLS=1 to make this a failure.' );
+		}
+
+		self::$scratch = sys_get_temp_dir() . '/hm-pii-corpus-' . getmypid() . '-' . bin2hex( random_bytes( 3 ) );
+		mkdir( self::$scratch, 0777, true );
+	}
+
+	public static function tearDownAfterClass() : void {
+		if ( '' === self::$scratch ) {
+			return;
+		}
+
+		self::remove_directory( self::$scratch );
+		self::write_report( self::$rows, __DIR__ . '/report.md', 'Corpus fixtures' );
+		self::write_report( self::$extra_rows, __DIR__ . '/report-extra.md', 'Extra files' );
+
+		if ( '1' === getenv( 'HM_PII_CORPUS_UPDATE' ) ) {
+			self::update_manifest();
+		}
+	}
+
+	/**
+	 * @return array<string, array{0: array<string, mixed>}>
+	 */
+	public static function manifest_entries() : array {
+		$cases = [];
+
+		foreach ( self::load_manifest() as $entry ) {
+			$cases[ $entry['file'] ] = [ $entry ];
+		}
+
+		return $cases;
+	}
+
+	/**
+	 * @return array<string, array{0: ?string}>
+	 */
+	public static function extra_files() : array {
+		$directory = getenv( 'HM_PII_CORPUS_EXTRA' );
+
+		if ( ! $directory || ! is_dir( $directory ) ) {
+			return [ 'HM_PII_CORPUS_EXTRA is not set to a directory' => [ null ] ];
+		}
+
+		$directory = realpath( $directory );
+		$files     = [];
+		$iterator  = new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( $directory, \FilesystemIterator::SKIP_DOTS ) );
+
+		foreach ( $iterator as $file ) {
+			if ( $file->isFile() && 'pdf' === strtolower( $file->getExtension() ) ) {
+				$files[] = $file->getPathname();
+			}
+		}
+
+		sort( $files );
+
+		$cases = [];
+		foreach ( $files as $file ) {
+			$cases[ substr( $file, strlen( $directory ) + 1 ) ] = [ $file ];
+		}
+
+		return $cases ?: [ 'no PDF files found in HM_PII_CORPUS_EXTRA' => [ null ] ];
+	}
+
+	public function test_manifest_lists_every_fixture() : void {
+		$listed = array_column( self::load_manifest(), 'file' );
+		$found  = [];
+
+		foreach ( glob( __DIR__ . '/fixtures/*/*.pdf' ) as $path ) {
+			$found[] = substr( $path, strlen( __DIR__ . '/fixtures/' ) );
+		}
+		foreach ( glob( __DIR__ . '/fixtures/*/*/*.pdf' ) as $path ) {
+			$found[] = substr( $path, strlen( __DIR__ . '/fixtures/' ) );
+		}
+
+		sort( $listed );
+		sort( $found );
+
+		$this->assertSame( $found, $listed, 'Every fixture needs exactly one manifest entry.' );
+	}
+
+	public function test_marker_scanner_finds_every_string_form() : void {
+		$marker = 'PIIMARK-AUTHOR-Q7X';
+		$forms  = [
+			"/Author ($marker)",
+			'/Author <' . bin2hex( $marker ) . '>',
+			'/Author <' . strtoupper( bin2hex( "\xFE\xFF" . mb_convert_encoding( $marker, 'UTF-16BE' ) ) ) . '>',
+			"\xFE\xFF" . mb_convert_encoding( $marker, 'UTF-16BE' ),
+		];
+
+		foreach ( $forms as $form ) {
+			$this->assertSame( [ $marker ], Tools::find_markers( [ $marker ], [ $form ] ) );
+		}
+		$this->assertSame( [], Tools::find_markers( [ $marker ], [ '/Author (Someone else)' ] ) );
+	}
+
+	/**
+	 * The scanners must see in the original what they are meant to find in the
+	 * output, otherwise a clean result proves nothing.
+	 *
+	 * @param array<string, mixed> $entry Manifest entry.
+	 */
+	#[DataProvider( 'manifest_entries' )]
+	public function test_fixture_matches_its_manifest_entry( array $entry ) : void {
+		$source   = self::fixture_path( $entry );
+		$password = (string) ( $entry['password'] ?? '' );
+		$raw      = (string) file_get_contents( $source );
+		$qdf      = Tools::qdf( $source, $password );
+
+		$this->assertNotNull( $qdf, 'qpdf must be able to read the original.' );
+
+		$markers = $entry['markers'];
+		$found   = Tools::find_markers( $markers, [ $raw, $qdf ] );
+		sort( $markers );
+		sort( $found );
+		$this->assertSame( $markers, $found, 'Every listed marker must be in the original.' );
+
+		$present = Tools::features( $qdf );
+		foreach ( array_intersect( $entry['features'], array_keys( Tools::FEATURE_PATTERNS ) ) as $feature ) {
+			$this->assertTrue( $present[ $feature ], "The original must have the $feature feature." );
+		}
+
+		$readable = [] === array_intersect( $entry['features'], [ 'encrypted', 'damaged_xref', 'junk_header', 'trailing_garbage' ] );
+		$tags     = Tools::exiftool( $source );
+		if ( [] !== $markers && $readable ) {
+			$this->assertNotNull( $tags, 'exiftool must be able to read the original.' );
+			$this->assertNotSame( [], Tools::personal_tags( $tags ), 'The exiftool check must find personal fields in the original.' );
+			$this->assertTrue( Tools::has_marker_prefix( $tags ), 'The exiftool check must find a marker in the original.' );
+		}
+	}
+
+	/**
+	 * @param array<string, mixed> $entry Manifest entry.
+	 */
+	#[DataProvider( 'manifest_entries' )]
+	public function test_sanitizer_handles_fixture( array $entry ) : void {
+		$this->sanitize_and_check( $entry['file'], self::fixture_path( $entry ), $entry );
+	}
+
+	#[Group( 'extra' )]
+	#[DataProvider( 'extra_files' )]
+	public function test_sanitizer_handles_extra_file( ?string $path ) : void {
+		if ( null === $path ) {
+			$this->markTestSkipped( 'Set HM_PII_CORPUS_EXTRA to a directory of PDFs to run these.' );
+		}
+
+		$base = (string) realpath( (string) getenv( 'HM_PII_CORPUS_EXTRA' ) );
+		$this->sanitize_and_check( substr( $path, strlen( $base ) + 1 ), $path, null );
+	}
+
+	/**
+	 * Run the sanitizer on a copy of a file, check the outcome and record a report row.
+	 *
+	 * @param string                    $label  Name shown in the report.
+	 * @param string                    $source Path of the file to sanitize a copy of.
+	 * @param array<string, mixed>|null $entry  Manifest entry, or null for an extra file.
+	 */
+	private function sanitize_and_check( string $label, string $source, ?array $entry ) : void {
+		$extra    = null === $entry;
+		$password = (string) ( $entry['password'] ?? '' );
+		$markers  = $entry['markers'] ?? [];
+		$copy_dir = self::$scratch . '/' . bin2hex( random_bytes( 4 ) );
+		$copy     = $copy_dir . '/' . basename( $source );
+
+		mkdir( $copy_dir, 0777 );
+		copy( $source, $copy );
+		$hash_before = hash_file( 'sha256', $copy );
+
+		$run    = Tools::run( [ PHP_BINARY, '-d', 'memory_limit=256M', '-d', 'display_errors=stderr', '-d', 'error_reporting=-1', __DIR__ . '/worker.php', $copy ], 180 );
+		$result = json_decode( $run['stdout'], true );
+		$row    = [
+			'file'    => $label,
+			'outcome' => '',
+			'check'   => '-',
+			'pages'   => '-',
+			'kept'    => [],
+			'lost'    => [],
+			'ratio'   => '-',
+			'reason'  => '',
+		];
+
+		$failures = [];
+
+		if ( $run['timed_out'] ) {
+			$row['outcome'] = 'timeout';
+			$failures[]     = 'The sanitizer did not finish within 180 seconds.';
+		} elseif ( ! is_array( $result ) ) {
+			$row['outcome'] = 'crash';
+			$row['reason']  = self::one_line( 'exit ' . $run['exit'] . ': ' . $run['stderr'] );
+			$failures[]     = 'The sanitizer process died (exit ' . $run['exit'] . '): ' . self::one_line( $run['stderr'] );
+		} elseif ( null !== $result['crash'] ) {
+			$row['outcome'] = 'crash';
+			$row['reason']  = self::one_line( $result['crash'] );
+			$failures[]     = 'The sanitizer threw: ' . $row['reason'];
+		} else {
+			$row['outcome'] = (string) $result['status'];
+			$row['reason']  = self::one_line( (string) $result['reason'] );
+		}
+
+		$retains = null;
+
+		if ( 'sanitized' === $row['outcome'] ) {
+			$retains = $this->check_sanitized( $source, $copy, $password, $markers, $entry, $row, $failures );
+		} elseif ( ! in_array( $row['outcome'], [ 'timeout', 'crash' ], true ) ) {
+			if ( hash_file( 'sha256', $copy ) !== $hash_before ) {
+				$failures[] = 'A flagged file was changed in place.';
+			}
+			if ( [ basename( $source ) ] !== array_values( array_diff( scandir( $copy_dir ), [ '.', '..' ] ) ) ) {
+				$failures[] = 'Files were written next to a flagged file.';
+			}
+			if ( ! empty( $result['quarantine_recorded'] ) ) {
+				$failures[] = 'A quarantine was recorded although quarantine is off for this run.';
+			}
+			if ( 'flagged' !== $row['outcome'] ) {
+				$failures[] = 'Unexpected status ' . $row['outcome'] . '.';
+			}
+		}
+
+		if ( ! $extra ) {
+			$observed = [
+				'outcome' => $row['outcome'],
+				'retains' => $retains ?? [],
+			];
+			self::$observed[ $entry['file'] ] = $observed;
+
+			if ( '1' !== getenv( 'HM_PII_CORPUS_UPDATE' ) ) {
+				$expect = $entry['expect'] ?? null;
+				if ( null === $expect ) {
+					$failures[] = 'The manifest has no expect entry; run with HM_PII_CORPUS_UPDATE=1 to record one.';
+				} else {
+					if ( $expect['outcome'] !== $observed['outcome'] ) {
+						$failures[] = "Outcome is {$observed['outcome']}, the manifest expects {$expect['outcome']}.";
+					}
+					$wanted = (array) $expect['retains'];
+					ksort( $wanted );
+					$actual = $observed['retains'];
+					ksort( $actual );
+					if ( 'sanitized' === $observed['outcome'] && $wanted !== $actual ) {
+						$failures[] = 'Retained features are ' . json_encode( $actual ) . ', the manifest expects ' . json_encode( $wanted ) . '.';
+					}
+				}
+			}
+		}
+
+		if ( $extra ) {
+			self::$extra_rows[ $label ] = $row;
+		} else {
+			self::$rows[ $label ] = $row;
+		}
+
+		self::remove_directory( $copy_dir );
+
+		$this->assertSame( [], $failures, $label . ":\n- " . implode( "\n- ", $failures ) );
+	}
+
+	/**
+	 * Checks for a file the sanitizer reported as sanitized.
+	 *
+	 * @param array<string, mixed>|null $entry    Manifest entry, or null for an extra file.
+	 * @param array<string, mixed>      $row      Report row, updated in place.
+	 * @param string[]                  $failures Failure messages, added to.
+	 * @return array<string, bool> Retained structural features of the original.
+	 */
+	private function check_sanitized( string $source, string $copy, string $password, array $markers, ?array $entry, array &$row, array &$failures ) : array {
+		$raw = (string) file_get_contents( $copy );
+		$qdf = Tools::qdf( $copy );
+
+		if ( null === $qdf ) {
+			$failures[] = 'qpdf could not produce a QDF view of the output.';
+		}
+
+		foreach ( Tools::find_markers( $markers, [ $raw, (string) $qdf ] ) as $marker ) {
+			$failures[] = "Marker leaked into the output: $marker.";
+		}
+
+		$tags = Tools::exiftool( $copy );
+		if ( null === $tags ) {
+			$failures[] = 'exiftool could not read the output.';
+		} else {
+			foreach ( Tools::personal_tags( $tags ) as $tag ) {
+				$failures[] = "exiftool reports a value for $tag in the output.";
+			}
+			if ( [] !== $markers && Tools::has_marker_prefix( $tags ) ) {
+				$failures[] = 'exiftool output contains a marker.';
+			}
+		}
+
+		$passes       = Tools::qpdf_check( $copy );
+		$row['check'] = $passes ? 'pass' : 'FAIL';
+		if ( ! $passes ) {
+			$failures[] = 'qpdf --check does not pass on the output.';
+		}
+
+		$pages_out    = Tools::page_count( $copy );
+		$pages_source = Tools::page_count( $source, $password );
+		$row['pages'] = ( $pages_out ?? '?' ) . '/' . ( $pages_source ?? '?' );
+		if ( null === $pages_out ) {
+			$failures[] = 'qpdf could not count the pages of the output.';
+		} elseif ( null !== $pages_source && $pages_out !== $pages_source ) {
+			$failures[] = "The output has $pages_out pages, the original has $pages_source.";
+		}
+
+		$size_source  = filesize( $source );
+		$row['ratio'] = $size_source ? number_format( filesize( $copy ) / $size_source, 2 ) : '-';
+
+		$present  = null === $qdf ? [] : Tools::features( $qdf );
+		$retained = [];
+
+		if ( null !== $entry ) {
+			$declared = array_intersect( $entry['features'], array_keys( Tools::FEATURE_PATTERNS ) );
+		} else {
+			$source_qdf = Tools::qdf( $source, $password );
+			$declared   = null === $source_qdf ? [] : array_keys( array_filter( Tools::features( $source_qdf ) ) );
+		}
+
+		foreach ( $declared as $feature ) {
+			$retained[ $feature ] = $present[ $feature ] ?? false;
+			$row[ $retained[ $feature ] ? 'kept' : 'lost' ][] = $feature;
+		}
+
+		// The title is the one document property the sanitizer is meant to keep.
+		$source_title = Tools::info_title( $source, $password );
+		if ( null !== $source_title ) {
+			$retained['title'] = Tools::info_title( $copy ) === $source_title;
+			$row[ $retained['title'] ? 'kept' : 'lost' ][] = 'title';
+		}
+
+		return $retained;
+	}
+
+	/**
+	 * @return array<int, array<string, mixed>>
+	 */
+	private static function load_manifest() : array {
+		return json_decode( (string) file_get_contents( self::MANIFEST ), true, 512, JSON_THROW_ON_ERROR );
+	}
+
+	/**
+	 * @param array<string, mixed> $entry Manifest entry.
+	 */
+	private static function fixture_path( array $entry ) : string {
+		return __DIR__ . '/fixtures/' . $entry['file'];
+	}
+
+	private static function one_line( string $text ) : string {
+		return trim( (string) preg_replace( '/\s+/', ' ', $text ) );
+	}
+
+	private static function remove_directory( string $directory ) : void {
+		if ( ! is_dir( $directory ) ) {
+			return;
+		}
+
+		foreach ( array_diff( scandir( $directory ), [ '.', '..' ] ) as $entry ) {
+			is_dir( "$directory/$entry" ) ? self::remove_directory( "$directory/$entry" ) : unlink( "$directory/$entry" );
+		}
+
+		rmdir( $directory );
+	}
+
+	/**
+	 * Write the result matrix to a Markdown file and print it to STDERR.
+	 *
+	 * @param array<string, array<string, mixed>> $rows  Result rows.
+	 * @param string                              $path  Report file.
+	 * @param string                              $title Report heading.
+	 */
+	private static function write_report( array $rows, string $path, string $title ) : void {
+		if ( [] === $rows ) {
+			return;
+		}
+
+		ksort( $rows );
+
+		$lines = [
+			"# $title",
+			'',
+			'| Fixture | Outcome | qpdf --check | Pages (out/in) | Kept | Lost | Size ratio |',
+			'|---|---|---|---|---|---|---|',
+		];
+
+		foreach ( $rows as $row ) {
+			$lines[] = sprintf(
+				'| %s | %s | %s | %s | %s | %s | %s |',
+				$row['file'],
+				$row['outcome'],
+				$row['check'],
+				$row['pages'],
+				implode( ', ', $row['kept'] ) ?: '-',
+				implode( ', ', $row['lost'] ) ?: '-',
+				$row['ratio']
+			);
+		}
+
+		$reasons = array_filter( $rows, static fn( array $row ) : bool => '' !== $row['reason'] && 'sanitized' !== $row['outcome'] );
+		if ( [] !== $reasons ) {
+			$lines[] = '';
+			$lines[] = '## Why files were not sanitized';
+			$lines[] = '';
+			foreach ( $reasons as $row ) {
+				$lines[] = sprintf( '- `%s` (%s): %s', $row['file'], $row['outcome'], $row['reason'] );
+			}
+		}
+
+		$report = implode( "\n", $lines ) . "\n";
+
+		file_put_contents( $path, $report );
+		fwrite( STDERR, "\n" . $report );
+	}
+
+	/**
+	 * Rewrite each manifest entry's `expect` from this run. Only after a full run.
+	 */
+	private static function update_manifest() : void {
+		$entries = self::load_manifest();
+
+		if ( count( self::$observed ) !== count( $entries ) ) {
+			fwrite( STDERR, "\nHM_PII_CORPUS_UPDATE: not every fixture ran, so the manifest was left as it is.\n" );
+			return;
+		}
+
+		foreach ( $entries as $index => $entry ) {
+			$observed = self::$observed[ $entry['file'] ];
+			$entries[ $index ]['expect'] = [
+				'outcome' => $observed['outcome'],
+				'retains' => [] === $observed['retains'] ? new \stdClass() : $observed['retains'],
+			];
+		}
+
+		file_put_contents( self::MANIFEST, json_encode( $entries, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n" );
+		fwrite( STDERR, "\nHM_PII_CORPUS_UPDATE: recorded the observed outcomes in the manifest.\n" );
+	}
+}
