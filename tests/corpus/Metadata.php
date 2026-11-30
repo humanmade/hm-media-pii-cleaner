@@ -46,11 +46,21 @@ class Metadata {
 		$result = Tools::run( [ 'qpdf', '--json=2', '--json-key=qpdf', '--json-stream-data=file', '--json-stream-prefix=' . $prefix, $file ] );
 		$json   = in_array( $result['exit'], [ 0, 3 ], true ) ? json_decode( $result['stdout'], true ) : null;
 		$objects = $json['qpdf'][1] ?? null;
-		unset( $json, $result );
 
 		if ( ! is_array( $objects ) ) {
-			return [ 'qpdf could not read the file, so its metadata could not be checked.' ];
+			return [
+				sprintf(
+					'qpdf could not read the file, so its metadata could not be checked. (exit %d%s; %d bytes of output, %s; stderr: %s)',
+					$result['exit'],
+					$result['timed_out'] ? ', timed out' : '',
+					strlen( $result['stdout'] ),
+					in_array( $result['exit'], [ 0, 3 ], true ) ? ( null === $json ? 'JSON error: ' . json_last_error_msg() : 'no "qpdf" objects in the JSON' ) : 'not parsed',
+					'' === trim( $result['stderr'] ) ? 'none' : substr( trim( $result['stderr'] ), 0, 500 )
+				),
+			];
 		}
+
+		unset( $json, $result );
 
 		$linked = [];
 		self::metadata_references( $objects, $linked );
