@@ -90,7 +90,9 @@ that would erase allowlisted XMP before it could be retained, so this plugin for
 for both site and network option reads and shows an admin notice explaining why. Supported
 images are sanitized at priority 7, EWWW optimizes at priorities 8/15 without stripping
 metadata, and an idempotent priority-20 pass verifies/sanitizes the result again. EWWW still
-owns image compression; this plugin owns metadata policy.
+owns image compression; this plugin owns metadata policy. The priority-7 pass is registered
+only where EWWW is active (the `EWWW_IMAGE_OPTIMIZER_VERSION` constant is defined). Without
+EWWW, each image is processed once, at priority 20.
 
 JPEG, PNG, and WebP stripping is never delegated to EWWW, whether through its local binaries,
 its Cloud API, or Imagick. EWWW cannot implement the field-level allowlist, and its real
@@ -114,7 +116,7 @@ Limits to know about:
 - **Unreadable XMP is dropped.** An XMP stream that can't be decoded or isn't valid XML is removed, not copied.
 - **No linearization.** The output isn't linearized, so a file that was set up for fast web view loses that. It still opens normally.
 - **PDF/A and PDF/UA conformance isn't validated again.** The identification is kept, but removing properties can make a file stop meeting the standard.
-- **Memory.** The output is built in memory, so peak memory is about the size of the output plus twice the largest stream, plus about 0.4 KB for every object. Measured with only the plugin loaded: an 88 MB file with a 40 MB and a 30 MB stream (32 MB output) peaked at about 104 MB, and a 3.6 MB file with 300,000 objects in object streams peaked at about 130 MB. `HM_MEDIA_PII_CLEANER_MAX_PDF_BYTES` still caps the size of a file, and the performance pass will set limits on the number of objects.
+- **Memory.** The output is built in memory, so peak memory is about the size of the output plus twice the largest stream, plus about 400 to 600 bytes for every object in the cross-reference table of a file with tens of thousands of objects or more. Image-heavy files peak at 1.2 to 2.2 times their size. The plugin budgets three file sizes and `HM_MEDIA_PII_CLEANER_PDF_BYTES_PER_OBJECT` (700 bytes) for each object, and refuses a file as too large when that is more than the memory left. A 4.3 MiB file with 300,000 objects is refused at 128M and cleaned at 256M (peak 173 MiB). The cross-reference data is read before the object count is known, so a file with millions of objects can still run out of memory while it is opened.
 - **Only JPEG images are cleaned inside a PDF.** An image stream whose only filter is `DCTDecode` has its EXIF, XMP and IPTC segments removed with the same byte-level stripper the plugin uses for JPEG uploads, without re-encoding. Other image formats inside a PDF, such as JPEG 2000 (`JPXDecode`) or a JPEG behind another filter, are copied as stored and aren't parsed for metadata. A JPEG that can't be walked is left as it is and the file is flagged.
 - **Not removed:** annotation subjects and rich text (they are visible text), and content inside page streams.
 
@@ -210,6 +212,8 @@ worker's remaining memory. The runtime calculation reserves 16 MiB for WordPress
 handling and budgets for the number of simultaneous file copies the parser can create. The
 lower limit always wins.
 
+The runtime ceiling is the memory limit, less the memory in use and the reserve, divided by the number of copies of the file the format needs: 4 for images and OOXML, 5 for video and 3 for PDF. A PDF must also fit its objects: its object count times `HM_MEDIA_PII_CLEANER_PDF_BYTES_PER_OBJECT` (700 bytes by default), plus three file sizes, must be within the memory left. The PDF budget is worked out once, before the file is read, and the rewritten output is checked against that same budget, so a PDF that is accepted is not refused after the rewrite. The plugin calls `wp_raise_memory_limit( 'hm_media_pii_cleaner' )` before it processes anything (see the README), and the ceilings follow the raised limit. WP-CLI runs with the memory limit of PHP's command-line configuration, so run a backlog of big files with `php -d memory_limit=1G`.
+
 Default hard ceilings are 50 MiB for images, 100 MiB for PDF, 512 MiB for MP4/QuickTime, and
 50 MiB for OOXML. Override them in `wp-config.php`:
 
@@ -218,6 +222,7 @@ Default hard ceilings are 50 MiB for images, 100 MiB for PDF, 512 MiB for MP4/Qu
 - `HM_MEDIA_PII_CLEANER_MAX_VIDEO_BYTES`
 - `HM_MEDIA_PII_CLEANER_MAX_OOXML_BYTES`
 - `HM_MEDIA_PII_CLEANER_MEMORY_RESERVE_BYTES`
+- `HM_MEDIA_PII_CLEANER_PDF_BYTES_PER_OBJECT`
 
 OOXML gets additional ZIP-bomb defenses before any property XML is decompressed: 10,000
 entries maximum, 64 MiB per expanded entry, 256 MiB total expanded content, 1 MiB per
@@ -225,11 +230,7 @@ entries maximum, 64 MiB per expanded entry, 256 MiB total expanded content, 1 Mi
 duplicate/case-ambiguous entry names are rejected. These defaults can be changed with the
 corresponding `HM_MEDIA_PII_CLEANER_MAX_OOXML_*` constants (see `inc/constants.php`).
 
-The upload prefilter rejects an obviously oversized covered upload early; each sanitizer
-checks again immediately before processing, using a capped stream read. The second check is
-authoritative because MIME classification and available worker memory can change between the
-upload and attachment generation. Files that cross the later limit are flagged through the
-same fail-closed path as parse failures.
+The upload prefilter rejects a covered upload only when it is over the configured maximum for its type. An upload that only exceeds the memory the worker has now is accepted, because the limit can be higher when processing runs. Each sanitizer checks again immediately before processing, using a capped stream read. The second check is authoritative because MIME classification and available worker memory can change between the upload and attachment generation. A file that crosses the later limit gets the status `too_large`: it is not flagged, not quarantined, and keeps its URL. Failures that point at the file, such as a parse error, a short read or a file that grows while it is read, still flag it. The OOXML ZIP budgets are structural checks and flag as well.
 
 These controls bound the synchronous design; they do not make the parsers streaming. Sites
 that must accept files above the effective worker limit need an isolated background worker
@@ -248,6 +249,7 @@ with a larger memory budget rather than a higher hard ceiling in a web request.
   admin notices look at attachments of every post status. The Media Library column shows "File
   not available", and `status-report` counts it under `unavailable`. Bulk commands retry it on
   the next run, so it clears once the file is back.
+- **`too_large` means the file was not checked, not that it is unsafe.** The status is recorded when a size, memory or PDF object-count ceiling in `Limits` refuses a file at run time, in every format, and for a file over the configured maximum. The detail names the memory limit and the command to run with a higher `memory_limit` (or says to raise the maximum). The attachment is never quarantined, `wp_get_attachment_url()` keeps returning its URL, and a file the plugin never looked at is not marked sanitized, so bulk commands try it again. The Media Library column shows "Too large to check", and the admin notice and `status-report` count it on their own. A flagged, failed or quarantined attachment keeps its status, as with `unavailable`. A sanitized attachment that a later run can't check is changed to `too_large`.
 - **Flagged, failed and quarantined attachments are never marked `unavailable`.** Quarantine
   moves an attachment's files away, so a later run finds its main file missing. An attachment
   that is flagged or failed, or has a quarantine record, keeps its status, detail and
@@ -285,7 +287,7 @@ with a larger memory budget rather than a higher hard ceiling in a web request.
 - **Never-processed attachments are treated as safe to expose (fail-open).** Every attachment
   that existed before activation has no status on day one, and treating "not yet scanned" the
   same as "flagged" would break every existing download link the moment the plugin is
-  activated. Only an explicit `flagged`/`failed` verdict blocks exposure; `unavailable` does not. Use the bulk CLI
+  activated. Only an explicit `flagged`/`failed` verdict blocks exposure; `unavailable` and `too_large` do not. Use the bulk CLI
   commands below to clear the backlog.
 - **Other plugins and themes can check an attachment before exposing a link** with
   `HM\MediaPiiCleaner\RenderGuard\is_attachment_sanitized( $attachment_id )`. Wrap the call
@@ -304,7 +306,7 @@ S3 support needs [S3 Uploads](https://github.com/humanmade/S3-Uploads) 3.0 or la
 
 Every path is `present`, `missing` or `unknown`, and only `missing` lets the plugin treat a file as gone. Only a client-backed path or a refused `s3://` path can be `unknown`.
 
-- **A client-backed file's size comes from S3.** S3 Uploads' stream wrapper reports any key without a file extension as a directory of 0 bytes, without asking S3, so `filesize()` can't be trusted. For a client-backed path, the size limit check and the short-read check use the `ContentLength` of a `headObject` request. If S3 doesn't answer that request, the file can't be processed and the attachment is flagged.
+- **A client-backed file's size comes from S3.** S3 Uploads' stream wrapper reports any key without a file extension as a directory of 0 bytes, without asking S3, so `filesize()` can't be trusted. For a client-backed path, the size limit check and the short-read check use the `ContentLength` of a `headObject` request. If S3 doesn't answer that request, the file can't be processed and the attachment is flagged. The answer for a path is kept while an attachment is processed, so its state, size and headers cost one request. A write, delete or copy drops the answer for its path, the checks after them always send a new request, and an answer that is an error is not kept. Everything kept is dropped when an upload run or a CLI attachment starts, because EWWW or another process can change a file in between.
 - **S3 Uploads objects are replaced with one PUT.** S3 Uploads' stream wrapper writes an empty object when a file is opened for writing, and then sends the body, so a write through it leaves the object empty for a moment, loses the original if the second request fails, and gives the object the wrapper's default ACL. For a client-backed path, the plugin sends a single `putObject` request with the new body instead. The request goes through the `s3_uploads_putObject_params` filter, as the wrapper's own requests do. Afterwards the plugin reads the object back through the client and checks its size and SHA-256. It also clears the wrapper's stat cache for the path.
 - **The object keeps its grants and headers.** Before the PUT, the plugin reads the object's headers and ACL and sends them again. It copies `ContentType`, `CacheControl`, `ContentDisposition`, `ContentEncoding`, `ContentLanguage`, `Expires`, `Metadata`, `StorageClass`, `ServerSideEncryption`, `SSEKMSKeyId` and `WebsiteRedirectLocation`, when the object has them. It sends the grants as they are, as `GrantFullControl`, `GrantRead`, `GrantReadACP` and `GrantWriteACP` lists of canonical user IDs, group URIs and email addresses, so a grant to another AWS account is kept. It doesn't collapse them to a canned ACL. `WRITE` grants are left out, as they aren't valid on an object.
 - **Buckets with ACLs disabled get no ACL.** S3 still answers the ACL read for such a bucket, with the owner's full-control grant, so that grant is the default. The bucket rejects a PUT that carries it with `AccessControlListNotSupported`, and the plugin sends the PUT again without any ACL parameters, so the bucket's settings decide who can read the object. An ACL read that fails with `AccessControlListNotSupported` or `NotImplemented`, or with HTTP status 501, gets the same treatment. Any other failure reading the ACL or the headers, such as a 403 or a 5xx, means nothing is written. The file is flagged, as for any write that fails.

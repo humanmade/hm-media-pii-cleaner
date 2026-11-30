@@ -6,6 +6,8 @@ Files that can't be proven clean are flagged in the Media Library and, unless yo
 
 Attachments whose main file can't be found, such as a row that points at a file hosted elsewhere, get the status `unavailable`. They aren't quarantined and keep their URL. A file that exists but can't be read is flagged. A generated size file that doesn't exist is skipped.
 
+A file that is too large to check with the current memory limit gets the status `too_large`. It isn't flagged or quarantined and keeps its URL, and the bulk commands try it again. See [Memory](#memory).
+
 Covered: JPEG, PNG, WebP, GIF, SVG, PDF, MP4/QuickTime, DOCX/XLSX/PPTX. No shell access, exiftool, Imagick or GD required.
 
 See [LIMITATIONS.md](LIMITATIONS.md) for per-format behaviour, what isn't covered and the remediation workflow.
@@ -121,7 +123,8 @@ Optional constants for `wp-config.php`:
 
 - `HM_MEDIA_PII_CLEANER_QUARANTINE`: set to `false` to flag files without moving them. The default is `true`. The status and detail are still recorded and the attachment is still listed for review, but its files stay in place and `wp_get_attachment_url()` keeps returning its URL. With quarantine on, `wp_get_attachment_url()` returns no URL for any flagged or failed attachment, even when the move hasn't been recorded yet.
 - `HM_MEDIA_PII_CLEANER_QUARANTINE_DIR`: private, persistent directory for quarantined files. The default is a directory in the system temporary directory. See [Quarantine location](#quarantine-location).
-- `HM_MEDIA_PII_CLEANER_MAX_{IMAGE,PDF,VIDEO,OOXML}_BYTES`, `HM_MEDIA_PII_CLEANER_MEMORY_RESERVE_BYTES`: size and memory ceilings.
+- `HM_MEDIA_PII_CLEANER_MAX_{IMAGE,PDF,VIDEO,OOXML}_BYTES`, `HM_MEDIA_PII_CLEANER_MEMORY_RESERVE_BYTES`: size and memory ceilings. See [Memory](#memory).
+- `HM_MEDIA_PII_CLEANER_PDF_BYTES_PER_OBJECT`: memory a PDF needs for each object in its cross-reference table. The default is 700.
 
 `hm_media_pii_cleaner_quarantine` is a filter on whether a flagged or failed attachment is quarantined. It receives the default (the constant above), the attachment ID and the status, and runs for every flagged or failed result except video, which is never quarantined. It also runs with attachment ID `0` when the plugin asks whether quarantine is on in general, such as for the admin notice and `status-report`, so a callback must accept `0` and not assume an attachment exists. It also runs whenever an attachment URL is rendered, to decide whether to hide the URL of a flagged attachment, so keep callbacks cheap and free of side effects.
 
@@ -162,6 +165,26 @@ add_filter( 'hm_media_pii_cleaner_quarantine_dir', fn () => '/var/private/hm-med
 
 `wp hm-media-pii-cleaner status-report` prints the quarantine directory in use and, while quarantine is on, says when it is the temporary default or when there is no usable default. While quarantine is on, the notice about flagged files tells administrators about the temporary default too.
 
+### Memory
+
+The plugin works on whole files in memory, so each file is checked against the PHP memory limit before it is read. The effective ceiling is the lower of the configured maximum and what the memory left allows: the memory limit, less the memory in use and the reserve (`HM_MEDIA_PII_CLEANER_MEMORY_RESERVE_BYTES`, 16 MiB), divided by the number of copies of the file a format needs. That is 4 for images and OOXML, 5 for video and 3 for PDF. A PDF also needs memory for each object it lists, so a PDF is refused when its objects times `HM_MEDIA_PII_CLEANER_PDF_BYTES_PER_OBJECT`, plus three file sizes, is more than the memory left.
+
+Before it processes anything, the plugin calls `wp_raise_memory_limit( 'hm_media_pii_cleaner' )`. This happens for uploads of a processed type and at the start of each WP-CLI command that processes attachments. WordPress then raises the limit to `WP_MAX_MEMORY_LIMIT`, or to the value of the `hm_media_pii_cleaner_memory_limit` filter, when that is higher than the current limit. The ceilings follow the raised limit.
+
+```php
+add_filter( 'hm_media_pii_cleaner_memory_limit', fn () => '512M' );
+```
+
+WP-CLI doesn't load the admin, so a CLI run starts with the `memory_limit` of PHP's command-line configuration, and WordPress raises it only as far as the filter allows. For a backlog with big files, set it for the run:
+
+```
+php -d memory_limit=1G $(which wp) hm-media-pii-cleaner sanitize-all
+```
+
+A file that is over a ceiling at run time is not flagged and not quarantined. It gets the status `too_large`, shown as "Too large to check" in the Media Library and counted in its own admin notice, and its URL is unchanged. Its detail tells you to run the command again with a higher `memory_limit`. A file over the configured maximum (the `HM_MEDIA_PII_CLEANER_MAX_*_BYTES` constants) gets the same status and a detail that says to raise the maximum. Parse errors and other failures that point at the file are still flagged.
+
+The upload check rejects an upload only when it is over the configured maximum. An upload that only exceeds the current memory limit is accepted, and gets `too_large` when processing it is attempted.
+
 ### Content types
 
 By default every covered type is processed. The `hm_media_pii_cleaner_mime_types` filter chooses which types are. A type left out is skipped on upload, when attachment metadata is saved, by the CLI commands and by `sanitize-all`, and its attachments are never touched or given a status. For example, to process PDFs only:
@@ -178,7 +201,7 @@ Types the plugin has no sanitizer for are ignored, and a filter that doesn't ret
 
 Attachment paths can be stream-wrapper URLs such as `s3://bucket/uploads/file.pdf`, as on a site using [S3 Uploads](https://github.com/humanmade/S3-Uploads). S3 support needs S3 Uploads 3.0 or later. The plugin handles a path in one of two ways:
 
-- **S3 Uploads' S3 client** is used for an `s3://` path while S3 Uploads is active and not in local mode. The stream wrapper reports every error as a missing file and swallows failed deletes, so the plugin checks, writes and deletes objects with the S3 client instead. It replaces each sanitized object with a single PUT request that keeps the object's grants and headers, reads it back to check it, and counts a deletion only once S3 answers that the object is gone.
+- **S3 Uploads' S3 client** is used for an `s3://` path while S3 Uploads is active and not in local mode. The stream wrapper reports every error as a missing file and swallows failed deletes, so the plugin checks, writes and deletes objects with the S3 client instead. It replaces each sanitized object with a single PUT request that keeps the object's grants and headers, reads it back to check it, and counts a deletion only once S3 answers that the object is gone. A `HeadObject` answer is kept for each path while an attachment is processed, so its state, size and headers cost one request. Writes, deletes and copies drop the answer for their path and are always checked with a new request.
 - **The file system functions** are used for everything else: local paths, `file://`, `s3://` in S3 Uploads' local mode (`S3_UPLOADS_USE_LOCAL`) and any other stream wrapper. The plugin trusts `file_exists()` and `unlink()` for these.
 
 Any other `s3://` path is refused, such as one served by S3 Uploads 2.x or by the AWS SDK's own stream wrapper while S3 Uploads' local mode is off. The plugin can't trust those wrappers' answers, so the path's state is `unknown`, and it never writes, deletes or copies it. The attachment is flagged instead.
