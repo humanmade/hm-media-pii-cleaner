@@ -48,10 +48,7 @@ class ReviewRegressionsTest extends TestCase {
 			Images\sanitize_gif_attachment( 123, [] );
 			$this->assertStringNotContainsString( 'secret', file_get_contents( $backup ) );
 			$this->assertSame( [ $current, $backup ], array_values( Files\attachment_file_paths( 123, [] ) ) );
-			// Force the documented deletion fallback, without writing outside the fixture.
-			if ( ! defined( 'ABSPATH' ) ) {
-				define( 'ABSPATH', sys_get_temp_dir() . '/hmpc-review-public/' );
-			}
+			// wp_mkdir_p() is stubbed to fail, which forces the documented deletion fallback.
 			$this->assertTrue( Files\quarantine_attachment( 123 )['ok'] );
 			$this->assertFileDoesNotExist( $current );
 			$this->assertFileDoesNotExist( $backup );
@@ -90,7 +87,7 @@ class ReviewRegressionsTest extends TestCase {
 		Functions\when( 'is_multisite' )->justReturn( false );
 		Images\bootstrap();
 		$this->assertContains(
-			[ 'filter', 'wp_update_attachment_metadata', 'HM\\MediaPiiCleaner\\Images\\filter_attachment_metadata', 999, 1 ],
+			[ 'filter', 'wp_update_attachment_metadata', 'HM\\MediaPiiCleaner\\Images\\filter_attachment_metadata', 999, 2 ],
 			$GLOBALS['hm_test_registered_hooks']
 		);
 	}
@@ -100,7 +97,7 @@ class ReviewRegressionsTest extends TestCase {
 	public function test_orientation_failure_quarantines_original_bytes_without_rewriting_them() : void {
 		$directory = sys_get_temp_dir() . '/hmpc-orientation-' . wp_generate_uuid4();
 		mkdir( $directory );
-		define( 'ABSPATH', $directory . '/public/' );
+		$GLOBALS['hm_test_temp_dir'] = $directory;
 		$path = $directory . '/photo.jpg';
 		$payload = "Exif\0\0II" . pack( 'vV', 42, 8 ) . pack( 'v', 1 ) . pack( 'vvVv', 0x0112, 3, 1, 6 ) . "\0\0" . pack( 'V', 0 );
 		$jpeg = "\xFF\xD8\xFF\xE1" . pack( 'n', strlen( $payload ) + 2 ) . $payload . "\xFF\xD9";
@@ -116,7 +113,7 @@ class ReviewRegressionsTest extends TestCase {
 		Functions\when( 'update_post_meta' )->alias( static function ( $id, $key, $value ) use ( &$statuses ) {
 			$statuses[ $key ] = $value;
 		} );
-		$quarantine = $directory . '/hm-media-pii-cleaner-quarantine';
+		$quarantine = Files\quarantine_base_dir();
 		try {
 			Images\sanitize_jpeg_attachment( 123, [] );
 			$this->assertSame( 'flagged', $statuses[ HM_MEDIA_PII_CLEANER_STATUS_META ] );

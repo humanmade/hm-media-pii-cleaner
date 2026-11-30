@@ -1,0 +1,23 @@
+{
+	"redefinable-internals": [
+		"posix_geteuid"
+	],
+	"blacklist": [
+		"vendor/aws",
+		"vendor/guzzlehttp",
+		"vendor/psr",
+		"vendor/mtdowling",
+		"vendor/symfony",
+		"vendor/phpunit",
+		"vendor/sebastian",
+		"vendor/myclabs",
+		"vendor/nikic",
+		"vendor/phar-io",
+		"vendor/theseer",
+		"vendor/mockery",
+		"vendor/hamcrest",
+		"vendor/composer",
+		"vendor/humanmade",
+		"vendor/setasign"
+	]
+}

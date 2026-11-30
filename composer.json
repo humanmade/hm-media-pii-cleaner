@@ -16,14 +16,25 @@
 		"setasign/fpdi": "^2.6"
 	},
 	"require-dev": {
+		"aws/aws-sdk-php": "^3",
 		"brain/monkey": "^2.6",
 		"humanmade/coding-standards": "^2.5",
+		"humanmade/s3-uploads": "^3",
 		"phpunit/phpunit": "^11",
 		"wp-coding-standards/wpcs": "^3.0"
+	},
+	"autoload-dev": {
+		"exclude-from-classmap": [ "vendor/humanmade/s3-uploads/" ]
+	},
+	"extra": {
+		"installer-paths": {
+			"vendor/{$vendor}/{$name}": [ "humanmade/s3-uploads" ]
+		}
 	},
 	"scripts": {
 		"lint": "phpcs",
 		"test": "phpunit",
+		"test:integration": "phpunit --testsuite integration",
 		"playground": [
 			"Composer\\Config::disableProcessTimeout",
 			"npx @wp-playground/cli@latest server --blueprint=blueprint.json --auto-mount"

@@ -8,6 +8,7 @@
 
 namespace HM\MediaPiiCleaner\Cli;
 
+use HM\MediaPiiCleaner\Limits;
 use HM\MediaPiiCleaner\Status;
 
 /**
@@ -20,15 +21,23 @@ function bootstrap() {
 /**
  * Walk attachments in bounded batches, advancing by ID rather than offset so
  * concurrent deletions cannot shift unprocessed attachments into earlier pages.
+ * Every post status is included, trash too, unless --post_status limits it
+ * (a value of exactly `any` is the same as leaving it out):
+ * some workflows give attachments statuses other than `inherit`, and the files
+ * of a trashed attachment are still reachable.
  *
  * @param array        $args       Positional args (specific IDs).
- * @param array        $assoc_args Flags (--all, --force).
+ * @param array        $assoc_args Flags (--all, --force, --post_status=<csv>).
  * @param string|array $mime_types MIME type(s) to filter by when --all is used.
  * @param callable     $callback   Called with each attachment's WP_Post.
  * @param Results|null $results    Optional tally for invalid explicit IDs.
+ * @param bool         $enabled_only Skip MIME types left out by the `hm_media_pii_cleaner_mime_types` filter.
  */
-function walk_attachments( array $args, array $assoc_args, $mime_types, callable $callback, ?Results $results = null ) : void {
+function walk_attachments( array $args, array $assoc_args, $mime_types, callable $callback, ?Results $results = null, bool $enabled_only = false ) : void {
 	global $wpdb;
+
+	$command_mimes = (array) $mime_types;
+	$mime_types    = $enabled_only ? array_values( array_intersect( $command_mimes, Limits\enabled_mime_types() ) ) : $command_mimes;
 
 	if ( ! empty( $args ) ) {
 		foreach ( array_chunk( array_unique( $args ), HM_MEDIA_PII_CLEANER_CLI_BATCH_SIZE ) as $batch ) {
@@ -38,8 +47,10 @@ function walk_attachments( array $args, array $assoc_args, $mime_types, callable
 				$reason = '';
 				if ( ! $attachment || 'attachment' !== $attachment->post_type ) {
 					$reason = 'Not a valid attachment ID.';
-				} elseif ( ! in_array( $attachment->post_mime_type, (array) $mime_types, true ) ) {
+				} elseif ( ! in_array( $attachment->post_mime_type, $command_mimes, true ) ) {
 					$reason = 'Attachment MIME type does not match this command: ' . $attachment->post_mime_type;
+				} elseif ( ! in_array( $attachment->post_mime_type, $mime_types, true ) ) {
+					$reason = 'Attachment MIME type is disabled by the hm_media_pii_cleaner_mime_types filter: ' . $attachment->post_mime_type;
 				}
 				if ( '' !== $reason ) {
 					\WP_CLI::warning( sprintf( '#%s: %s', $requested_id, $reason ) );
@@ -69,38 +80,49 @@ function walk_attachments( array $args, array $assoc_args, $mime_types, callable
 		\WP_CLI::error( 'Specify one or more attachment IDs, or pass --all.' );
 	}
 
-	$query_args = [
-		'post_type'              => 'attachment',
-		'post_status'            => 'inherit',
-		'post_mime_type'         => $mime_types,
-		'posts_per_page'         => HM_MEDIA_PII_CLEANER_CLI_BATCH_SIZE,
-		'orderby'                => 'ID',
-		'order'                  => 'ASC',
-		'no_found_rows'          => true,
-		'update_post_term_cache' => false,
-		'cache_results'          => false,
-		'suppress_filters'       => false,
-	];
-	$after_id = 0;
-	$after = static function ( string $where, $query ) use ( &$after_id, $wpdb ) : string {
-		if ( true !== $query->get( 'hm_media_pii_cleaner_walk' ) ) {
-			return $where;
+	if ( [] === $mime_types ) {
+		\WP_CLI::warning( 'Every MIME type for this command is disabled by the hm_media_pii_cleaner_mime_types filter; nothing to process.' );
+		return;
+	}
+
+	$statuses = [];
+	if ( isset( $assoc_args['post_status'] ) && 'any' !== $assoc_args['post_status'] ) {
+		$statuses = is_string( $assoc_args['post_status'] )
+			? array_values( array_filter( array_map( 'sanitize_key', explode( ',', $assoc_args['post_status'] ) ) ) )
+			: [];
+		if ( [] === $statuses ) {
+			\WP_CLI::error( '--post_status must list one or more post statuses, such as publish,draft.' );
 		}
-		return $where . $wpdb->prepare( " AND {$wpdb->posts}.ID > %d", $after_id );
-	};
-	$query_args['hm_media_pii_cleaner_walk'] = true;
+	}
+
+	$sql = sprintf(
+		"SELECT ID FROM {$wpdb->posts} WHERE post_type = 'attachment' AND post_mime_type IN ( %s ) AND ID > %%d",
+		implode( ', ', array_fill( 0, count( $mime_types ), '%s' ) )
+	);
+	if ( [] !== $statuses ) {
+		$sql .= sprintf( ' AND post_status IN ( %s )', implode( ', ', array_fill( 0, count( $statuses ), '%s' ) ) );
+	}
+	$sql .= ' ORDER BY ID ASC LIMIT %d';
+
+	$after_id = 0;
 
 	do {
-		add_filter( 'posts_where', $after, 10, 2 );
-		try {
-			$attachments = get_posts( $query_args );
-		} finally {
-			remove_filter( 'posts_where', $after, 10 );
+		$values = [ ...$mime_types, $after_id, ...$statuses, HM_MEDIA_PII_CLEANER_CLI_BATCH_SIZE ];
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- keyset walk over every post status; $sql only holds placeholders.
+		$ids = array_map( 'intval', (array) $wpdb->get_col( $wpdb->prepare( $sql, ...$values ) ) );
+
+		if ( [] !== $ids ) {
+			_prime_post_caches( $ids, false, false );
+			$after_id = end( $ids );
 		}
 
 		try {
-			foreach ( $attachments as $attachment ) {
-				$after_id = $attachment->ID;
+			foreach ( $ids as $id ) {
+				$attachment = get_post( $id );
+				if ( ! $attachment ) {
+					continue;
+				}
 				if ( empty( $assoc_args['force'] ) && Status\is_sanitized( $attachment->ID ) ) {
 					continue;
 				}
@@ -108,12 +130,12 @@ function walk_attachments( array $args, array $assoc_args, $mime_types, callable
 			}
 		} finally {
 			// Evict only this batch, leaving the site's shared cache intact.
-			foreach ( $attachments as $attachment ) {
-				clean_attachment_cache( $attachment->ID );
+			foreach ( $ids as $id ) {
+				clean_attachment_cache( $id );
 			}
 			$wpdb->queries = [];
 		}
-	} while ( count( $attachments ) === HM_MEDIA_PII_CLEANER_CLI_BATCH_SIZE );
+	} while ( count( $ids ) === HM_MEDIA_PII_CLEANER_CLI_BATCH_SIZE );
 }
 
 /**

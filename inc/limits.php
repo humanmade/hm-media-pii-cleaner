@@ -7,22 +7,69 @@
 
 namespace HM\MediaPiiCleaner\Limits;
 
+use HM\MediaPiiCleaner\Storage;
+
 /**
- * Is a MIME type processed by this plugin?
+ * List every MIME type this plugin has a sanitizer for.
+ *
+ * @return string[]
+ */
+function covered_mime_types() : array {
+	return [
+		...HM_MEDIA_PII_CLEANER_IMAGE_MIMES,
+		HM_MEDIA_PII_CLEANER_PDF_MIME,
+		...HM_MEDIA_PII_CLEANER_VIDEO_MIMES,
+		...HM_MEDIA_PII_CLEANER_OOXML_MIMES,
+	];
+}
+
+/**
+ * Is a MIME type one this plugin has a sanitizer for?
  *
  * @param string $mime MIME type.
  */
 function is_covered_mime( string $mime ) : bool {
-	return in_array(
-		$mime,
-		[
-			...HM_MEDIA_PII_CLEANER_IMAGE_MIMES,
-			HM_MEDIA_PII_CLEANER_PDF_MIME,
-			...HM_MEDIA_PII_CLEANER_VIDEO_MIMES,
-			...HM_MEDIA_PII_CLEANER_OOXML_MIMES,
-		],
-		true
-	);
+	return in_array( $mime, covered_mime_types(), true );
+}
+
+/**
+ * List the MIME types that are processed, after the `hm_media_pii_cleaner_mime_types`
+ * filter. Types the plugin has no sanitizer for are ignored.
+ *
+ * @return string[]
+ */
+function enabled_mime_types() : array {
+	$covered = covered_mime_types();
+
+	/**
+	 * Filter the MIME types this plugin processes.
+	 *
+	 * Uploads and CLI runs skip every type that is left out. Attachments of a
+	 * skipped type are not touched and get no status.
+	 *
+	 * @param string[] $types MIME types, by default every covered type.
+	 */
+	$types = apply_filters( 'hm_media_pii_cleaner_mime_types', $covered );
+
+	if ( ! is_array( $types ) ) {
+		_doing_it_wrong(
+			'hm_media_pii_cleaner_mime_types',
+			esc_html__( 'The filter must return an array. No MIME types will be processed.', 'hm-media-pii-cleaner' ),
+			'1.0.0'
+		);
+		return [];
+	}
+
+	return array_values( array_intersect( $covered, array_filter( $types, 'is_string' ) ) );
+}
+
+/**
+ * Is a MIME type processed, given the `hm_media_pii_cleaner_mime_types` filter?
+ *
+ * @param string $mime MIME type.
+ */
+function is_enabled_mime( string $mime ) : bool {
+	return in_array( $mime, enabled_mime_types(), true );
 }
 
 /**
@@ -147,12 +194,12 @@ function size_error( int $size, string $mime, ?int $memory_limit_bytes = null, ?
  *
  * @param string $path File path.
  * @param string $mime MIME type.
+ * @return int The file size in bytes.
  * @throws \RuntimeException When the file size is unavailable or over budget.
  */
-function assert_file_processable( string $path, string $mime ) : void {
-	clearstatcache( true, $path );
-	$size = filesize( $path );
-	if ( false === $size ) {
+function assert_file_processable( string $path, string $mime ) : int {
+	$size = Storage\size( $path );
+	if ( null === $size ) {
 		throw new \RuntimeException( 'Unable to determine the attachment file size.' );
 	}
 
@@ -160,6 +207,8 @@ function assert_file_processable( string $path, string $mime ) : void {
 	if ( '' !== $error ) {
 		throw new \RuntimeException( $error );
 	}
+
+	return $size;
 }
 
 /**
@@ -179,8 +228,10 @@ function assert_data_processable( string $data, string $mime ) : void {
 /**
  * Read a file without ever consuming more than its current processing budget.
  *
- * The stat check gives a useful early error, while the capped stream read also
- * protects against a file that changes between the stat and the read.
+ * The size check gives a useful early error, while the capped stream read also
+ * protects against a file that changes between the check and the read. The bytes
+ * read must be as many as the size reported, so a streamed read that ends early
+ * is never returned as the whole file.
  *
  * @param string $path File path.
  * @param string $mime MIME type.
@@ -188,9 +239,9 @@ function assert_data_processable( string $data, string $mime ) : void {
  * @throws \RuntimeException When the file cannot be safely read.
  */
 function read_file( string $path, string $mime ) : string {
-	assert_file_processable( $path, $mime );
+	$size   = assert_file_processable( $path, $mime );
 	$limit  = processing_limit_for_mime( $mime );
-	$handle = fopen( $path, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+	$handle = @fopen( $path, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.PHP.NoSilencedErrors.Discouraged -- an unreadable file is reported by the exception below.
 
 	if ( false === $handle ) {
 		throw new \RuntimeException( 'Unable to open the attachment file for reading.' );
@@ -209,6 +260,10 @@ function read_file( string $path, string $mime ) : string {
 		// feof() is not set until a read passes the final byte, so probe once.
 		if ( '' !== fread( $handle, 1 ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
 			throw new \RuntimeException( 'Attachment grew beyond its safe processing limit while it was being read.' );
+		}
+
+		if ( strlen( $data ) !== $size ) {
+			throw new \RuntimeException( sprintf( 'Short read: expected %d bytes, got %d.', $size, strlen( $data ) ) );
 		}
 	} finally {
 		fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose

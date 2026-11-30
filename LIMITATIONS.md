@@ -75,6 +75,10 @@ included in both sanitization and quarantine, alongside current sizes and `origi
 - **OOXML documents** (`.docx`/`.xlsx`/`.pptx`): `docProps/core.xml`/`app.xml` filtered to
   the allowlist, `docProps/custom.xml` emptied. See "OOXML" below.
 
+The `hm_media_pii_cleaner_mime_types` filter narrows this list (see the README). A type left
+out is skipped on upload, when attachment metadata is saved, and by the CLI commands, and
+its attachments are never touched or given a status.
+
 ## Host requirements
 
 - **No shell access or custom binaries needed.** The sanitizers never call
@@ -221,24 +225,84 @@ with a larger memory budget rather than a higher hard ceiling in a web request.
 ## Status, quarantine and the render guard
 
 - **Fail closed on anything that can't be proven safe.** Parse errors, non-idempotent strips,
-  dimension/page-count mismatches, and generated sub-sizes that are unreadable on disk
-  (missing, permissions, partial sync) all flag the whole attachment rather than marking it
-  sanitized.
-- **Flagged or failed attachments are quarantined.** Every attachment file, including a large
-  upload's retained `original_image` and all generated sizes, is moved out of the document
-  root. `wp_get_attachment_url()` also returns no URL for that attachment. Define
-  `HM_MEDIA_PII_CLEANER_QUARANTINE_DIR` to point at a host-managed private volume; otherwise
-  the default is `hm-media-pii-cleaner-quarantine` in the parent directory of `ABSPATH`. If quarantine storage cannot be
-  created, the public copy is removed rather than left reachable. Restore a quarantined
-  original only after off-host remediation and re-verification.
+  dimension/page-count mismatches, and generated sub-sizes that exist but can't be read all
+  flag the whole attachment rather than marking it sanitized.
+- **`unavailable` means there was nothing to process.** The status is recorded when an
+  attachment's main file is missing, for example when the row points at a file hosted
+  elsewhere or the path doesn't resolve. The detail reads "Attachment file not found; not
+  processed." The attachment is never quarantined, and `wp_get_attachment_url()` keeps
+  returning its URL. A separate, informational admin notice counts these attachments. Both
+  admin notices look at attachments of every post status. The Media Library column shows "File
+  not available", and `status-report` counts it under `unavailable`. Bulk commands retry it on
+  the next run, so it clears once the file is back.
+- **Flagged, failed and quarantined attachments are never marked `unavailable`.** Quarantine
+  moves an attachment's files away, so a later run finds its main file missing. An attachment
+  that is flagged or failed, or has a quarantine record, keeps its status, detail and
+  quarantine record, so the render guard keeps blocking it. The CLI reports it with its
+  existing status and leaves it alone, and a dry run says "would skip" for it. The one
+  exception is a flagged or failed attachment with no quarantine record, such as one whose
+  quarantine stopped part-way after moving its main file. Each later run tries the
+  quarantine again for the files still in place (not for video) and adds the outcome to the
+  detail. The status is saved before the quarantine starts, so an attachment stays flagged
+  even if the request dies during the move.
+- **A file whose state can't be confirmed is flagged, not `unavailable`.** For an `s3://` object handled through the S3 client, "missing" is a 404 from S3 (`NoSuchKey` or `NotFound`), and anything else, such as a 403 or a 5xx, is unknown. PHP's own `file_exists()` and `is_readable()` return false for every one of those failures, so the plugin asks S3 directly with a `headObject` request. A file on a file system path that exists but can't be read, for example because of permissions, is `present`. The sanitizers can't read it, so they flag the attachment, and quarantine renames it, which needs no read access.
+- **Missing generated sizes are skipped.** A generated size file (a thumbnail, a scaled copy,
+  a retained `original_image`, or a PDF preview image) that doesn't exist is left out, and the
+  detail notes "N generated size file(s) not found; skipped." A size that exists but can't be
+  read, or fails sanitizing, still flags the attachment.
+- **Flagged or failed attachments are quarantined.** Every attachment file, including a large upload's retained `original_image` and all generated sizes, is moved to the quarantine directory. `wp_get_attachment_url()` also returns no URL for that attachment. Define `HM_MEDIA_PII_CLEANER_QUARANTINE_DIR`, or return a path from the `hm_media_pii_cleaner_quarantine_dir` filter, to point at a host-managed private, persistent location; otherwise the default is a directory in the system temporary directory (see the next items). The filter takes precedence over the constant. Each present file is renamed into the quarantine when both paths are local. Any other file is copied to the quarantine and checked, and only then is the public file deleted. A file that is already missing, because an earlier run moved it, is skipped. If the state of any file can't be confirmed, or a copy fails, or a delete isn't confirmed, the move stops: nothing further is copied or deleted, no record is written, and the next run tries again. Restore a quarantined original only after off-host remediation and re-verification. The quarantine record is stored in post meta, and is written only once every public file is confirmed gone. It holds the quarantine directory, `deleted` when the files were removed because no quarantine storage could be created, or `none` when no attachment files were found. Any value counts as quarantined, so `wp_get_attachment_url()` returns no URL. Only when the quarantine directory can't be created, or there is no default directory, are the public files deleted without a copy, and only the stat-backed files that are present, because a copy that fails for another reason never leads to a deletion. A quarantine directory that exists but fails a safety check never leads to a deletion: the files stay in place, no record is written, and the next run tries again. A client-backed `s3://` object is never deleted without a copy: the files stay in place, no record is written, and the detail tells you to set the quarantine location to a private `s3://` location or disable quarantine. The detail never names the quarantine directory. The render guard keeps the URL hidden meanwhile.
+- **Quarantine only moves files.** A path that exists but isn't a file, such as a directory a broken attachment row points at, isn't the attachment's to move or delete. Quarantine and the delete fallback skip it and note "N path(s) that are not files were left in place." in the detail. On a file system path, a file is whatever `is_file()` accepts. An object in the bucket is always a file.
+- **Quarantine can be turned off.** Define `HM_MEDIA_PII_CLEANER_QUARANTINE` as `false`, or
+  return `false` from the `hm_media_pii_cleaner_quarantine` filter, to record the flag
+  without taking files offline. The status is saved with the detail "Not quarantined
+  (quarantine disabled).", the files stay where they are, and `wp_get_attachment_url()` keeps
+  returning the URL, because hiding links to a file that stays public would only break pages.
+  An attachment that was already quarantined keeps that record, and its detail says
+  "Attachment files are already quarantined."
+  The Media Library column, the admin notice and `status-report` still list the attachment as
+  needing review. With quarantine on, the URL is blocked for every flagged or failed
+  attachment, including one whose quarantine was deferred ("will be retried") or whose
+  fallback delete failed, so the URL stays hidden until the files are dealt with. Only a site
+  that turned quarantine off exposes the URL of a flagged attachment. That leaves flagged
+  files publicly reachable, so review them promptly. `hm_media_pii_cleaner_quarantine` callbacks also run whenever an attachment URL is rendered, so keep them cheap and free of side effects. See the README.
+- **With no quarantine location configured, quarantined copies are in the system temporary directory of one server.** The default is a directory in `get_temp_dir()`, which follows `WP_TEMP_DIR`. It is never inside the WordPress install (`ABSPATH`), `WP_CONTENT_DIR` or the uploads directory: when `get_temp_dir()` is, or PHP can't write to it (or to its nearest parent that exists, when it doesn't exist yet), PHP's `sys_get_temp_dir()` is tried the same way, and when neither can be used there is no default. The plugin knows only three served directories: the WordPress install (`ABSPATH`), `WP_CONTENT_DIR` and the uploads directory. A site with a separate document root, such as Bedrock's `web/` directory, can have a temporary directory that is served without being inside any of them, so configure the quarantine location on such a site. With no default and quarantine on, the admin notice for administrators and `status-report` say that no private quarantine location is available, so flagged files that can't be copied are deleted, and files on S3 are left in place with their URL hidden. The directory is named `hm-media-pii-cleaner-quarantine-` followed by 16 random hexadecimal characters, made once with `random_bytes()` and kept in a network option, so the name differs between installs and can't be guessed. That directory can be cleared on a restart or a deploy. It may not be on the server that runs the next CLI command, so a later run, or a person looking for the files, may not find them. For a file on remote storage, the quarantined original is then effectively lost, because the public object was deleted after the copy was checked. Set a private, persistent location with `HM_MEDIA_PII_CLEANER_QUARANTINE_DIR` or the `hm_media_pii_cleaner_quarantine_dir` filter, for example a private `s3://` prefix beside uploads or a directory on a shared private volume. See the README.
+- **A local quarantine directory is checked before files go into it, with stricter rules for the default location.** For the default location, the directory and its parent must not be symbolic links, must belong to the user PHP runs as, where `posix_geteuid()` exists, and must end up with mode `0700`, which the plugin sets with `chmod()`, because other users can create directories in a shared temporary directory. For a configured location, the base directory can be a symbolic link, such as a shared directory that a deployment tool links to, but the `<attachment id>` directory inside it can't be. Neither directory has to belong to a particular user, so WP-CLI can run as a different user from the web server. When other users can access a directory, the plugin tries `chmod()` with mode `0700`, and the directory passes when other users can't access it afterwards (`fileperms() & 0007` is 0), so a directory shared with a group, such as one with mode `0770`, passes as it is. Only the owner or root can change a directory's mode. A directory that can't be created, and a missing default, count as a directory that can't be created. A local file is then deleted without a copy, and an `s3://` object stays in place with its URL hidden. A directory that exists but fails a check is not a missing directory, and neither is a parent that stops the directory being created. Every file stays where it is, no record is written, the detail names the check that failed without a path, and the next run tries again. A configured `s3://` location needs none of these checks.
+- **Never put the quarantine directory under uploads or any publicly served path.** The copies contain the metadata that was being removed. Bucket policies and web servers ignore private ACLs and `.htaccess` files in common setups, so a copy under a public path can be fetched. An `s3://` copy is sent with the `private` ACL, which is no protection in a bucket whose policy makes every object public.
+- **Only `status-report` prints the quarantine directory.** While quarantine is on, it says when the directory is the temporary default or when there is no usable default. The admin notice for flagged files adds one sentence for users with `manage_options` while quarantine is on and the temporary default is in use, and doesn't print the path. The Media Library column, the stored detail and the CSV report never contain the path. The quarantine record in post meta holds it, and the plugin doesn't register that meta for REST.
 - **Never-processed attachments are treated as safe to expose (fail-open).** Every attachment
   that existed before activation has no status on day one, and treating "not yet scanned" the
   same as "flagged" would break every existing download link the moment the plugin is
-  activated. Only an explicit `flagged`/`failed` verdict blocks exposure. Use the bulk CLI
+  activated. Only an explicit `flagged`/`failed` verdict blocks exposure; `unavailable` does not. Use the bulk CLI
   commands below to clear the backlog.
 - **Other plugins and themes can check an attachment before exposing a link** with
   `HM\MediaPiiCleaner\RenderGuard\is_attachment_sanitized( $attachment_id )`. Wrap the call
   in `function_exists()` so the consumer does not hard-depend on this plugin being active.
+
+## Remote storage (S3 Uploads)
+
+Attachment paths can be stream-wrapper URLs such as `s3://bucket/uploads/file.pdf`. The plugin keeps every existence check, write, delete and private copy of attachment files in one place, with two backends chosen per path:
+
+- **Client-backed:** an `s3://` path while S3 Uploads is active and not in local mode (`S3_UPLOADS_USE_LOCAL`). S3 Uploads' stream wrapper reports every error as "missing" when asked for a file's stat, and its `unlink()` swallows failures, so the plugin uses the S3 client S3 Uploads is configured with and never trusts the wrapper's answers.
+- **Stat-backed:** every other path, including local paths, `file://`, `s3://` in S3 Uploads' local mode and any other stream wrapper. The plugin trusts `file_exists()` and `unlink()`: a file that exists is present, whether or not it can be read, and one that doesn't is missing. A stat-backed path is never unknown.
+
+S3 Uploads support is the storage handler the plugin ships (`S3_Uploads_Handler`). Other remote storage needs a handler of its own, added with the `hm_media_pii_cleaner_storage_handlers` filter (see the [README](README.md#storage-handlers)).
+
+S3 support needs [S3 Uploads](https://github.com/humanmade/S3-Uploads) 3.0 or later. Any other `s3://` path is refused: one that isn't in S3 Uploads' local mode and has no `\S3_Uploads\Plugin` class behind it, which covers S3 Uploads 2.x (global `S3_Uploads` class) and the AWS SDK's own `s3://` wrapper. Their stat and delete answers can't be trusted, so the path's state is `unknown`, and the plugin never writes, deletes, copies or moves it. A PDF or SVG sanitizer that reaches such a file flags the attachment with the detail "s3:// storage is not supported without humanmade/s3-uploads 3.0 or later; file not processed.", and quarantine reports that it will be retried.
+
+Every path is `present`, `missing` or `unknown`, and only `missing` lets the plugin treat a file as gone. Only a client-backed path or a refused `s3://` path can be `unknown`.
+
+- **A client-backed file's size comes from S3.** S3 Uploads' stream wrapper reports any key without a file extension as a directory of 0 bytes, without asking S3, so `filesize()` can't be trusted. For a client-backed path, the size limit check and the short-read check use the `ContentLength` of a `headObject` request. If S3 doesn't answer that request, the file can't be processed and the attachment is flagged.
+- **S3 Uploads objects are replaced with one PUT.** S3 Uploads' stream wrapper writes an empty object when a file is opened for writing, and then sends the body, so a write through it leaves the object empty for a moment, loses the original if the second request fails, and gives the object the wrapper's default ACL. For a client-backed path, the plugin sends a single `putObject` request with the new body instead. The request goes through the `s3_uploads_putObject_params` filter, as the wrapper's own requests do. Afterwards the plugin reads the object back through the client and checks its size and SHA-256. It also clears the wrapper's stat cache for the path.
+- **The object keeps its grants and headers.** Before the PUT, the plugin reads the object's headers and ACL and sends them again. It copies `ContentType`, `CacheControl`, `ContentDisposition`, `ContentEncoding`, `ContentLanguage`, `Expires`, `Metadata`, `StorageClass`, `ServerSideEncryption`, `SSEKMSKeyId` and `WebsiteRedirectLocation`, when the object has them. It sends the grants as they are, as `GrantFullControl`, `GrantRead`, `GrantReadACP` and `GrantWriteACP` lists of canonical user IDs, group URIs and email addresses, so a grant to another AWS account is kept. It doesn't collapse them to a canned ACL. `WRITE` grants are left out, as they aren't valid on an object.
+- **Buckets with ACLs disabled get no ACL.** S3 still answers the ACL read for such a bucket, with the owner's full-control grant, so that grant is the default. The bucket rejects a PUT that carries it with `AccessControlListNotSupported`, and the plugin sends the PUT again without any ACL parameters, so the bucket's settings decide who can read the object. An ACL read that fails with `AccessControlListNotSupported` or `NotImplemented`, or with HTTP status 501, gets the same treatment. Any other failure reading the ACL or the headers, such as a 403 or a 5xx, means nothing is written. The file is flagged, as for any write that fails.
+- **Sites can change the ACL.** The `hm_media_pii_cleaner_s3_acl_params` filter receives the ACL parameters (`Grant*` keys, or `array( 'ACL' => 'private' )` for a quarantined copy) and the `s3://` path. The array it returns replaces them, and an empty array sends no ACL. S3 rejects a request that has both an ACL and grants, so the plugin removes every `Grant*` key whenever `ACL` is set after this filter and `s3_uploads_putObject_params` have run. For a quarantined copy, `s3_uploads_putObject_params` can't change the ACL: the plugin puts the ACL parameters from `hm_media_pii_cleaner_s3_acl_params` back after it runs, so a callback can't make the copy public. See the README.
+- **A deletion counts only once S3 confirms it.** For a client-backed path, the plugin deletes the object through the client, then sends a `headObject` request and counts the file as gone only on a 404. If the object is still there, or S3 answers with any other error, the deletion is not confirmed. A move into quarantine then stops and no quarantine record is written, a fallback removal or a PDF preview removal reports failure, and the render guard keeps the attachment's URL hidden. For a stat-backed path, the file must no longer exist after `wp_delete_file()`. The JPEG residual-metadata check also asks S3: a missing file is skipped, and a file whose state can't be confirmed flags the attachment.
+- **A versioned bucket keeps the originals.** On a bucket with versioning, replacing an object keeps the pre-rewrite file as a noncurrent version, and deleting an object leaves its earlier versions in place. The plugin doesn't remove noncurrent versions. To remove the originals completely, add a lifecycle rule that expires noncurrent versions, or delete them by hand.
+- **Grant `s3:ListBucket` on the bucket.** Without it, S3 answers 403 instead of 404 for a key that doesn't exist. The plugin then can't tell a missing file from an error, so a missing generated size is `unknown` and flags the attachment, and a delete is never confirmed, because the lookup after it gets a 403 instead of a 404.
+- **Quarantined copies on `s3://` are private.** Moving a file into a client-backed quarantine location is a copy, not a rename. A file in any other storage, including a local file, is read through its own handler as a stream and sent with one `putObject` request, with its size as the `ContentLength` and the `private` ACL (also filterable), so a quarantined file is never public. The plugin first reads exactly that many bytes from the stream into a temporary stream while taking their SHA-256, and a stream with fewer or more bytes writes nothing. After the PUT, it reads the object back with a `headObject` and a `getObject` request and deletes the object when its size or SHA-256 differs. Files in an `s3://` quarantine keep their file names under `<quarantine dir>/<attachment id>/` and replace an object of the same name already there. An object in another bucket is copied on the server with one `copyObject` request that keeps its headers and metadata and sets the same ACL, and the copy is checked by comparing the destination's size with the source's size from before the copy. Neither downloads the object. A single `copyObject` request is limited to 5 GB, and a larger object fails the copy and is retried. A client-backed source is never read through the stream wrapper. Its size comes from a `headObject` request and its body from a `getObject` request, handed to the destination's handler as a PHP stream. A local quarantine location is filled in chunks through a temporary file with mode `0600`, which must be exactly that size and match the SHA-256 of the bytes streamed before it is renamed into place, so the object is never held in memory. Any other stream destination is written directly and checked the same way. A short or failed read writes nothing. A local source is copied to a local quarantine location as a stream, with the same checks.
+- **Stat-backed stream paths get a direct write.** A stream path that is stat-backed, including `s3://` when S3 Uploads runs in local mode, is written straight to the destination with `file_put_contents()` and read back through the wrapper. Stream wrappers can't take the exclusive lock the local write uses, and a temporary object next to the destination would be publicly listed, so how atomic the write is depends on the wrapper.
+- **Local files are written to a temporary file and renamed into place.**
+- **The `hm_media_pii_cleaner_files_replaced` action** receives the attachment ID, the paths that were rewritten and the status, for example to purge a CDN cache. See the README.
 
 ## What this deliberately does not cover
 
@@ -272,6 +336,12 @@ After activating the plugin (or deploying changes to its sanitizers), review exi
 attachments with a dry run first. `--force` revisits attachments already marked sanitized.
 Dry runs do not update stored metadata or files. Explicit IDs with the wrong MIME type are
 reported and skipped.
+
+The `--all` walk covers attachments of every post status, including `trash`. Some
+editorial-workflow plugins give attachments `publish`, `draft` or custom statuses, and the
+files of a trashed attachment are still publicly reachable. Pass
+`--post_status=<csv>`, for example `--post_status=publish,draft`, to limit a run to specific
+statuses. `--post_status=any`, exactly, is the same as leaving the option out. `status-report` also lists every status.
 
 Per format:
 

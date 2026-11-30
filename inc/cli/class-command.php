@@ -2,13 +2,13 @@
 /**
  * WP-CLI commands for auditing and remediating existing attachments:
  *
- *   wp hm-media-pii-cleaner sanitize-all   [--include-videos] [--force] [--dry-run] [--report=<path>]
- *   wp hm-media-pii-cleaner sanitize-pdfs  [<id>...] [--all] [--force] [--dry-run] [--report=<path>]
- *   wp hm-media-pii-cleaner sanitize-gifs  [<id>...] [--all] [--force] [--dry-run] [--report=<path>]
- *   wp hm-media-pii-cleaner sanitize-svgs  [<id>...] [--all] [--force] [--dry-run] [--report=<path>]
- *   wp hm-media-pii-cleaner sanitize-videos [<id>...] [--all] [--force] [--dry-run] [--report=<path>]
- *   wp hm-media-pii-cleaner sanitize-ooxml [<id>...] [--all] [--force] [--dry-run] [--report=<path>]
- *   wp hm-media-pii-cleaner verify-images  [<id>...] [--all] [--force] [--dry-run] [--report=<path>]
+ *   wp hm-media-pii-cleaner sanitize-all   [--include-videos] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
+ *   wp hm-media-pii-cleaner sanitize-pdfs  [<id>...] [--all] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
+ *   wp hm-media-pii-cleaner sanitize-gifs  [<id>...] [--all] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
+ *   wp hm-media-pii-cleaner sanitize-svgs  [<id>...] [--all] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
+ *   wp hm-media-pii-cleaner sanitize-videos [<id>...] [--all] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
+ *   wp hm-media-pii-cleaner sanitize-ooxml [<id>...] [--all] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
+ *   wp hm-media-pii-cleaner verify-images  [<id>...] [--all] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
  *   wp hm-media-pii-cleaner set-status <id> <status> [--detail=<text>]
  *   wp hm-media-pii-cleaner status-report [--format=<all|pdf|image|video|ooxml>] [--output=<path>]
  *
@@ -17,7 +17,9 @@
 
 namespace HM\MediaPiiCleaner\Cli;
 
+use HM\MediaPiiCleaner\Files;
 use HM\MediaPiiCleaner\Status;
+use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Images;
 use HM\MediaPiiCleaner\Pdf;
 use HM\MediaPiiCleaner\Video;
@@ -46,6 +48,9 @@ class Command extends \WP_CLI_Command {
 	 * [--force]
 	 * : Also re-process attachments already marked "sanitized".
 	 *
+	 * [--post_status=<csv>]
+	 * : Only process attachments with these post statuses, for example publish,draft, or any for every status. Default: every status, including trash.
+	 *
 	 * [--dry-run]
 	 * : Report the outcome per file without writing to disk or persisting status.
 	 *
@@ -66,18 +71,25 @@ class Command extends \WP_CLI_Command {
 		$assoc_args = [ 'all' => true ] + $assoc_args;
 
 		$types = [
-			'PDF'           => 'walk_pdfs',
-			'GIF'           => 'walk_gifs',
-			'SVG'           => 'walk_svgs',
-			'OOXML'         => 'walk_ooxml',
-			'JPEG/PNG/WebP' => 'walk_images',
+			'PDF'           => [ 'walk_pdfs', 'pdf' ],
+			'GIF'           => [ 'walk_gifs', 'gifs' ],
+			'SVG'           => [ 'walk_svgs', 'svgs' ],
+			'OOXML'         => [ 'walk_ooxml', 'ooxml' ],
+			'JPEG/PNG/WebP' => [ 'walk_images', 'images' ],
 		];
 
 		if ( isset( $assoc_args['include-videos'] ) ) {
-			$types['Video'] = 'walk_videos';
+			$types['Video'] = [ 'walk_videos', 'videos' ];
 		}
 
-		foreach ( $types as $label => $method ) {
+		$enabled = Limits\enabled_mime_types();
+
+		foreach ( $types as $label => [ $method, $type ] ) {
+			if ( [] === array_intersect( self::mime_types_for( $type ), $enabled ) ) {
+				\WP_CLI::log( sprintf( '== %s (disabled by the hm_media_pii_cleaner_mime_types filter, skipped)', $label ) );
+				continue;
+			}
+
 			\WP_CLI::log( sprintf( '== %s', $label ) );
 			$this->$method( [], $assoc_args, $dry_run, $results );
 		}
@@ -99,6 +111,9 @@ class Command extends \WP_CLI_Command {
 	 *
 	 * [--force]
 	 * : With --all, also re-process attachments already marked "sanitized".
+	 *
+	 * [--post_status=<csv>]
+	 * : With --all, only process attachments with these post statuses, for example publish,draft, or any for every status. Default: every status, including trash.
 	 *
 	 * [--dry-run]
 	 * : Report the outcome per file without writing to disk or persisting status.
@@ -134,6 +149,9 @@ class Command extends \WP_CLI_Command {
 	 * [--force]
 	 * : With --all, also re-process attachments already marked "sanitized".
 	 *
+	 * [--post_status=<csv>]
+	 * : With --all, only process attachments with these post statuses, for example publish,draft, or any for every status. Default: every status, including trash.
+	 *
 	 * [--dry-run]
 	 * : Report without writing to disk or persisting status.
 	 *
@@ -167,6 +185,9 @@ class Command extends \WP_CLI_Command {
 	 * [--force]
 	 * : With --all, also re-process attachments already marked "sanitized".
 	 *
+	 * [--post_status=<csv>]
+	 * : With --all, only process attachments with these post statuses, for example publish,draft, or any for every status. Default: every status, including trash.
+	 *
 	 * [--dry-run]
 	 * : Report without writing to disk or persisting status.
 	 *
@@ -199,6 +220,9 @@ class Command extends \WP_CLI_Command {
 	 *
 	 * [--force]
 	 * : With --all, also re-process attachments already marked "sanitized".
+	 *
+	 * [--post_status=<csv>]
+	 * : With --all, only process attachments with these post statuses, for example publish,draft, or any for every status. Default: every status, including trash.
 	 *
 	 * [--dry-run]
 	 * : Report without writing to disk or persisting status.
@@ -236,6 +260,9 @@ class Command extends \WP_CLI_Command {
 	 * [--force]
 	 * : With --all, also re-process attachments already marked "sanitized".
 	 *
+	 * [--post_status=<csv>]
+	 * : With --all, only process attachments with these post statuses, for example publish,draft, or any for every status. Default: every status, including trash.
+	 *
 	 * [--dry-run]
 	 * : Report without writing to disk or persisting status.
 	 *
@@ -269,6 +296,9 @@ class Command extends \WP_CLI_Command {
 	 *
 	 * [--force]
 	 * : With --all, also re-process attachments already marked "sanitized".
+	 *
+	 * [--post_status=<csv>]
+	 * : With --all, only process attachments with these post statuses, for example publish,draft, or any for every status. Default: every status, including trash.
 	 *
 	 * [--dry-run]
 	 * : Report without writing to disk or persisting status.
@@ -378,6 +408,21 @@ class Command extends \WP_CLI_Command {
 			$results
 		);
 
+		$quarantining   = Status\should_quarantine( 0, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED );
+		$quarantine_dir = Files\quarantine_base_dir();
+
+		if ( '' === $quarantine_dir ) {
+			$quarantine_dir = $quarantining ? 'none. ' . Files\no_quarantine_location_message() : 'none';
+		}
+
+		\WP_CLI::log(
+			sprintf(
+				'Quarantine directory: %s%s',
+				$quarantine_dir,
+				$quarantining && Files\quarantine_dir_is_default_temp() ? ' (system temporary directory; it may not persist, so set a private, persistent location)' : ''
+			)
+		);
+
 		foreach ( $counts as $status => $count ) {
 			\WP_CLI::log( sprintf( '%-18s %d', $status, $count ) );
 		}
@@ -385,6 +430,40 @@ class Command extends \WP_CLI_Command {
 		if ( $results->finish() ) {
 			\WP_CLI::success( 'Wrote report to ' . $results->path() );
 		}
+	}
+
+	/**
+	 * MIME types handled by one of the per-format commands.
+	 *
+	 * @param string $type One of pdf, images, gifs, svgs, videos or ooxml.
+	 * @return string[]
+	 */
+	private static function mime_types_for( string $type ) : array {
+		return match ( $type ) {
+			'pdf'    => [ HM_MEDIA_PII_CLEANER_PDF_MIME ],
+			'images' => [ 'image/jpeg', 'image/png', 'image/webp' ],
+			'gifs'   => [ 'image/gif' ],
+			'svgs'   => [ 'image/svg+xml' ],
+			'videos' => HM_MEDIA_PII_CLEANER_VIDEO_MIMES,
+			'ooxml'  => HM_MEDIA_PII_CLEANER_OOXML_MIMES,
+		};
+	}
+
+	/**
+	 * Describe a dry run of an attachment whose main file is missing or can't be read.
+	 *
+	 * @param int    $attachment_id Attachment post ID.
+	 * @param string $state         `missing` or `unknown`, from Storage\state().
+	 * @return string
+	 */
+	private static function unavailable_dry_run_outcome( int $attachment_id, string $state ) : string {
+		if ( 'missing' !== $state ) {
+			return 'would flag: Attachment file could not be read.';
+		}
+
+		return Status\record_unavailable( $attachment_id, HM_MEDIA_PII_CLEANER_UNAVAILABLE_DETAIL, true )
+			? 'would mark unavailable: ' . HM_MEDIA_PII_CLEANER_UNAVAILABLE_DETAIL
+			: 'would skip: ' . Status\unchanged_unavailable_detail( $attachment_id );
 	}
 
 	/**
@@ -399,7 +478,7 @@ class Command extends \WP_CLI_Command {
 		walk_attachments(
 			$args,
 			$assoc_args,
-			HM_MEDIA_PII_CLEANER_PDF_MIME,
+			self::mime_types_for( 'pdf' ),
 			static function ( \WP_Post $attachment ) use ( $dry_run, $results ) : void {
 				$id     = $attachment->ID;
 				$result = Pdf\sanitize_attachment( $id, $dry_run );
@@ -412,9 +491,10 @@ class Command extends \WP_CLI_Command {
 					],
 					$result['ok']
 				);
-				\WP_CLI::log( sprintf( '#%d: %s — %s', $id, $result['ok'] ? 'sanitized' : 'flagged', $result['reason'] ) );
+				\WP_CLI::log( sprintf( '#%d: %s — %s', $id, $result['ok'] ? 'sanitized' : $result['status'], $result['reason'] ) );
 			},
-			$results
+			$results,
+			true
 		);
 	}
 
@@ -430,13 +510,18 @@ class Command extends \WP_CLI_Command {
 		walk_attachments(
 			$args,
 			$assoc_args,
-			[ 'image/jpeg', 'image/png', 'image/webp' ],
+			self::mime_types_for( 'images' ),
 			static function ( \WP_Post $attachment ) use ( $dry_run, $results ) : void {
 				$id   = $attachment->ID;
 				$mime = $attachment->post_mime_type;
 				if ( $dry_run ) {
 					$result = Images\inspect_chunked_image_attachment( $id, wp_get_attachment_metadata( $id ) ?: [] );
-					$status = $result['ok'] ? 'would sanitize' : 'would flag';
+					$status = match ( true ) {
+						$result['ok']                      => 'would sanitize',
+						! empty( $result['unavailable'] ) => 'would mark unavailable',
+						! empty( $result['unchanged'] )   => 'would skip',
+						default                            => 'would flag',
+					};
 					$ok     = $result['ok'];
 					$reason = $result['detail'];
 				} else {
@@ -462,7 +547,8 @@ class Command extends \WP_CLI_Command {
 				);
 				\WP_CLI::log( sprintf( '#%d (%s): %s — %s', $id, $mime, $status, $reason ) );
 			},
-			$results
+			$results,
+			true
 		);
 	}
 
@@ -478,13 +564,14 @@ class Command extends \WP_CLI_Command {
 		walk_attachments(
 			$args,
 			$assoc_args,
-			'image/gif',
+			self::mime_types_for( 'gifs' ),
 			static function ( \WP_Post $attachment ) use ( $dry_run, $results ) : void {
 				$id = $attachment->ID;
 				if ( $dry_run ) {
-					$path = get_attached_file( $id );
-					if ( ! $path || ! is_readable( $path ) ) {
-						$outcome = 'would flag: Attachment file not found or not readable.';
+					$path  = get_attached_file( $id );
+					$state = $path ? Storage\state( $path ) : 'missing';
+					if ( 'present' !== $state ) {
+						$outcome = self::unavailable_dry_run_outcome( $id, $state );
 						$ok      = false;
 					} else {
 						try {
@@ -514,7 +601,8 @@ class Command extends \WP_CLI_Command {
 				);
 				\WP_CLI::log( sprintf( '#%d: %s', $id, $outcome ) );
 			},
-			$results
+			$results,
+			true
 		);
 	}
 
@@ -530,13 +618,14 @@ class Command extends \WP_CLI_Command {
 		walk_attachments(
 			$args,
 			$assoc_args,
-			'image/svg+xml',
+			self::mime_types_for( 'svgs' ),
 			static function ( \WP_Post $attachment ) use ( $dry_run, $results ) : void {
 				$id = $attachment->ID;
 				if ( $dry_run ) {
-					$path = get_attached_file( $id );
-					if ( ! $path || ! is_readable( $path ) ) {
-						$outcome = 'would flag: Attachment file not found or not readable.';
+					$path  = get_attached_file( $id );
+					$state = $path ? Storage\state( $path ) : 'missing';
+					if ( 'present' !== $state ) {
+						$outcome = self::unavailable_dry_run_outcome( $id, $state );
 						$ok      = false;
 					} else {
 						try {
@@ -566,7 +655,8 @@ class Command extends \WP_CLI_Command {
 				);
 				\WP_CLI::log( sprintf( '#%d: %s', $id, $outcome ) );
 			},
-			$results
+			$results,
+			true
 		);
 	}
 
@@ -582,13 +672,14 @@ class Command extends \WP_CLI_Command {
 		walk_attachments(
 			$args,
 			$assoc_args,
-			HM_MEDIA_PII_CLEANER_VIDEO_MIMES,
+			self::mime_types_for( 'videos' ),
 			static function ( \WP_Post $attachment ) use ( $dry_run, $results ) : void {
 				$id = $attachment->ID;
 				if ( $dry_run ) {
-					$path = get_attached_file( $id );
-					if ( ! $path || ! is_readable( $path ) ) {
-						$outcome = 'would flag: Attachment file not found or not readable.';
+					$path  = get_attached_file( $id );
+					$state = $path ? Storage\state( $path ) : 'missing';
+					if ( 'present' !== $state ) {
+						$outcome = self::unavailable_dry_run_outcome( $id, $state );
 						$ok      = false;
 					} else {
 						try {
@@ -618,7 +709,8 @@ class Command extends \WP_CLI_Command {
 				);
 				\WP_CLI::log( sprintf( '#%d: %s', $id, $outcome ) );
 			},
-			$results
+			$results,
+			true
 		);
 	}
 
@@ -634,13 +726,14 @@ class Command extends \WP_CLI_Command {
 		walk_attachments(
 			$args,
 			$assoc_args,
-			HM_MEDIA_PII_CLEANER_OOXML_MIMES,
+			self::mime_types_for( 'ooxml' ),
 			static function ( \WP_Post $attachment ) use ( $dry_run, $results ) : void {
 				$id = $attachment->ID;
 				if ( $dry_run ) {
-					$path = get_attached_file( $id );
-					if ( ! $path || ! is_readable( $path ) ) {
-						$outcome = 'would flag: Attachment file not found or not readable.';
+					$path  = get_attached_file( $id );
+					$state = $path ? Storage\state( $path ) : 'missing';
+					if ( 'present' !== $state ) {
+						$outcome = self::unavailable_dry_run_outcome( $id, $state );
 						$ok      = false;
 					} else {
 						try {
@@ -670,7 +763,8 @@ class Command extends \WP_CLI_Command {
 				);
 				\WP_CLI::log( sprintf( '#%d: %s', $id, $outcome ) );
 			},
-			$results
+			$results,
+			true
 		);
 	}
 }

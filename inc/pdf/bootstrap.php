@@ -9,7 +9,7 @@
 namespace HM\MediaPiiCleaner\Pdf;
 
 use HM\MediaPiiCleaner\Status;
-use HM\MediaPiiCleaner\Files;
+use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Images;
 use HM\MediaPiiCleaner\Limits;
 
@@ -30,14 +30,22 @@ function bootstrap() {}
  * @param bool       $dry_run       If true, compute and return the outcome without
  *                                  writing to disk or persisting status meta.
  * @param array|null $metadata      Attachment metadata containing generated JPEG previews.
- * @return array{ok: bool, reason: string} Outcome, also recorded to post-meta
- *                                          (unless $dry_run).
+ * @return array{ok: bool, reason: string, status: string} Outcome, also recorded to
+ *                                                          post-meta (unless $dry_run).
  */
 function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array $metadata = null ) : array {
-	$path = get_attached_file( $attachment_id );
+	$path  = get_attached_file( $attachment_id );
+	$state = $path ? Storage\state( $path ) : 'missing';
 
-	if ( ! $path || ! is_readable( $path ) ) {
-		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, 'Attachment file not found or not readable.', false );
+	if ( 'missing' === $state ) {
+		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE, HM_MEDIA_PII_CLEANER_UNAVAILABLE_DETAIL, false );
+	}
+
+	if ( 'unknown' === $state ) {
+		$reason = Storage\handler_for( $path )->unsupported_reason( $path );
+		$detail = '' !== $reason ? $reason : 'Attachment file could not be read.';
+
+		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $detail, false );
 	}
 	$metadata ??= wp_get_attachment_metadata( $attachment_id ) ?: [];
 
@@ -99,25 +107,35 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
  * @param string $data Bytes to write.
  */
 function write_file( string $path, string $data ) : bool {
-	return Files\write_atomically( $path, $data );
+	return Storage\write( $path, $data );
 }
 
 /**
  * Persist (unless dry-run) and return a sanitize_attachment() outcome.
+ *
+ * An unavailable outcome for an attachment that is already flagged, failed or
+ * quarantined leaves its status alone, and the outcome reports that status. A
+ * dry run reports the same outcome without writing it.
  *
  * @param int    $attachment_id Attachment post ID.
  * @param bool   $dry_run       Whether to skip persisting status meta.
  * @param string $status        Status constant to record.
  * @param string $reason        Detail/reason text.
  * @param bool   $ok            Whether this counts as an overall success.
- * @return array{ok: bool, reason: string}
+ * @return array{ok: bool, reason: string, status: string}
  */
 function finish( int $attachment_id, bool $dry_run, string $status, string $reason, bool $ok ) : array {
-	if ( ! $dry_run ) {
+	if ( HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE === $status ) {
+		if ( ! Status\record_unavailable( $attachment_id, $reason, $dry_run ) ) {
+			$status = Status\get_status( $attachment_id ) ?: HM_MEDIA_PII_CLEANER_STATUS_FLAGGED;
+			$reason = Status\unchanged_unavailable_detail( $attachment_id );
+		}
+	} elseif ( ! $dry_run ) {
 		Status\set_status( $attachment_id, $status, $reason );
 	}
 	return [
 		'ok' => $ok,
 		'reason' => $reason,
+		'status' => $status,
 	];
 }

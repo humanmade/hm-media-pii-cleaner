@@ -30,6 +30,9 @@ if ( ! class_exists( \setasign\Fpdi\Fpdi::class ) && is_readable( __DIR__ . '/ve
 require_once __DIR__ . '/inc/constants.php';
 require_once __DIR__ . '/inc/fields.php';
 require_once __DIR__ . '/inc/limits.php';
+require_once __DIR__ . '/inc/storage/class-handler.php';
+require_once __DIR__ . '/inc/storage/class-s3-uploads-handler.php';
+require_once __DIR__ . '/inc/storage.php';
 require_once __DIR__ . '/inc/files.php';
 require_once __DIR__ . '/inc/xmp-filter.php';
 require_once __DIR__ . '/inc/status.php';

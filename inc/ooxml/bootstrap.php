@@ -9,6 +9,7 @@ namespace HM\MediaPiiCleaner\Ooxml;
 
 use HM\MediaPiiCleaner\Status;
 use HM\MediaPiiCleaner\Files;
+use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Limits;
 
 /**
@@ -23,10 +24,25 @@ function sanitize_ooxml_attachment( int $attachment_id, array $metadata ) : void
 	$paths          = Files\attachment_file_paths( $attachment_id, $metadata );
 	$unreadable     = [];
 	$total_stripped = 0;
+	$missing        = 0;
 	$mime           = HM_MEDIA_PII_CLEANER_OOXML_MIMES[0];
 
-	foreach ( $paths as $path ) {
-		if ( ! is_readable( $path ) ) {
+	$main_state = [] === $paths ? 'missing' : Storage\state( $paths[0] );
+
+	if ( 'missing' === $main_state ) {
+		Status\record_unavailable( $attachment_id, HM_MEDIA_PII_CLEANER_UNAVAILABLE_DETAIL );
+		return;
+	}
+
+	foreach ( $paths as $index => $path ) {
+		$state = 0 === $index ? $main_state : Storage\state( $path );
+
+		if ( 'missing' === $state ) {
+			++$missing;
+			continue;
+		}
+
+		if ( 'unknown' === $state ) {
 			$unreadable[] = $path;
 			continue;
 		}
@@ -46,7 +62,7 @@ function sanitize_ooxml_attachment( int $attachment_id, array $metadata ) : void
 		}
 
 		if ( $result['stripped_parts'] > 0 ) {
-			if ( ! Files\write_atomically( $path, $result['data'] ) ) {
+			if ( ! Storage\write( $path, $result['data'] ) ) {
 				Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, "OOXML metadata could not be safely written to $path." );
 				return;
 			}
@@ -59,5 +75,5 @@ function sanitize_ooxml_attachment( int $attachment_id, array $metadata ) : void
 		return;
 	}
 
-	Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_SANITIZED, "Stripped $total_stripped OOXML metadata part(s)." );
+	Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_SANITIZED, "Stripped $total_stripped OOXML metadata part(s)." . Files\missing_files_note( $missing ) );
 }

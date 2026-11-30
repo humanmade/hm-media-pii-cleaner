@@ -13,6 +13,7 @@ namespace HM\MediaPiiCleaner\Images;
 use HM\MediaPiiCleaner\Fields;
 use HM\MediaPiiCleaner\Status;
 use HM\MediaPiiCleaner\Files;
+use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Limits;
 
 /**
@@ -20,18 +21,25 @@ use HM\MediaPiiCleaner\Limits;
  */
 function bootstrap() {
 	enforce_ewww_metadata_policy();
-	add_filter( 'wp_update_attachment_metadata', __NAMESPACE__ . '\\filter_attachment_metadata', 999 );
+	add_filter( 'wp_update_attachment_metadata', __NAMESPACE__ . '\\filter_attachment_metadata', 999, 2 );
 }
 
 /**
  * Remove EXIF/IPTC copied into WordPress metadata before the file was cleaned.
  * WordPress exposes image_meta through the public REST media response.
  * Orientation is retained as an image-editor instruction, not authoring data.
+ * An attachment whose MIME type is left out by the `hm_media_pii_cleaner_mime_types`
+ * filter keeps its metadata as it is.
  *
- * @param array|false $metadata Attachment metadata, or false when deleting it.
+ * @param array|false $metadata      Attachment metadata, or false when deleting it.
+ * @param int         $attachment_id Attachment post ID, or 0 when the caller has already checked its MIME type.
  * @return array|false
  */
-function filter_attachment_metadata( $metadata ) {
+function filter_attachment_metadata( $metadata, int $attachment_id = 0 ) {
+	if ( $attachment_id > 0 && ! Limits\is_enabled_mime( (string) get_post_mime_type( $attachment_id ) ) ) {
+		return $metadata;
+	}
+
 	if ( is_array( $metadata ) && isset( $metadata['image_meta'] ) && is_array( $metadata['image_meta'] ) ) {
 		$metadata['image_meta'] = array_intersect_key(
 			$metadata['image_meta'],
@@ -124,18 +132,9 @@ function sanitize_jpeg_attachment( int $attachment_id, array $metadata ) : void 
 		$metadata,
 		__NAMESPACE__ . '\\strip_jpeg_metadata',
 		'stripped_segments',
-		'JPEG'
+		'JPEG',
+		__NAMESPACE__ . '\\find_residual_jpeg_metadata'
 	);
-
-	if ( HM_MEDIA_PII_CLEANER_STATUS_SANITIZED !== Status\get_status( $attachment_id ) ) {
-		return; // Already flagged by strip_chunked_image_attachment() — nothing more to check.
-	}
-
-	$leak = find_residual_jpeg_metadata( $attachment_id );
-
-	if ( null !== $leak ) {
-		Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $leak );
-	}
 }
 
 /**
@@ -148,8 +147,14 @@ function sanitize_jpeg_attachment( int $attachment_id, array $metadata ) : void 
  */
 function find_residual_jpeg_metadata( int $attachment_id ) : ?string {
 	foreach ( get_all_attachment_file_paths( $attachment_id ) as $path ) {
-		if ( ! is_readable( $path ) ) {
+		$state = Storage\state( $path );
+
+		if ( 'missing' === $state ) {
 			continue;
+		}
+
+		if ( 'unknown' === $state ) {
+			return "Could not read $path to check it for residual metadata.";
 		}
 
 		$exif = @exif_read_data( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- exif_read_data() warns on non-EXIF JPEGs, which is the expected/desired case here.
@@ -243,11 +248,13 @@ function sanitize_webp_attachment( int $attachment_id, array $metadata ) : void 
  * @param callable $strip_fn      e.g. 'HM\MediaPiiCleaner\Images\strip_png_metadata'.
  * @param string   $count_key     Result array key holding the stripped-chunk count.
  * @param string   $format_label  Human-readable format name for status/flag messages.
+ * @param callable|null $final_check Called with the attachment ID once every file is stripped; returns a description of what leaked, or null when clean. A leak flags the attachment.
  */
-function strip_chunked_image_attachment( int $attachment_id, array $metadata, callable $strip_fn, string $count_key, string $format_label ) : void {
+function strip_chunked_image_attachment( int $attachment_id, array $metadata, callable $strip_fn, string $count_key, string $format_label, ?callable $final_check = null ) : void {
 	$paths          = get_all_attachment_file_paths( $attachment_id, $metadata );
 	$total_stripped = 0;
 	$unreadable     = [];
+	$missing        = 0;
 	$mime           = match ( $format_label ) {
 		'JPEG'  => 'image/jpeg',
 		'PNG'   => 'image/png',
@@ -255,8 +262,22 @@ function strip_chunked_image_attachment( int $attachment_id, array $metadata, ca
 		default => '',
 	};
 
-	foreach ( $paths as $path ) {
-		if ( ! is_readable( $path ) ) {
+	$main_state = [] === $paths ? 'missing' : Storage\state( $paths[0] );
+
+	if ( 'missing' === $main_state ) {
+		Status\record_unavailable( $attachment_id, HM_MEDIA_PII_CLEANER_UNAVAILABLE_DETAIL );
+		return;
+	}
+
+	foreach ( $paths as $index => $path ) {
+		$state = 0 === $index ? $main_state : Storage\state( $path );
+
+		if ( 'missing' === $state ) {
+			++$missing;
+			continue;
+		}
+
+		if ( 'unknown' === $state ) {
 			$unreadable[] = $path;
 			continue;
 		}
@@ -284,7 +305,7 @@ function strip_chunked_image_attachment( int $attachment_id, array $metadata, ca
 		}
 
 		if ( $result[ $count_key ] > 0 ) {
-			if ( ! Files\write_atomically( $path, $result['data'] ) ) {
+			if ( ! Storage\write( $path, $result['data'] ) ) {
 				Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, "$format_label metadata could not be safely written to $path." );
 				return;
 			}
@@ -298,7 +319,14 @@ function strip_chunked_image_attachment( int $attachment_id, array $metadata, ca
 		return;
 	}
 
-	Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_SANITIZED, "Stripped $total_stripped $format_label metadata chunk(s)." );
+	$leak = null === $final_check ? null : $final_check( $attachment_id );
+
+	if ( null !== $leak ) {
+		Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $leak );
+		return;
+	}
+
+	Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_SANITIZED, "Stripped $total_stripped $format_label metadata chunk(s)." . Files\missing_files_note( $missing ) );
 }
 
 /**
@@ -317,9 +345,17 @@ function sanitize_pdf_preview_images( int $attachment_id, ?array $metadata = nul
 	$metadata ??= wp_get_attachment_metadata( $attachment_id ) ?: [];
 	$paths       = get_pdf_preview_file_paths( $attachment_id, $metadata );
 	$stripped    = 0;
+	$missing     = 0;
 
 	foreach ( $paths as $path ) {
-		if ( ! is_readable( $path ) ) {
+		$state = Storage\state( $path );
+
+		if ( 'missing' === $state ) {
+			++$missing;
+			continue;
+		}
+
+		if ( 'unknown' === $state ) {
 			return [
 				'ok'     => false,
 				'detail' => "PDF preview JPEG is not readable: $path.",
@@ -354,7 +390,7 @@ function sanitize_pdf_preview_images( int $attachment_id, ?array $metadata = nul
 		}
 
 		if ( $result['stripped_segments'] > 0 ) {
-			if ( ! $dry_run && ! Files\write_atomically( $path, $result['data'] ) ) {
+			if ( ! $dry_run && ! Storage\write( $path, $result['data'] ) ) {
 				return [
 					'ok'     => false,
 					'detail' => "PDF preview JPEG metadata could not be safely written to $path.",
@@ -366,7 +402,7 @@ function sanitize_pdf_preview_images( int $attachment_id, ?array $metadata = nul
 
 	return [
 		'ok'     => true,
-		'detail' => sprintf( 'Stripped %d metadata segment(s) from %d PDF preview JPEG(s).', $stripped, count( $paths ) ),
+		'detail' => sprintf( 'Stripped %d metadata segment(s) from %d PDF preview JPEG(s).', $stripped, count( $paths ) - $missing ) . Files\missing_files_note( $missing ),
 	];
 }
 
@@ -411,15 +447,16 @@ function get_pdf_preview_file_paths( int $attachment_id, array $metadata ) : arr
  *
  * @param int   $attachment_id Attachment post ID.
  * @param array $metadata      PDF attachment metadata from the active filter.
- * @return bool Whether every preview is absent afterward.
+ * @return bool Whether every preview is confirmed missing afterward.
  */
 function remove_pdf_preview_images( int $attachment_id, array $metadata ) : bool {
 	$removed = true;
 	foreach ( get_pdf_preview_file_paths( $attachment_id, $metadata ) as $path ) {
-		if ( is_file( $path ) ) {
-			wp_delete_file( $path );
+		if ( 'missing' === Storage\state( $path ) ) {
+			continue;
 		}
-		if ( is_file( $path ) ) {
+
+		if ( ! Storage\delete( $path ) ) {
 			$removed = false;
 		}
 	}
@@ -433,7 +470,7 @@ function remove_pdf_preview_images( int $attachment_id, array $metadata ) : bool
  *
  * @param int   $attachment_id Attachment post ID.
  * @param array $metadata Attachment metadata.
- * @return array{ok: bool, detail: string}
+ * @return array{ok: bool, detail: string, unavailable?: bool, unchanged?: bool}
  */
 function inspect_chunked_image_attachment( int $attachment_id, array $metadata ) : array {
 	$mime = get_post_mime_type( $attachment_id );
@@ -453,9 +490,36 @@ function inspect_chunked_image_attachment( int $attachment_id, array $metadata )
 
 	[ $strip_fn, $count_key, $format_label ] = $format;
 	$total_stripped                          = 0;
+	$missing                                 = 0;
+	$paths                                   = get_all_attachment_file_paths( $attachment_id, $metadata );
 
-	foreach ( get_all_attachment_file_paths( $attachment_id, $metadata ) as $path ) {
-		if ( ! is_readable( $path ) ) {
+	$main_state = [] === $paths ? 'missing' : Storage\state( $paths[0] );
+
+	if ( 'missing' === $main_state ) {
+		if ( ! Status\record_unavailable( $attachment_id, HM_MEDIA_PII_CLEANER_UNAVAILABLE_DETAIL, true ) ) {
+			return [
+				'ok'        => false,
+				'unchanged' => true,
+				'detail'    => Status\unchanged_unavailable_detail( $attachment_id ),
+			];
+		}
+
+		return [
+			'ok'          => false,
+			'unavailable' => true,
+			'detail'      => HM_MEDIA_PII_CLEANER_UNAVAILABLE_DETAIL,
+		];
+	}
+
+	foreach ( $paths as $index => $path ) {
+		$state = 0 === $index ? $main_state : Storage\state( $path );
+
+		if ( 'missing' === $state ) {
+			++$missing;
+			continue;
+		}
+
+		if ( 'unknown' === $state ) {
 			return [
 				'ok'     => false,
 				'detail' => "$format_label file is not readable: $path.",
@@ -486,7 +550,7 @@ function inspect_chunked_image_attachment( int $attachment_id, array $metadata )
 
 	return [
 		'ok'     => true,
-		'detail' => "Would strip $total_stripped $format_label metadata chunk(s).",
+		'detail' => "Would strip $total_stripped $format_label metadata chunk(s)." . Files\missing_files_note( $missing ),
 	];
 }
 
@@ -499,11 +563,26 @@ function inspect_chunked_image_attachment( int $attachment_id, array $metadata )
 function sanitize_gif_attachment( int $attachment_id, array $metadata ) : void {
 	$paths      = get_all_attachment_file_paths( $attachment_id, $metadata );
 	$unreadable = [];
+	$missing    = 0;
 
 	$total_stripped = 0;
 
-	foreach ( $paths as $path ) {
-		if ( ! is_readable( $path ) ) {
+	$main_state = [] === $paths ? 'missing' : Storage\state( $paths[0] );
+
+	if ( 'missing' === $main_state ) {
+		Status\record_unavailable( $attachment_id, HM_MEDIA_PII_CLEANER_UNAVAILABLE_DETAIL );
+		return;
+	}
+
+	foreach ( $paths as $index => $path ) {
+		$state = 0 === $index ? $main_state : Storage\state( $path );
+
+		if ( 'missing' === $state ) {
+			++$missing;
+			continue;
+		}
+
+		if ( 'unknown' === $state ) {
 			$unreadable[] = $path;
 			continue;
 		}
@@ -523,7 +602,7 @@ function sanitize_gif_attachment( int $attachment_id, array $metadata ) : void {
 		}
 
 		if ( $before['stripped_blocks'] > 0 ) {
-			if ( ! Files\write_atomically( $path, $before['data'] ) ) {
+			if ( ! Storage\write( $path, $before['data'] ) ) {
 				Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, "GIF metadata could not be safely written to $path." );
 				return;
 			}
@@ -536,7 +615,7 @@ function sanitize_gif_attachment( int $attachment_id, array $metadata ) : void {
 		return;
 	}
 
-	Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_SANITIZED, "Stripped $total_stripped GIF metadata block(s)." );
+	Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_SANITIZED, "Stripped $total_stripped GIF metadata block(s)." . Files\missing_files_note( $missing ) );
 }
 
 /**
@@ -545,10 +624,18 @@ function sanitize_gif_attachment( int $attachment_id, array $metadata ) : void {
  * @param int $attachment_id Attachment post ID.
  */
 function sanitize_svg_attachment( int $attachment_id ) : void {
-	$path = get_attached_file( $attachment_id );
+	$path  = get_attached_file( $attachment_id );
+	$state = $path ? Storage\state( $path ) : 'missing';
 
-	if ( ! $path || ! is_readable( $path ) ) {
-		Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, 'SVG sanitization incomplete — attachment file is missing or unreadable.' );
+	if ( 'missing' === $state ) {
+		Status\record_unavailable( $attachment_id, HM_MEDIA_PII_CLEANER_UNAVAILABLE_DETAIL );
+		return;
+	}
+
+	if ( 'unknown' === $state ) {
+		$reason = Storage\handler_for( $path )->unsupported_reason( $path );
+		$detail = '' !== $reason ? $reason : 'SVG sanitization incomplete — attachment file could not be read.';
+		Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $detail );
 		return;
 	}
 
@@ -568,7 +655,7 @@ function sanitize_svg_attachment( int $attachment_id ) : void {
 	}
 
 	if ( $clean !== $original ) {
-		if ( ! Files\write_atomically( $path, $clean ) ) {
+		if ( ! Storage\write( $path, $clean ) ) {
 			Status\set_status( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, 'SVG metadata could not be safely written.' );
 			return;
 		}

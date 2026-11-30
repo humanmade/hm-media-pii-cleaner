@@ -8,6 +8,7 @@
 
 namespace HM\MediaPiiCleaner\RenderGuard;
 
+use HM\MediaPiiCleaner\Files;
 use HM\MediaPiiCleaner\Status;
 
 /**
@@ -18,16 +19,28 @@ function bootstrap() {
 }
 
 /**
- * Do not expose an attachment URL through WordPress APIs after it has been
- * flagged. Flagged files are also moved out of uploads by the status layer;
- * this filter prevents API consumers from retaining a stale URL.
+ * Do not expose the URL of a flagged or failed attachment, unless the site has
+ * turned quarantine off. An attachment flagged while quarantine was disabled
+ * keeps its files in place, so hiding its URL would only break pages that
+ * still link to a public file. It stays listed for review.
+ *
+ * With quarantine on, the URL is hidden whether or not the move has been
+ * recorded yet, so a deferred or failed quarantine never exposes the file.
  *
  * @param string $url Attachment URL.
  * @param int    $attachment_id Attachment post ID.
  * @return string
  */
 function filter_attachment_url( string $url, int $attachment_id ) : string {
-	return is_attachment_sanitized( $attachment_id ) ? $url : '';
+	if ( is_attachment_sanitized( $attachment_id ) ) {
+		return $url;
+	}
+
+	if ( Files\is_quarantined( $attachment_id ) || Status\should_quarantine( $attachment_id, Status\get_status( $attachment_id ) ) ) {
+		return '';
+	}
+
+	return $url;
 }
 
 /**

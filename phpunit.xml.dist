@@ -3,10 +3,14 @@
          xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
          bootstrap="tests/phpunit/bootstrap.php"
          colors="true"
+         defaultTestSuite="MediaPiiCleaner"
          displayDetailsOnTestsThatTriggerErrors="true">
     <testsuites>
         <testsuite name="MediaPiiCleaner">
             <directory>tests/phpunit</directory>
+        </testsuite>
+        <testsuite name="integration">
+            <directory>tests/integration</directory>
         </testsuite>
     </testsuites>
     <source>

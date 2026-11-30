@@ -2,7 +2,9 @@
 
 WordPress plugin that strips hidden metadata (EXIF/IPTC/XMP, PDF Info/XMP, video `udta`, OOXML `docProps`) from Media Library uploads. By default title, organisation, copyright, created date, version and language are kept (see [Allowed fields](#allowed-fields)); author, software, camera, GPS and similar fields are removed.
 
-Files that can't be proven clean are flagged in the Media Library and moved out of the document root.
+Files that can't be proven clean are flagged in the Media Library and, unless you turn quarantine off, moved to a quarantine directory. Quarantined copies still hold the metadata that was being removed, so set a private location for them. See [Quarantine location](#quarantine-location).
+
+Attachments whose main file can't be found, such as a row that points at a file hosted elsewhere, get the status `unavailable`. They aren't quarantined and keep their URL. A file that exists but can't be read is flagged. A generated size file that doesn't exist is skipped.
 
 Covered: JPEG, PNG, WebP, GIF, SVG, PDF, MP4/QuickTime, DOCX/XLSX/PPTX. No shell access, exiftool, Imagick or GD required.
 
@@ -26,11 +28,13 @@ Or require `humanmade/hm-media-pii-cleaner` from a site's `composer.json`. If th
 ## WP-CLI
 
 ```
-wp hm-media-pii-cleaner sanitize-all [--include-videos] [--force] [--dry-run] [--report=<path>]
-wp hm-media-pii-cleaner sanitize-pdfs|sanitize-gifs|sanitize-svgs|sanitize-videos|sanitize-ooxml|verify-images [<id>...] [--all] [--force] [--dry-run] [--report=<path>]
+wp hm-media-pii-cleaner sanitize-all [--include-videos] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
+wp hm-media-pii-cleaner sanitize-pdfs|sanitize-gifs|sanitize-svgs|sanitize-videos|sanitize-ooxml|verify-images [<id>...] [--all] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
 wp hm-media-pii-cleaner set-status <id> <status> [--detail=<text>]
 wp hm-media-pii-cleaner status-report [--format=<all|pdf|image|video|ooxml>] [--output=<path>]
 ```
+
+With `--all`, the commands walk attachments of every post status, including `trash`, because editorial workflows can give attachments statuses such as `publish`, `draft` or custom ones, and a trashed attachment's files are still reachable. Pass `--post_status=publish,draft` to limit a run to specific statuses. `--post_status=any` is the same as leaving the option out.
 
 ## Checking an attachment before exposing a link
 
@@ -93,8 +97,147 @@ Notes:
 
 Optional constants for `wp-config.php`:
 
-- `HM_MEDIA_PII_CLEANER_QUARANTINE_DIR`: private directory for flagged files.
+- `HM_MEDIA_PII_CLEANER_QUARANTINE`: set to `false` to flag files without moving them. The default is `true`. The status and detail are still recorded and the attachment is still listed for review, but its files stay in place and `wp_get_attachment_url()` keeps returning its URL. With quarantine on, `wp_get_attachment_url()` returns no URL for any flagged or failed attachment, even when the move hasn't been recorded yet.
+- `HM_MEDIA_PII_CLEANER_QUARANTINE_DIR`: private, persistent directory for quarantined files. The default is a directory in the system temporary directory. See [Quarantine location](#quarantine-location).
 - `HM_MEDIA_PII_CLEANER_MAX_{IMAGE,PDF,VIDEO,OOXML}_BYTES`, `HM_MEDIA_PII_CLEANER_MEMORY_RESERVE_BYTES`: size and memory ceilings.
+
+`hm_media_pii_cleaner_quarantine` is a filter on whether a flagged or failed attachment is quarantined. It receives the default (the constant above), the attachment ID and the status, and runs for every flagged or failed result except video, which is never quarantined. It also runs with attachment ID `0` when the plugin asks whether quarantine is on in general, such as for the admin notice and `status-report`, so a callback must accept `0` and not assume an attachment exists. It also runs whenever an attachment URL is rendered, to decide whether to hide the URL of a flagged attachment, so keep callbacks cheap and free of side effects.
+
+```php
+add_filter( 'hm_media_pii_cleaner_quarantine', function ( bool $quarantine, int $attachment_id ) : bool {
+	// Only quarantine PDFs; flag everything else and leave the files in place.
+	if ( 0 === $attachment_id ) {
+		return $quarantine;
+	}
+
+	return 'application/pdf' === get_post_mime_type( $attachment_id ) ? $quarantine : false;
+}, 10, 2 );
+```
+
+### Quarantine location
+
+Quarantined files still contain the metadata that was being removed, so keep them private. Never put the quarantine directory under uploads or any other path that is served publicly: bucket policies and web servers often ignore private ACLs and `.htaccess` files.
+
+With no location configured, quarantined copies go to a directory in the system temporary directory. WordPress's `get_temp_dir()`, which follows `WP_TEMP_DIR`, is used unless it is inside the WordPress install, `wp-content` or the uploads directory, or PHP can't write to it (or to its nearest parent that exists, when it doesn't exist yet). Then PHP's `sys_get_temp_dir()` is tried the same way, and when neither can be used, there is no default. With no default and quarantine on, the admin notice for administrators and `status-report` say that no private quarantine location is available, that flagged files that can't be copied are deleted, and that files on S3 are left in place with their URL hidden. The directory is named `hm-media-pii-cleaner-quarantine-` followed by 16 random hexadecimal characters. The plugin makes those once and keeps them in a network option, so the name differs between installs and can't be guessed.
+
+The temporary directory belongs to one server, and it can be cleared on a restart or a deploy. A later CLI command can run on a different server and not find the copies. For a file on remote storage, the quarantined original is then lost. Set a private, persistent location instead. [LIMITATIONS.md](LIMITATIONS.md#status-quarantine-and-the-render-guard) lists the details.
+
+Every local quarantine directory is checked before files go into it, and the rules depend on who chose the location. For the default location, the directory and its parent must not be symbolic links, must belong to the user PHP runs as (where PHP can tell) and must end up with mode `0700`, which the plugin sets, because other users can create directories in a shared temporary directory. For a location you configure, the base directory can be a symbolic link, such as a shared directory that a deployment tool links to, but the `<attachment id>` directory the plugin creates in it can't be. Neither directory has to belong to the user PHP runs as, so WP-CLI can run as a different user from the web server. The plugin tries to set the mode `0700` when other users can access a directory, and the directory passes when they can't access it afterwards. A directory that is shared with a group, such as one with mode `0770`, passes as it is. A directory that can't be created, or a missing default, counts as unavailable quarantine storage: a file on a local path is then deleted without a copy, and a file in a bucket stays where it is with its URL hidden. A directory that exists but fails a check, including a parent that stops the directory being created, never leads to a deletion. Every file stays where it is, no record is written, the detail names the check that failed (without a path), and the next run tries again.
+
+Set the location with the `HM_MEDIA_PII_CLEANER_QUARANTINE_DIR` constant, or with the `hm_media_pii_cleaner_quarantine_dir` filter, which takes precedence over the constant and receives it as its default. The filter must return a non-empty string. Anything else is reported through `_doing_it_wrong()`, and the unfiltered location is used. An attachment that is already quarantined keeps the directory recorded for it.
+
+With S3 Uploads, use a private prefix beside uploads in the bucket. `S3_UPLOADS_BUCKET` can include a path prefix, so this lands beside `uploads/`, not under it. Make sure nothing serves that prefix publicly:
+
+```php
+add_filter( 'hm_media_pii_cleaner_quarantine_dir', fn () => 's3://' . S3_UPLOADS_BUCKET . '/hm-media-pii-cleaner-quarantine' );
+```
+
+On local disk, use a directory outside the document root:
+
+```php
+add_filter( 'hm_media_pii_cleaner_quarantine_dir', fn () => '/var/private/hm-media-pii-cleaner-quarantine' );
+```
+
+`wp hm-media-pii-cleaner status-report` prints the quarantine directory in use and, while quarantine is on, says when it is the temporary default or when there is no usable default. While quarantine is on, the notice about flagged files tells administrators about the temporary default too.
+
+### Content types
+
+By default every covered type is processed. The `hm_media_pii_cleaner_mime_types` filter chooses which types are. A type left out is skipped on upload, when attachment metadata is saved, by the CLI commands and by `sanitize-all`, and its attachments are never touched or given a status. For example, to process PDFs only:
+
+```php
+add_filter( 'hm_media_pii_cleaner_mime_types', function ( array $types ) : array {
+	return [ 'application/pdf' ];
+} );
+```
+
+Types the plugin has no sanitizer for are ignored, and a filter that doesn't return an array processes nothing. A per-format command whose types are all left out prints a warning and does nothing, and an explicit ID of a left-out type is reported and skipped. `status-report` and `set-status` ignore the filter.
+
+## Remote storage
+
+Attachment paths can be stream-wrapper URLs such as `s3://bucket/uploads/file.pdf`, as on a site using [S3 Uploads](https://github.com/humanmade/S3-Uploads). S3 support needs S3 Uploads 3.0 or later. The plugin handles a path in one of two ways:
+
+- **S3 Uploads' S3 client** is used for an `s3://` path while S3 Uploads is active and not in local mode. The stream wrapper reports every error as a missing file and swallows failed deletes, so the plugin checks, writes and deletes objects with the S3 client instead. It replaces each sanitized object with a single PUT request that keeps the object's grants and headers, reads it back to check it, and counts a deletion only once S3 answers that the object is gone.
+- **The file system functions** are used for everything else: local paths, `file://`, `s3://` in S3 Uploads' local mode (`S3_UPLOADS_USE_LOCAL`) and any other stream wrapper. The plugin trusts `file_exists()` and `unlink()` for these.
+
+Any other `s3://` path is refused, such as one served by S3 Uploads 2.x or by the AWS SDK's own stream wrapper while S3 Uploads' local mode is off. The plugin can't trust those wrappers' answers, so the path's state is `unknown`, and it never writes, deletes or copies it. The attachment is flagged instead.
+
+A file is `present`, `missing` or `unknown`. Only `missing` counts as gone: an S3 object whose state can't be confirmed, such as an S3 error that isn't a 404, is `unknown` and never treated as absent. A file system path is `present` when `file_exists()` says so, even if the file can't be read, and is never `unknown`. The sanitizers then fail to read it and flag the attachment. See [LIMITATIONS.md](LIMITATIONS.md#remote-storage-s3-uploads).
+
+Quarantine moves flagged files to the [quarantine location](#quarantine-location), which defaults to the system temporary directory of one server, not the bucket. On remote storage, set a private location or set `HM_MEDIA_PII_CLEANER_QUARANTINE` to `false`. If you point it at an `s3://` location, quarantined copies are written with the `private` ACL. Files in an `s3://` quarantine keep their file names under `<quarantine dir>/<attachment id>/` and replace an object of the same name already there. Each file is renamed into the quarantine when both paths are local, and otherwise copied and checked before its public source is deleted. The quarantine is recorded only once every public file is gone. If the state of a file can't be confirmed, nothing is moved and the next run tries again.
+
+### Hooks
+
+`hm_media_pii_cleaner_files_replaced` is an action that fires once at the end of a run that rewrote files in place, after the status is saved. Dry runs write nothing, so they never fire it. Use it, for example, to purge a CDN cache.
+
+```php
+add_action( 'hm_media_pii_cleaner_files_replaced', function ( int $attachment_id, array $paths, string $status ) : void {
+	// $paths lists the files that were rewritten, for example 's3://bucket/uploads/file.pdf'.
+}, 10, 3 );
+```
+
+`hm_media_pii_cleaner_s3_acl_params` is a filter on the ACL parameters sent when the plugin writes an `s3://` object. The default is the object's current grants, as the `GrantFullControl`, `GrantRead`, `GrantReadACP` and `GrantWriteACP` parameters. It is `array( 'ACL' => 'private' )` for a quarantined copy. A bucket with ACLs disabled still answers the ACL read, so the default is the owner's grant, and the plugin sends the request again without it when the bucket rejects it. The filter also receives the `s3://` path. The array you return replaces the parameters. Keys other than `ACL` and the `Grant*` keys are ignored, and an empty array sends no ACL. S3 rejects a request that has both an ACL and grants, so the plugin removes the `Grant*` keys whenever `ACL` is set, including when the `s3_uploads_putObject_params` filter adds it. For a quarantined copy, the plugin sets the ACL parameters from this filter again after `s3_uploads_putObject_params` runs, so a callback on that filter can't make the copy public.
+
+```php
+add_filter( 'hm_media_pii_cleaner_s3_acl_params', function ( array $params, string $path ) : array {
+	// Never send an ACL; the bucket policy decides who can read objects.
+	return [];
+}, 10, 2 );
+```
+
+### Storage handlers
+
+A storage handler does the work for each path: existence checks, sizes, writes, deletes, private copies and the quarantine directory. The plugin ships two. `S3_Uploads_Handler` handles `s3://` paths through S3 Uploads' S3 client. The base `Handler` handles every other path with PHP's file and stream functions.
+
+`hm_media_pii_cleaner_storage_handlers` is a filter on the list of handlers. Each handler's `supports()` method says whether it handles a path, and the first handler that does wins. A path that no handler claims goes to the base `Handler`. Entries that don't extend `Handler` are ignored, and each kind of bad entry is reported once per request through `_doing_it_wrong()`. A result that isn't an array is reported the same way and the default handlers are used.
+
+To add another remote storage, extend `Handler`, override `supports()`, and override only the methods that the stream wrapper gets wrong. The base methods are `state()`, `size()`, `write()`, `delete()`, `open_read()`, `write_private_from()`, `copy_private()`, `move_private()`, `is_attachment_file()`, `prepare_directory()`, `unique_destination()` and `clear_stat_cache()`. Two more have defaults that suit a store that PHP reports on reliably:
+
+- `can_delete_without_copy()` returns `true`. When no private quarantine copy can be made, the plugin deletes a file whose handler returns `true` so that it isn't left at its public URL. Return `false` when a delete can't be undone or can't be confirmed. The file then stays in place with its URL hidden.
+- `unsupported_reason()` returns an empty string. Return a complete sentence when the handler claims a path but can't act on it, for example because a client library is missing. The plugin refuses to copy or move to or from such a path. When `state()` returns `'unknown'` for it, the plugin stores the sentence as the detail of a flagged attachment, and in the message that says quarantine will be retried when the path is the quarantine directory.
+
+Two paths whose handlers are of the same class are copied by the source handler's `copy_private()` and moved by its `move_private()`, even when the filter builds a new handler object on each call. Any other copy reads from the source's handler and writes with the destination's handler, so each side uses its own storage's access. `open_read()` returns a readable PHP stream for a path, or `null` when it can't be opened. `write_private_from()` writes a whole stream to the destination as a private file or object, checks that it has the expected size, and returns `false` and leaves nothing at the destination when it doesn't.
+
+A handler for a store that PHP reports on reliably gets both from the base `Handler`. `open_read()` calls `fopen()`. `write_private_from()` fills a temporary file beside a local destination and renames it into place with mode `0600`, or writes a stream destination directly, and then checks the size and the SHA-256 of the bytes it streamed and removes a write that fails. A handler for a store that needs its own client overrides `open_read()` to return an object's body as a PHP stream, and `write_private_from()` to upload the stream with a private ACL, check the size and SHA-256 of the stored object and remove an object that doesn't match. Neither should go through a stream wrapper that can't be trusted. A move between two handlers copies the file this way and then deletes the source with the source handler's `delete()`, so a `delete()` that can't confirm an object is gone must return `false`.
+
+This example is for a wrapper that reports every error as a missing file. Its `is_file()` is false after an error too, and deleting an object can't be undone, so it overrides `is_attachment_file()` and `can_delete_without_copy()` as well as `state()` and `delete()`:
+
+```php
+use HM\MediaPiiCleaner\Storage\Handler;
+
+class Example_Handler extends Handler {
+	public function supports( string $path ) : bool {
+		return str_starts_with( $path, 'example://' );
+	}
+
+	public function state( string $path ) : string {
+		// Return 'present', 'missing' or 'unknown', and use 'unknown' for any error that isn't a 404.
+		return example_object_state( $path );
+	}
+
+	public function is_attachment_file( string $path ) : bool {
+		// Objects in this store are always files.
+		return true;
+	}
+
+	public function delete( string $path ) : bool {
+		example_delete_object( $path );
+
+		// Count the delete only once the service says the object is gone.
+		return 'missing' === $this->state( $path );
+	}
+
+	public function can_delete_without_copy( string $path ) : bool {
+		// Never delete an object that wasn't copied first.
+		return false;
+	}
+}
+
+add_filter( 'hm_media_pii_cleaner_storage_handlers', function ( array $handlers ) : array {
+	array_unshift( $handlers, new Example_Handler() );
+
+	return $handlers;
+} );
+```
 
 ## Development
 
@@ -105,6 +248,18 @@ composer lint
 ```
 
 `bin/build-zip.sh` builds the installable zip into `build/`, with production `vendor/` included.
+
+### Running tests
+
+`composer test` runs the unit tests. `composer test:integration` runs the Storage layer against an S3-compatible server with the real AWS SDK and the real S3 Uploads stream wrapper, so start [Moto](https://docs.getmoto.org/) first:
+
+```
+docker run -d --rm --name pii-moto -p 5000:5000 motoserver/moto:5.2.6
+composer test:integration
+docker stop pii-moto
+```
+
+Set `HM_PII_S3_ENDPOINT` if Moto listens somewhere other than `http://127.0.0.1:5000`. Without a reachable server the integration tests are skipped, unless `HM_PII_REQUIRE_S3=1` is set, which makes that a failure. Moto doesn't enforce Object Ownership, so buckets with ACLs disabled are covered by the unit tests only.
 
 ### Releasing
 

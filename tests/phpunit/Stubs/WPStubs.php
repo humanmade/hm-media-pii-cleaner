@@ -39,6 +39,21 @@ if ( ! class_exists( \WP_Error::class ) ) {
 	}
 }
 
+if ( ! class_exists( \WP_Post::class ) ) {
+	#[\AllowDynamicProperties]
+	class WP_Post {
+		public function __construct( array $row = [] ) {
+			foreach ( $row as $key => $value ) {
+				$this->$key = $value;
+			}
+		}
+	}
+}
+
+if ( ! class_exists( \WP_CLI_Command::class ) ) {
+	class WP_CLI_Command {}
+}
+
 // -------------------------------------------------------------------------
 // WordPress pure helper functions (no mocking needed — deterministic).
 // -------------------------------------------------------------------------
@@ -76,6 +91,12 @@ if ( ! function_exists( 'esc_url_raw' ) ) {
 if ( ! function_exists( 'sanitize_text_field' ) ) {
 	function sanitize_text_field( string $str ) : string {
 		return trim( strip_tags( $str ) );
+	}
+}
+
+if ( ! function_exists( 'sanitize_key' ) ) {
+	function sanitize_key( string $key ) : string {
+		return preg_replace( '/[^a-z0-9_\-]/', '', strtolower( $key ) );
 	}
 }
 
@@ -131,16 +152,73 @@ if ( ! function_exists( 'plugin_dir_url' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_is_stream' ) ) {
+	function wp_is_stream( string $path ) : bool {
+		$scheme_separator = strpos( $path, '://' );
+
+		if ( false === $scheme_separator ) {
+			return false;
+		}
+
+		return in_array( substr( $path, 0, $scheme_separator ), stream_get_wrappers(), true );
+	}
+}
+
 if ( ! function_exists( 'wp_tempnam' ) ) {
 	function wp_tempnam( string $filename = '' ) : string {
 		return tempnam( sys_get_temp_dir(), 'wp-test-' );
 	}
 }
 
+if ( ! function_exists( 'get_temp_dir' ) ) {
+	function get_temp_dir() : string {
+		return rtrim( $GLOBALS['hm_test_temp_dir'] ?? sys_get_temp_dir(), '/' ) . '/';
+	}
+}
+
+if ( ! function_exists( 'wp_is_writable' ) ) {
+	function wp_is_writable( string $path ) : bool {
+		return is_writable( $path );
+	}
+}
+
+if ( ! function_exists( 'get_site_option' ) ) {
+	function get_site_option( string $option, mixed $default_value = false ) : mixed {
+		return $GLOBALS['hm_test_site_options'][ $option ] ?? $default_value;
+	}
+}
+
+if ( ! function_exists( 'add_site_option' ) ) {
+	/**
+	 * Fails when the option exists, as core's check does when it sees the option. A test can set
+	 * $GLOBALS['hm_test_site_option_race'][ $option ] to the value another request adds first.
+	 */
+	function add_site_option( string $option, mixed $value ) : bool {
+		if ( isset( $GLOBALS['hm_test_site_option_race'][ $option ] ) ) {
+			$GLOBALS['hm_test_site_options'][ $option ] = $GLOBALS['hm_test_site_option_race'][ $option ];
+		}
+
+		if ( array_key_exists( $option, $GLOBALS['hm_test_site_options'] ?? [] ) ) {
+			return false;
+		}
+
+		$GLOBALS['hm_test_site_options'][ $option ] = $value;
+		$GLOBALS['hm_test_site_option_adds'][]      = $option;
+
+		return true;
+	}
+}
+
+if ( ! function_exists( 'wp_upload_dir' ) ) {
+	function wp_upload_dir( ?string $time = null, bool $create_dir = true ) : array {
+		return [ 'basedir' => $GLOBALS['hm_test_upload_basedir'] ?? '/nonexistent-uploads' ];
+	}
+}
+
 if ( ! function_exists( 'wp_delete_file' ) ) {
 	function wp_delete_file( string $file ) : void {
 		if ( is_file( $file ) ) {
-			unlink( $file );
+			@unlink( $file );
 		}
 	}
 }
