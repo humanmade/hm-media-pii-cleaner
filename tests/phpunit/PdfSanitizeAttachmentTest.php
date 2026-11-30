@@ -112,6 +112,19 @@ class PdfSanitizeAttachmentTest extends PdfRewriteTestCase {
 		$this->assertSame( $source, file_get_contents( $path ) );
 	}
 
+	public function test_a_dynamic_xfa_form_is_flagged_and_left_alone() : void {
+		$objects    = $this->page_objects();
+		$objects[1] = '<< /Type /Catalog /Pages 2 0 R /NeedsRendering true /AcroForm << /XFA [] >> >>';
+		$source     = $this->classic_pdf( $objects );
+		$path       = $this->attach( $source );
+
+		$outcome = Pdf\sanitize_attachment( 1 );
+
+		$this->assertFalse( $outcome['ok'] );
+		$this->assertSame( "Dynamic XFA form; its content exists only in the XFA data, which can't be kept safely. Review and replace it manually.", $outcome['reason'] );
+		$this->assertSame( $source, file_get_contents( $path ) );
+	}
+
 	public function test_output_that_fails_verification_is_not_written() : void {
 		$objects    = $this->page_objects();
 		$objects[1] = '<< /Type /Catalog /Pages 2 0 R /Custom << /S /JavaScript /JS (HIDDEN-JS) >> >>';

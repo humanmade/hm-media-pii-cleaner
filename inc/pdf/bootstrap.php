@@ -112,6 +112,7 @@ function refusal_detail( string $result, ?Rewrite\Exception $error = null ) : st
 	return match ( $result ) {
 		'encrypted' => "Encrypted PDF; can't be cleaned without the password. Review and replace it manually.",
 		'signed' => 'Signed PDF; cleaning would invalidate the signature. Review and replace it manually.',
+		'dynamic_xfa' => "Dynamic XFA form; its content exists only in the XFA data, which can't be kept safely. Review and replace it manually.",
 		'unreadable' => "Couldn't read the PDF structure (" . ( $error ? $error->get_reason() : 'unreadable' ) . ').',
 		default => '',
 	};

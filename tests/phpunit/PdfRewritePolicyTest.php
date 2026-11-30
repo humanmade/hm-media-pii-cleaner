@@ -361,6 +361,29 @@ class PdfRewritePolicyTest extends PdfRewriteTestCase {
 	}
 
 	/**
+	 * @return array<string, array{0: string, 1: string}>
+	 */
+	public static function xfa_catalogs() : array {
+		return [
+			'needs rendering'        => [ '<< /Type /Catalog /Pages 2 0 R /NeedsRendering true >>', 'dynamic_xfa' ],
+			'XFA and no fields'      => [ '<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA [] >> >>', 'dynamic_xfa' ],
+			'XFA and empty fields'   => [ '<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA [] /Fields [] >> >>', 'dynamic_xfa' ],
+			'XFA and fields'         => [ '<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA [] /Fields [6 0 R] >> >>', 'ok' ],
+			'fields and no XFA'      => [ '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >>', 'ok' ],
+			'does not need rendering' => [ '<< /Type /Catalog /Pages 2 0 R /NeedsRendering false >>', 'ok' ],
+		];
+	}
+
+	#[DataProvider( 'xfa_catalogs' )]
+	public function test_only_a_dynamic_xfa_form_is_refused( string $catalog, string $expected ) : void {
+		$objects    = $this->page_objects();
+		$objects[1] = $catalog;
+		$objects[6] = '<< /Subtype /Widget /FT /Tx /T (Name) /Rect [0 0 1 1] >>';
+
+		$this->assertSame( $expected, Rewrite\classify( $this->temp_file( $this->classic_pdf( $objects ) ) ) );
+	}
+
+	/**
 	 * @return array<string, array{0: string}>
 	 */
 	public static function fixtures_to_clean() : array {
