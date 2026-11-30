@@ -102,11 +102,12 @@ final class CorpusTest extends TestCase {
 		$listed = array_column( self::load_manifest(), 'file' );
 		$found  = [];
 
-		foreach ( glob( __DIR__ . '/fixtures/generated/*.pdf' ) as $path ) {
-			$found[] = substr( $path, strlen( __DIR__ . '/fixtures/' ) );
-		}
-		foreach ( glob( __DIR__ . '/fixtures/third-party/*/*.pdf' ) as $path ) {
-			$found[] = substr( $path, strlen( __DIR__ . '/fixtures/' ) );
+		$iterator = new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( __DIR__ . '/fixtures', \FilesystemIterator::SKIP_DOTS ) );
+		foreach ( $iterator as $file ) {
+			$relative = substr( $file->getPathname(), strlen( __DIR__ . '/fixtures/' ) );
+			if ( 'pdf' === strtolower( $file->getExtension() ) && ! str_starts_with( $relative, 'harness/' ) ) {
+				$found[] = $relative;
+			}
 		}
 
 		sort( $listed );
@@ -157,6 +158,60 @@ final class CorpusTest extends TestCase {
 			$this->assertContains( "Marker leaked into the output: $marker.", $failures );
 		}
 		$this->assertCount( 1, array_filter( $failures, static fn( string $failure ) : bool => str_contains( $failure, '2 revisions' ) ) );
+
+		self::remove_directory( $dir );
+	}
+
+	public function test_personal_tags_match_by_prefix() : void {
+		$tags = Tools::exiftool( __DIR__ . '/fixtures/harness/personal-fields.pdf' );
+
+		$this->assertNotNull( $tags );
+		$this->assertEqualsCanonicalizing( [ 'XMP-iptcCore:CreatorWorkEmail', 'XMP-photoshop:AuthorsPosition' ], Tools::personal_tags( $tags ) );
+		$this->assertSame( [], Tools::personal_tags( [ 'PDF:Title' => 'A title', 'PDF:Author' => '', 'PDF:Producer' => [ ' ' ] ] ) );
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: int}>
+	 */
+	public static function revision_files() : array {
+		return [
+			'a linearized file'                          => [ 'linearized.pdf', 1 ],
+			'a linearized file with an update appended' => [ 'linearized-update.pdf', 2 ],
+			'a stale linearization dictionary and an update' => [ 'stale-linearization-update.pdf', 2 ],
+			'startxref in page text'                     => [ 'startxref-in-page-text.pdf', 1 ],
+		];
+	}
+
+	#[DataProvider( 'revision_files' )]
+	public function test_revisions_are_counted_correctly( string $file, int $revisions ) : void {
+		$this->assertSame( $revisions, Tools::revisions( __DIR__ . '/fixtures/harness/' . $file ) );
+	}
+
+	public function test_a_known_broken_output_is_reported_and_must_stay_broken() : void {
+		$dir  = self::$scratch . '/' . bin2hex( random_bytes( 4 ) );
+		$copy = $dir . '/classic-xref.pdf';
+		mkdir( $dir, 0777 );
+		copy( __DIR__ . '/fixtures/generated/classic-xref.pdf', $copy );
+
+		$known = [ 'features' => [], 'text' => [ 'A string the file does not contain' ], 'expect' => [ 'broken' => true ] ];
+		$row   = self::new_row( 'classic-xref.pdf' );
+		$fails = [];
+		$this->check_sanitized( $copy, $copy, '', [], $known, $row, $fails );
+
+		$this->assertSame( 'BROKEN', $row['text'] );
+		$this->assertTrue( $row['broken'] );
+		$this->assertSame( [], array_filter( $fails, static fn( string $failure ) : bool => str_contains( $failure, 'Text is missing' ) ) );
+
+		$unknown = $known;
+		unset( $unknown['expect'] );
+		$row   = self::new_row( 'classic-xref.pdf' );
+		$fails = [];
+		$this->check_sanitized( $copy, $copy, '', [], $unknown, $row, $fails );
+		$this->assertCount( 1, array_filter( $fails, static fn( string $failure ) : bool => str_contains( $failure, 'Text is missing' ) ) );
+
+		$expect = [ 'outcome' => 'sanitized', 'retains' => [], 'broken' => true ];
+		$this->assertSame( [], self::expectation_failures( $expect, [ 'outcome' => 'sanitized', 'retains' => [], 'broken' => true ] ) );
+		$this->assertCount( 1, array_filter( self::expectation_failures( $expect, [ 'outcome' => 'sanitized', 'retains' => [], 'broken' => false ] ), static fn( string $failure ) : bool => str_contains( $failure, 'no longer broken' ) ) );
 
 		self::remove_directory( $dir );
 	}
@@ -297,24 +352,7 @@ final class CorpusTest extends TestCase {
 			self::$observed[ $entry['file'] ] = $observed;
 
 			if ( '1' !== getenv( 'HM_PII_CORPUS_UPDATE' ) ) {
-				$expect = $entry['expect'] ?? null;
-				if ( null === $expect ) {
-					$failures[] = 'The manifest has no expect entry; run with HM_PII_CORPUS_UPDATE=1 to record one.';
-				} else {
-					if ( $expect['outcome'] !== $observed['outcome'] ) {
-						$failures[] = "Outcome is {$observed['outcome']}, the manifest expects {$expect['outcome']}.";
-					}
-					if ( ! empty( $expect['broken'] ) && ! $observed['broken'] ) {
-						$failures[] = 'The output is no longer broken. Set expect.broken to false in the manifest.';
-					}
-					$wanted = (array) $expect['retains'];
-					ksort( $wanted );
-					$actual = $observed['retains'];
-					ksort( $actual );
-					if ( 'sanitized' === $observed['outcome'] && $wanted !== $actual ) {
-						$failures[] = 'Retained features are ' . json_encode( $actual ) . ', the manifest expects ' . json_encode( $wanted ) . '.';
-					}
-				}
+				array_push( $failures, ...self::expectation_failures( $entry['expect'] ?? null, $observed ) );
 			}
 		}
 
@@ -427,6 +465,38 @@ final class CorpusTest extends TestCase {
 		}
 
 		return $retained;
+	}
+
+	/**
+	 * Differences between what the manifest expects and what was observed.
+	 *
+	 * @param array<string, mixed>|null $expect   The manifest's `expect` entry.
+	 * @param array<string, mixed>      $observed Observed outcome, retained features and broken flag.
+	 * @return string[]
+	 */
+	private static function expectation_failures( ?array $expect, array $observed ) : array {
+		if ( null === $expect ) {
+			return [ 'The manifest has no expect entry; run with HM_PII_CORPUS_UPDATE=1 to record one.' ];
+		}
+
+		$failures = [];
+
+		if ( $expect['outcome'] !== $observed['outcome'] ) {
+			$failures[] = "Outcome is {$observed['outcome']}, the manifest expects {$expect['outcome']}.";
+		}
+		if ( ! empty( $expect['broken'] ) && ! $observed['broken'] ) {
+			$failures[] = 'The output is no longer broken. Set expect.broken to false in the manifest.';
+		}
+
+		$wanted = (array) $expect['retains'];
+		ksort( $wanted );
+		$actual = $observed['retains'];
+		ksort( $actual );
+		if ( 'sanitized' === $observed['outcome'] && $wanted !== $actual ) {
+			$failures[] = 'Retained features are ' . json_encode( $actual ) . ', the manifest expects ' . json_encode( $wanted ) . '.';
+		}
+
+		return $failures;
 	}
 
 	/**

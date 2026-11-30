@@ -25,11 +25,12 @@ class Tools {
 	];
 
 	/**
-	 * Exiftool tag names (without the group) that must never carry a value after sanitizing:
-	 * the personal /Info keys the plugin's verifier rejects and their XMP equivalents (dc:creator,
-	 * dc:subject, xmp:CreatorTool, pdf:Producer, pdf:Keywords), plus MSIP labels.
+	 * Exiftool tag names (without the group) that must never carry a value after sanitizing. A name
+	 * counts when it starts with one of these, so CreatorTool, CreatorWorkEmail and AuthorsPosition
+	 * match too. They are the personal /Info keys the plugin's verifier rejects, their XMP equivalents
+	 * (dc:creator, dc:subject, xmp:CreatorTool, pdf:Producer, pdf:Keywords) and MSIP labels.
 	 */
-	private const PERSONAL_TAG_PATTERN = '/^(?:(?:Author|Creator|Producer|CreatorTool|Subject|Keywords)$|MSIP)/i';
+	private const PERSONAL_TAG_PATTERN = '/^(?:Author|Creator|Producer|Subject|Keywords|MSIP)/i';
 
 	/**
 	 * Whether a command is on the PATH.
@@ -341,14 +342,53 @@ class Tools {
 	}
 
 	/**
-	 * Number of revisions in a file: its `startxref` sections, not counting the first-page
-	 * section of a linearized file.
+	 * Number of revisions in a file: its `startxref` sections outside stream bodies, not counting
+	 * the first-page section of a linearized file.
+	 *
+	 * That section is discounted when qpdf reports the file as linearized. A linearized file with an
+	 * update appended is no longer reported as linearized, so it is also discounted when the first
+	 * `startxref` is 0, as in a linearized file, and there are at least three sections. A forged
+	 * file can therefore hide at most one of three or more revisions, which still counts as several.
 	 */
 	public static function revisions( string $file ) : int {
-		$data  = (string) file_get_contents( $file );
-		$count = preg_match_all( '/startxref\s+\d+/', $data );
+		$data = self::without_stream_bodies( (string) file_get_contents( $file ) );
 
-		return max( 1, $count - ( str_contains( substr( $data, 0, 1024 ), '/Linearized' ) ? 1 : 0 ) );
+		if ( ! preg_match_all( '/startxref\s+(\d+)/', $data, $matches ) ) {
+			return 1;
+		}
+
+		$count      = count( $matches[1] );
+		$linearized = 1 === preg_match( '/^File is linearized/m', self::run( [ 'qpdf', '--check', $file ] )['stdout'] )
+			|| ( $count >= 3 && '0' === $matches[1][0] && str_contains( substr( $data, 0, 1024 ), '/Linearized' ) );
+
+		return max( 1, $count - ( $linearized ? 1 : 0 ) );
+	}
+
+	/**
+	 * A file's bytes with the body of every `stream ... endstream` removed.
+	 */
+	private static function without_stream_bodies( string $data ) : string {
+		$kept   = '';
+		$offset = 0;
+
+		while ( false !== ( $at = strpos( $data, 'stream', $offset ) ) ) {
+			$start = $at + 6;
+			if ( ( $at >= 3 && 'end' === substr( $data, $at - 3, 3 ) ) || ! in_array( substr( $data, $start, 1 ), [ "\r", "\n" ], true ) ) {
+				$kept  .= substr( $data, $offset, $start - $offset );
+				$offset = $start;
+				continue;
+			}
+
+			$end = strpos( $data, 'endstream', $start );
+			if ( false === $end ) {
+				break;
+			}
+
+			$kept  .= substr( $data, $offset, $start - $offset );
+			$offset = $end;
+		}
+
+		return $kept . substr( $data, $offset );
 	}
 
 	/**
