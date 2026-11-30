@@ -154,6 +154,42 @@ add_filter( 'hm_media_pii_cleaner_s3_acl_params', function ( array $params, stri
 }, 10, 2 );
 ```
 
+### Storage handlers
+
+A storage handler does the work for each path: existence checks, sizes, writes, deletes, private copies and the quarantine directory. The plugin ships two. `S3_Uploads_Handler` handles `s3://` paths through S3 Uploads' S3 client. The base `Handler` handles every other path with PHP's file and stream functions.
+
+`hm_media_pii_cleaner_storage_handlers` is a filter on the list of handlers. Each handler's `supports()` method says whether it handles a path, and the first handler that does wins. A path that no handler claims goes to the base `Handler`. Entries that don't extend `Handler` are ignored.
+
+To add another remote storage, extend `Handler`, override `supports()`, and override only the methods that the stream wrapper gets wrong. The base methods are `state()`, `size()`, `write()`, `delete()`, `copy_private()`, `move_private()`, `is_attachment_file()`, `prepare_directory()`, `unique_destination()` and `clear_stat_cache()`. This example is for a wrapper that reports every error as a missing file:
+
+```php
+use HM\MediaPiiCleaner\Storage\Handler;
+
+class Example_Handler extends Handler {
+	public function supports( string $path ) : bool {
+		return str_starts_with( $path, 'example://' );
+	}
+
+	public function state( string $path ) : string {
+		// Return 'present', 'missing' or 'unknown', and use 'unknown' for any error that isn't a 404.
+		return example_object_state( $path );
+	}
+
+	public function delete( string $path ) : bool {
+		example_delete_object( $path );
+
+		// Count the delete only once the service says the object is gone.
+		return 'missing' === $this->state( $path );
+	}
+}
+
+add_filter( 'hm_media_pii_cleaner_storage_handlers', function ( array $handlers ) : array {
+	array_unshift( $handlers, new Example_Handler() );
+
+	return $handlers;
+} );
+```
+
 ## Development
 
 ```
