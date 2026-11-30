@@ -115,17 +115,23 @@ final class CorpusTest extends TestCase {
 
 	public function test_marker_scanner_finds_every_string_form() : void {
 		$marker = 'PIIMARK-AUTHOR-Q7X';
+		$utf16  = mb_convert_encoding( $marker, 'UTF-16BE' );
 		$forms  = [
 			"/Author ($marker)",
 			'/Author <' . bin2hex( $marker ) . '>',
-			'/Author <' . strtoupper( bin2hex( "\xFE\xFF" . mb_convert_encoding( $marker, 'UTF-16BE' ) ) ) . '>',
-			"\xFE\xFF" . mb_convert_encoding( $marker, 'UTF-16BE' ),
+			'/Author <' . strtoupper( bin2hex( "\xFE\xFF" . $utf16 ) ) . '>',
+			"\xFE\xFF" . $utf16,
 		];
+		$file   = tempnam( sys_get_temp_dir(), 'hm-pii-scan-' );
 
 		foreach ( $forms as $form ) {
-			$this->assertSame( [ $marker ], Tools::find_markers( [ $marker ], [ $form ] ) );
+			file_put_contents( $file, str_repeat( 'x', 5000000 ) . $form );
+			$this->assertSame( [ $marker ], Tools::find_markers( [ $marker ], [ $file ] ) );
 		}
-		$this->assertSame( [], Tools::find_markers( [ $marker ], [ '/Author (Someone else)' ] ) );
+
+		file_put_contents( $file, '/Author (Someone else)' );
+		$this->assertSame( [], Tools::find_markers( [ $marker ], [ $file ] ) );
+		unlink( $file );
 	}
 
 	/**
@@ -138,13 +144,12 @@ final class CorpusTest extends TestCase {
 	public function test_fixture_matches_its_manifest_entry( array $entry ) : void {
 		$source   = self::fixture_path( $entry );
 		$password = (string) ( $entry['password'] ?? '' );
-		$raw      = (string) file_get_contents( $source );
-		$qdf      = Tools::qdf( $source, $password );
+		$qdf      = self::$scratch . '/' . bin2hex( random_bytes( 4 ) ) . '.qdf';
 
-		$this->assertNotNull( $qdf, 'qpdf must be able to read the original.' );
+		$this->assertTrue( Tools::qdf( $source, $qdf, $password ), 'qpdf must be able to read the original.' );
 
 		$markers = $entry['markers'];
-		$found   = Tools::find_markers( $markers, [ $raw, $qdf ] );
+		$found   = Tools::find_markers( $markers, [ $source, $qdf ] );
 		sort( $markers );
 		sort( $found );
 		$this->assertSame( $markers, $found, 'Every listed marker must be in the original.' );
@@ -153,6 +158,8 @@ final class CorpusTest extends TestCase {
 		foreach ( array_intersect( $entry['features'], array_keys( Tools::FEATURE_PATTERNS ) ) as $feature ) {
 			$this->assertTrue( $present[ $feature ], "The original must have the $feature feature." );
 		}
+
+		unlink( $qdf );
 
 		$readable = [] === array_intersect( $entry['features'], [ 'encrypted', 'damaged_xref', 'junk_header', 'trailing_garbage' ] );
 		$tags     = Tools::exiftool( $source );
@@ -296,14 +303,14 @@ final class CorpusTest extends TestCase {
 	 * @return array<string, bool> Retained structural features of the original.
 	 */
 	private function check_sanitized( string $source, string $copy, string $password, array $markers, ?array $entry, array &$row, array &$failures ) : array {
-		$raw = (string) file_get_contents( $copy );
-		$qdf = Tools::qdf( $copy );
+		$qdf       = $copy . '.qdf';
+		$qdf_ready = Tools::qdf( $copy, $qdf );
 
-		if ( null === $qdf ) {
+		if ( ! $qdf_ready ) {
 			$failures[] = 'qpdf could not produce a QDF view of the output.';
 		}
 
-		foreach ( Tools::find_markers( $markers, [ $raw, (string) $qdf ] ) as $marker ) {
+		foreach ( Tools::find_markers( $markers, $qdf_ready ? [ $copy, $qdf ] : [ $copy ] ) as $marker ) {
 			$failures[] = "Marker leaked into the output: $marker.";
 		}
 
@@ -337,14 +344,14 @@ final class CorpusTest extends TestCase {
 		$size_source  = filesize( $source );
 		$row['ratio'] = $size_source ? number_format( filesize( $copy ) / $size_source, 2 ) : '-';
 
-		$present  = null === $qdf ? [] : Tools::features( $qdf );
+		$present  = $qdf_ready ? Tools::features( $qdf ) : [];
 		$retained = [];
 
 		if ( null !== $entry ) {
 			$declared = array_intersect( $entry['features'], array_keys( Tools::FEATURE_PATTERNS ) );
 		} else {
-			$source_qdf = Tools::qdf( $source, $password );
-			$declared   = null === $source_qdf ? [] : array_keys( array_filter( Tools::features( $source_qdf ) ) );
+			$source_qdf = $copy . '.source.qdf';
+			$declared   = Tools::qdf( $source, $source_qdf, $password ) ? array_keys( array_filter( Tools::features( $source_qdf ) ) ) : [];
 		}
 
 		foreach ( $declared as $feature ) {

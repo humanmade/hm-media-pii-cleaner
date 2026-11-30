@@ -107,14 +107,17 @@ class Tools {
 	}
 
 	/**
-	 * Decompressed, decrypted view of a PDF with object streams expanded.
+	 * Write a decompressed, decrypted view of a PDF, with object streams expanded, to a file.
 	 *
-	 * @return string|null Null when qpdf can't read the file.
+	 * @param string $path     PDF to read.
+	 * @param string $target   File to write the view to.
+	 * @param string $password Password of the PDF, if any.
+	 * @return bool Whether qpdf could read the PDF.
 	 */
-	public static function qdf( string $path, string $password = '' ) : ?string {
-		$result = self::run( [ 'qpdf', '--qdf', '--object-streams=disable', '--decrypt', '--password=' . $password, $path, '-' ] );
+	public static function qdf( string $path, string $target, string $password = '' ) : bool {
+		$result = self::run( [ 'qpdf', '--qdf', '--object-streams=disable', '--decrypt', '--password=' . $password, $path, $target ] );
 
-		return 0 === $result['exit'] || 3 === $result['exit'] ? $result['stdout'] : null;
+		return ( 0 === $result['exit'] || 3 === $result['exit'] ) && is_file( $target );
 	}
 
 	/**
@@ -137,10 +140,15 @@ class Tools {
 	 * The /Title of the document's Info dictionary, read through qpdf, or null when there is none.
 	 */
 	public static function info_title( string $path, string $password = '' ) : ?string {
-		$result = self::run( [ 'qpdf', '--json=2', '--json-key=qpdf', '--password=' . $password, $path ] );
-		$json   = 0 === $result['exit'] || 3 === $result['exit'] ? json_decode( $result['stdout'], true ) : null;
-		$info   = $json['qpdf'][1]['trailer']['value']['/Info'] ?? null;
-		$title  = is_string( $info ) ? ( $json['qpdf'][1][ 'obj:' . $info ]['value']['/Title'] ?? null ) : null;
+		$trailer = self::qpdf_json( $path, $password, 'trailer' );
+		$info    = $trailer[1]['trailer']['value']['/Info'] ?? null;
+
+		if ( ! is_string( $info ) || 1 !== preg_match( '/^(\d+) (\d+) R$/', $info, $match ) ) {
+			return null;
+		}
+
+		$object = self::qpdf_json( $path, $password, $match[1] . ',' . $match[2] );
+		$title  = $object[1][ 'obj:' . $info ]['value']['/Title'] ?? null;
 
 		if ( ! is_string( $title ) || strlen( $title ) < 2 ) {
 			return null;
@@ -153,6 +161,18 @@ class Tools {
 		}
 
 		return '' === trim( $value ) ? null : trim( $value );
+	}
+
+	/**
+	 * One object, or the trailer, as qpdf's JSON "qpdf" list.
+	 *
+	 * @return array<int, array<string, mixed>>|null
+	 */
+	private static function qpdf_json( string $path, string $password, string $object ) : ?array {
+		$result = self::run( [ 'qpdf', '--json=2', '--json-key=qpdf', '--json-object=' . $object, '--password=' . $password, $path ] );
+		$json   = 0 === $result['exit'] || 3 === $result['exit'] ? json_decode( $result['stdout'], true ) : null;
+
+		return is_array( $json['qpdf'] ?? null ) ? $json['qpdf'] : null;
 	}
 
 	/**
@@ -196,24 +216,37 @@ class Tools {
 	}
 
 	/**
-	 * Markers found in the given byte strings, in plain, hex-string and UTF-16BE forms.
+	 * Markers found in the given files, in plain, hex-string and UTF-16BE forms.
 	 *
 	 * @param string[] $markers Marker strings.
-	 * @param string[] $haystacks Byte strings to search, such as raw file bytes and a QDF dump.
+	 * @param string[] $files   Files to search, such as the raw PDF and its QDF view.
 	 * @return string[] The markers that appear in any of them.
 	 */
-	public static function find_markers( array $markers, array $haystacks ) : array {
-		$found = [];
-
+	public static function find_markers( array $markers, array $files ) : array {
+		$needles = [];
 		foreach ( $markers as $marker ) {
-			foreach ( self::needles( $marker ) as $needle ) {
-				foreach ( $haystacks as $haystack ) {
-					if ( str_contains( $haystack, $needle ) ) {
-						$found[] = $marker;
-						continue 3;
+			$needles[ $marker ] = self::needles( $marker );
+		}
+
+		$found = [];
+		foreach ( $files as $file ) {
+			self::scan(
+				$file,
+				max( array_map( 'strlen', array_merge( [ '' ], ...array_values( $needles ) ) ) ),
+				static function ( string $buffer ) use ( &$needles, &$found ) : bool {
+					foreach ( $needles as $marker => $forms ) {
+						foreach ( $forms as $form ) {
+							if ( str_contains( $buffer, $form ) ) {
+								$found[]  = $marker;
+								unset( $needles[ $marker ] );
+								break;
+							}
+						}
 					}
+
+					return [] !== $needles;
 				}
-			}
+			);
 		}
 
 		return $found;
@@ -238,18 +271,60 @@ class Tools {
 	}
 
 	/**
-	 * Which structural features a QDF dump contains.
+	 * Which structural features a QDF view contains.
 	 *
+	 * @param string $file Path of the QDF view.
 	 * @return array<string, bool>
 	 */
-	public static function features( string $qdf ) : array {
-		$present = [];
+	public static function features( string $file ) : array {
+		$present = array_fill_keys( array_keys( self::FEATURE_PATTERNS ), false );
 
-		foreach ( self::FEATURE_PATTERNS as $feature => $pattern ) {
-			$present[ $feature ] = 1 === preg_match( $pattern, $qdf );
-		}
+		self::scan(
+			$file,
+			64,
+			static function ( string $buffer ) use ( &$present ) : bool {
+				foreach ( self::FEATURE_PATTERNS as $feature => $pattern ) {
+					if ( ! $present[ $feature ] && 1 === preg_match( $pattern, $buffer ) ) {
+						$present[ $feature ] = true;
+					}
+				}
+
+				return in_array( false, $present, true );
+			}
+		);
 
 		return $present;
+	}
+
+	/**
+	 * Read a file in chunks and hand each chunk, with the end of the previous one, to a callback.
+	 *
+	 * @param string   $file     File to read.
+	 * @param int      $overlap  Bytes of the previous chunk to keep, so a match across a boundary is found.
+	 * @param callable $callback Receives the buffer; returns false to stop reading.
+	 */
+	private static function scan( string $file, int $overlap, callable $callback ) : void {
+		$handle = fopen( $file, 'rb' );
+		if ( false === $handle ) {
+			return;
+		}
+
+		$carry = '';
+		while ( ! feof( $handle ) ) {
+			$chunk = fread( $handle, 4194304 );
+			if ( false === $chunk || '' === $chunk ) {
+				break;
+			}
+
+			$buffer = $carry . $chunk;
+			if ( ! $callback( $buffer ) ) {
+				break;
+			}
+
+			$carry = substr( $buffer, -max( 1, $overlap - 1 ) );
+		}
+
+		fclose( $handle );
 	}
 
 	private static function flatten( mixed $value ) : string {
