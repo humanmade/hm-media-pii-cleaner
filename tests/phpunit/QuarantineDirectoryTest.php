@@ -338,6 +338,30 @@ class QuarantineDirectoryTest extends TestCase {
 		$this->assertStringNotContainsString( 'scratch-temp', $html );
 	}
 
+	public function test_the_admin_notice_does_not_warn_when_quarantine_is_off() : void {
+		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine' )->with( true, 0, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED )->andReturn( false );
+		$GLOBALS['hm_test_site_options'] = [];
+
+		$html = $this->admin_notice( [ 'upload_files' => true, 'manage_options' => true ] );
+
+		$this->assertStringContainsString( 'could not be automatically sanitized', $html );
+		$this->assertStringNotContainsString( 'temporary directory', $html );
+		$this->assertSame( [], $GLOBALS['hm_test_site_options'], 'A site that does not quarantine never makes a directory name.' );
+	}
+
+	public function test_status_report_leaves_out_the_temporary_note_when_quarantine_is_off() : void {
+		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine' )->andReturn( false );
+
+		$this->assertContains( 'Quarantine directory: ' . self::TEMP_DEFAULT, $this->status_report_output() );
+	}
+
+	public function test_status_report_says_when_there_is_no_usable_default() : void {
+		define( 'WP_CONTENT_DIR', sys_get_temp_dir() );
+		$GLOBALS['hm_test_temp_dir'] = sys_get_temp_dir() . '/hmpc-served';
+
+		$this->assertContains( 'Quarantine directory: none (the system temporary directories are served publicly, so set a private, persistent location)', $this->status_report_output() );
+	}
+
 	public function test_the_admin_notice_does_not_warn_a_user_who_cannot_manage_options() : void {
 		$html = $this->admin_notice( [ 'upload_files' => true, 'manage_options' => false ] );
 

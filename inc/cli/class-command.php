@@ -408,13 +408,18 @@ class Command extends \WP_CLI_Command {
 			$results
 		);
 
+		$quarantining   = Status\should_quarantine( 0, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED );
 		$quarantine_dir = Files\quarantine_base_dir();
+
+		if ( '' === $quarantine_dir ) {
+			$quarantine_dir = $quarantining ? 'none (the system temporary directories are served publicly, so set a private, persistent location)' : 'none';
+		}
 
 		\WP_CLI::log(
 			sprintf(
 				'Quarantine directory: %s%s',
-				'' === $quarantine_dir ? 'none (the system temporary directories are served publicly, so set a private, persistent location)' : $quarantine_dir,
-				Files\quarantine_dir_is_default_temp() ? ' (system temporary directory; it may not persist, so set a private, persistent location)' : ''
+				$quarantine_dir,
+				$quarantining && Files\quarantine_dir_is_default_temp() ? ' (system temporary directory; it may not persist, so set a private, persistent location)' : ''
 			)
 		);
 

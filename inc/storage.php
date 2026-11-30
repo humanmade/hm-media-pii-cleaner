@@ -51,6 +51,24 @@ function default_handler() : Handler {
 }
 
 /**
+ * Report a bad `hm_media_pii_cleaner_storage_handlers` result, once per request for each kind.
+ *
+ * @param string $kind    Type of the bad value, such as `string` or a class name, or `non-array`.
+ * @param string $message What is wrong.
+ */
+function report_invalid_handler( string $kind, string $message ) : void {
+	static $reported = [];
+
+	if ( isset( $reported[ $kind ] ) ) {
+		return;
+	}
+
+	$reported[ $kind ] = true;
+
+	_doing_it_wrong( 'hm_media_pii_cleaner_storage_handlers', esc_html( $message ), '1.0.0' );
+}
+
+/**
  * Get the handler for a path.
  *
  * The first handler of the `hm_media_pii_cleaner_storage_handlers` filter whose
@@ -75,13 +93,14 @@ function handler_for( string $path ) : Handler {
 	 */
 	$handlers = apply_filters( 'hm_media_pii_cleaner_storage_handlers', $defaults );
 
-	foreach ( is_array( $handlers ) ? $handlers : $defaults as $handler ) {
+	if ( ! is_array( $handlers ) ) {
+		report_invalid_handler( 'non-array', 'The filter must return an array of storage handlers. The default handlers are used.' );
+		$handlers = $defaults;
+	}
+
+	foreach ( $handlers as $handler ) {
 		if ( ! $handler instanceof Handler ) {
-			_doing_it_wrong(
-				'hm_media_pii_cleaner_storage_handlers',
-				esc_html( 'Storage handlers must extend HM\MediaPiiCleaner\Storage\Handler.' ),
-				'1.0.0'
-			);
+			report_invalid_handler( get_debug_type( $handler ), 'Storage handlers must extend HM\MediaPiiCleaner\Storage\Handler.' );
 			continue;
 		}
 

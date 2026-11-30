@@ -114,10 +114,23 @@ class StorageHandlerForTest extends TestCase {
 		$this->assertInstanceOf( S3_Uploads_Handler::class, Storage\handler_for( 's3://bucket/uploads/doc.pdf' ) );
 	}
 
-	public function test_a_filter_result_that_is_not_an_array_leaves_the_defaults_in_place() : void {
+	public function test_each_kind_of_entry_that_is_not_a_handler_is_reported_once_per_request() : void {
+		Functions\expect( '_doing_it_wrong' )->times( 3 )->with( 'hm_media_pii_cleaner_storage_handlers', \Mockery::type( 'string' ), '1.0.0' );
+		Filters\expectApplied( 'hm_media_pii_cleaner_storage_handlers' )->andReturnUsing(
+			static fn( array $defaults ) : array => array_merge( [ 'not a handler', 'another string', new \stdClass(), 7 ], $defaults )
+		);
+
+		for ( $call = 0; $call < 3; $call++ ) {
+			$this->assertInstanceOf( S3_Uploads_Handler::class, Storage\handler_for( 's3://bucket/uploads/doc.pdf' ) );
+		}
+	}
+
+	public function test_a_filter_result_that_is_not_an_array_leaves_the_defaults_in_place_and_is_reported_once() : void {
+		Functions\expect( '_doing_it_wrong' )->once()->with( 'hm_media_pii_cleaner_storage_handlers', \Mockery::type( 'string' ), '1.0.0' );
 		Filters\expectApplied( 'hm_media_pii_cleaner_storage_handlers' )->andReturn( 'nothing' );
 
 		$this->assertInstanceOf( S3_Uploads_Handler::class, Storage\handler_for( 's3://bucket/uploads/doc.pdf' ) );
+		$this->assertInstanceOf( S3_Uploads_Handler::class, Storage\handler_for( 's3://bucket/uploads/other.pdf' ) );
 	}
 
 	public function test_the_first_handler_that_supports_the_path_wins() : void {
