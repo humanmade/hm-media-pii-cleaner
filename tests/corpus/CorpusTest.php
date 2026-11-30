@@ -286,7 +286,13 @@ final class CorpusTest extends TestCase {
 			'an XMP stream the catalog does not link' => [ 'metadata-unlinked-xmp.pdf', 'purl.org/dc/elements/1.1/ creator' ],
 			'a stream that is XMP by its data only' => [ 'metadata-untyped-xmp.pdf', 'purl.org/dc/elements/1.1/ creator' ],
 			'a borrowed pdfaid prefix'            => [ 'metadata-pdfaid-custom.pdf', 'not-the-pdfa-namespace/ Author' ],
-			'a catalog /Metadata that is no stream' => [ 'metadata-catalog-not-stream.pdf', 'catalog\'s /Metadata' ],
+			'a /Metadata entry that is no stream' => [ 'metadata-catalog-not-stream.pdf', 'is not an XMP stream' ],
+			'untyped UTF-16 XMP with a byte order mark' => [ 'metadata-utf16-xmp.pdf', 'purl.org/dc/elements/1.1/ creator' ],
+			'XMP with other prefixes'             => [ 'metadata-other-prefixes.pdf', 'purl.org/dc/elements/1.1/ creator' ],
+			'rdf:value under a description'       => [ 'metadata-rdf-value.pdf', '22-rdf-syntax-ns# value' ],
+			'rdf:Bag directly under a description' => [ 'metadata-rdf-bag-under-description.pdf', '22-rdf-syntax-ns# Bag' ],
+			'an rdf:about with a value'           => [ 'metadata-rdf-about.pdf', '22-rdf-syntax-ns# about' ],
+			'an xml:lang that is not a language tag' => [ 'metadata-bad-language.pdf', 'xml:lang that is not a language tag' ],
 			'a personal key in /Info'             => [ 'exiftool-short-xref.pdf', 'value for /Author' ],
 		];
 	}

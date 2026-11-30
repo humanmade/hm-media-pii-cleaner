@@ -14,6 +14,9 @@ class Metadata {
 
 	private const X_NS = 'adobe:ns:meta/';
 
+	/** A language tag: a language, then optional script, region, variant and extension subtags, or x-default. */
+	private const LANGUAGE_TAG = '/^(?:x-default|[a-z]{2,3}(?:-[a-z]{3}){0,3}(?:-[a-z]{4})?(?:-(?:[a-z]{2}|\d{3}))?(?:-(?:[a-z0-9]{5,8}|\d[a-z0-9]{3}))*(?:-[a-wyz0-9](?:-[a-z0-9]{2,8})+)*(?:-x(?:-[a-z0-9]{1,8})+)?)$/i';
+
 	/** Largest decoded stream the check reads into memory, in bytes. */
 	private const MAX_PACKET = 67108864;
 
@@ -49,12 +52,15 @@ class Metadata {
 			return [ 'qpdf could not read the file, so its metadata could not be checked.' ];
 		}
 
-		$problems = array_merge( self::info_problems( $objects ), self::xmp_problems( $objects, $found ) );
+		$linked = [];
+		self::metadata_references( $objects, $linked );
 
-		$catalog = self::resolve( $objects, $objects['trailer']['value']['/Root'] ?? null );
-		$linked  = $catalog['/Metadata'] ?? null;
-		if ( null !== $linked && ! in_array( $linked, $found, true ) ) {
-			$problems[] = "The catalog's /Metadata ($linked) is not an XMP stream that could be read and checked.";
+		$problems = array_merge( self::info_problems( $objects ), self::xmp_problems( $objects, $linked, $found ) );
+
+		foreach ( array_keys( $linked ) as $reference ) {
+			if ( ! in_array( $reference, $found, true ) ) {
+				$problems[] = "A /Metadata entry points at $reference, which is not an XMP stream that could be read and checked.";
+			}
 		}
 
 		foreach ( glob( $prefix . '*' ) ?: [] as $stream ) {
@@ -62,6 +68,26 @@ class Metadata {
 		}
 
 		return $problems;
+	}
+
+	/**
+	 * Every object that a /Metadata key points at, in any dictionary.
+	 *
+	 * @param mixed                $value The qpdf JSON, or part of it.
+	 * @param array<string, true>  $refs  "N G R" of each object found.
+	 */
+	private static function metadata_references( mixed $value, array &$refs ) : void {
+		if ( ! is_array( $value ) ) {
+			return;
+		}
+
+		foreach ( $value as $key => $item ) {
+			if ( '/Metadata' === $key && is_string( $item ) && 1 === preg_match( '/^\d+ \d+ R$/', $item ) ) {
+				$refs[ $item ] = true;
+			} else {
+				self::metadata_references( $item, $refs );
+			}
+		}
 	}
 
 	/**
@@ -89,13 +115,15 @@ class Metadata {
 	}
 
 	/**
-	 * Every stream that is XMP, by its /Type or by its decoded data: parse it and judge its properties.
+	 * Every stream that is XMP, by its /Type, by a /Metadata key that points at it or by its decoded
+	 * data: parse it and judge its properties.
 	 *
 	 * @param array<string, mixed> $objects The "qpdf" objects of qpdf's JSON.
+	 * @param array<string, true>  $linked  "N G R" of each object a /Metadata key points at.
 	 * @param string[]|null        $found   Set to the "N G R" of each stream that was parsed.
 	 * @return string[]
 	 */
-	private static function xmp_problems( array $objects, ?array &$found ) : array {
+	private static function xmp_problems( array $objects, array $linked, ?array &$found ) : array {
 		$found    = [];
 		$problems = [];
 
@@ -109,7 +137,7 @@ class Metadata {
 			$data      = $stream['datafile'] ?? null;
 			$typed     = '/Metadata' === ( $stream['dict']['/Type'] ?? null );
 
-			if ( ! is_string( $data ) || ! is_file( $data ) || ( ! $typed && ! self::looks_like_xmp( $data ) ) ) {
+			if ( ! is_string( $data ) || ! is_file( $data ) || ( ! $typed && ! isset( $linked[ $reference ] ) && ! self::looks_like_xmp( $data ) ) ) {
 				continue;
 			}
 
@@ -128,23 +156,32 @@ class Metadata {
 	}
 
 	/**
-	 * Whether a decoded stream holds the start of an XMP packet.
+	 * Whether a decoded stream looks like an XMP packet: it holds the XMP or RDF namespace URI, an
+	 * XMP start tag or a packet instruction, in UTF-8 or UTF-16 with either byte order, with or
+	 * without a byte order mark and whatever the prefixes.
 	 */
 	private static function looks_like_xmp( string $file ) : bool {
-		$handle = fopen( $file, 'rb' );
-		$carry  = '';
+		$needles = [];
+		foreach ( [ 'adobe:ns:meta/', self::RDF_NS, '<?xpacket', '<x:xmpmeta', '<rdf:RDF' ] as $word ) {
+			array_push( $needles, $word, mb_convert_encoding( $word, 'UTF-16LE', 'UTF-8' ), mb_convert_encoding( $word, 'UTF-16BE', 'UTF-8' ) );
+		}
+
+		$overlap = max( array_map( 'strlen', $needles ) );
+		$handle  = fopen( $file, 'rb' );
+		$carry   = '';
 
 		while ( false !== $handle && ! feof( $handle ) ) {
-			$chunk = (string) fread( $handle, 1048576 );
-			$text  = $carry . $chunk;
+			$text = $carry . (string) fread( $handle, 1048576 );
 
-			if ( str_contains( $text, '<x:xmpmeta' ) || str_contains( $text, '<rdf:RDF' ) || str_contains( $text, '<?xpacket' ) ) {
-				fclose( $handle );
+			foreach ( $needles as $needle ) {
+				if ( str_contains( $text, $needle ) ) {
+					fclose( $handle );
 
-				return true;
+					return true;
+				}
 			}
 
-			$carry = substr( $text, -16 );
+			$carry = substr( $text, -$overlap );
 		}
 
 		if ( false !== $handle ) {
@@ -232,17 +269,20 @@ class Metadata {
 
 		if ( self::X_NS === $namespace || ( self::RDF_NS === $namespace && 'RDF' === $name ) ) {
 			// x:xmpmeta and rdf:RDF hold descriptions. An attribute such as x:xmptk names a toolkit.
-			self::attributes( $element, $found );
+			self::attributes( $element, $found, true );
 			self::walk( $element, $found );
 
 			return;
 		}
 
 		if ( self::RDF_NS === $namespace && 'Description' === $name ) {
-			self::attributes( $element, $found );
+			self::attributes( $element, $found, true );
 			foreach ( $element->childNodes as $child ) {
 				if ( $child instanceof \DOMElement ) {
-					self::property( $child, $found );
+					// A container or value written straight under the description is not a property.
+					if ( self::property( $child, $found ) && self::RDF_NS === (string) $child->namespaceURI ) {
+						$found[] = self::RDF_NS . ' ' . $child->localName;
+					}
 				} elseif ( XML_COMMENT_NODE === $child->nodeType || '' !== trim( (string) $child->nodeValue ) ) {
 					$found[] = XML_COMMENT_NODE === $child->nodeType ? 'xml comment' : 'text outside a property';
 				}
@@ -255,18 +295,34 @@ class Metadata {
 	}
 
 	/**
-	 * Add the properties written as attributes of an element.
+	 * Add the properties written as attributes of an element. An xml:lang value must be a language
+	 * tag. On a description or a wrapper, an RDF attribute is a problem too, except an empty
+	 * rdf:about and rdf:parseType.
 	 *
-	 * @param string[] $found Properties found so far.
+	 * @param string[] $found       Properties found so far.
+	 * @param bool     $description Whether the element is a description or a wrapper.
 	 */
-	private static function attributes( \DOMElement $element, array &$found ) : void {
+	private static function attributes( \DOMElement $element, array &$found, bool $description = false ) : void {
 		foreach ( $element->attributes as $attribute ) {
 			$namespace = (string) $attribute->namespaceURI;
-			if ( '' === trim( $attribute->value ) || str_starts_with( $namespace, 'http://www.w3.org/2000/xmlns' ) || 'http://www.w3.org/XML/1998/namespace' === $namespace || self::RDF_NS === $namespace ) {
+			$local     = $attribute->localName;
+
+			if ( 'http://www.w3.org/XML/1998/namespace' === $namespace && 'lang' === $local ) {
+				if ( '' !== $attribute->value && 1 !== preg_match( self::LANGUAGE_TAG, $attribute->value ) ) {
+					$found[] = 'xml:lang that is not a language tag';
+				}
 				continue;
 			}
 
-			$found[] = $namespace . ' ' . $attribute->localName;
+			if ( '' === trim( $attribute->value ) || str_starts_with( $namespace, 'http://www.w3.org/2000/xmlns' ) ) {
+				continue;
+			}
+
+			if ( self::RDF_NS === $namespace && ( ! $description || 'parseType' === $local ) ) {
+				continue;
+			}
+
+			$found[] = $namespace . ' ' . $local;
 		}
 	}
 

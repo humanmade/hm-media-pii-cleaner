@@ -22,6 +22,7 @@ class Tools {
 		'javascript'    => '#/(?:JavaScript|JS)(?![A-Za-z])#',
 		'page_labels'   => '#/PageLabels\b#',
 		'signature'     => '#/FT\s*/Sig\b|/ByteRange\b#',
+		'annotations'   => '#/Subtype\s*/(?:Text|FreeText|Highlight|Underline|Squiggly|StrikeOut|Stamp|Caret|Ink|Line|Square|Circle|Polygon|PolyLine|FileAttachment)\b#',
 	];
 
 	/**
