@@ -250,6 +250,97 @@ class QuarantineDirectoryTest extends TestCase {
 		}
 	}
 
+	public function test_a_configured_base_directory_that_is_a_link_is_accepted_and_the_attachment_directory_is_made_inside_its_target() : void {
+		$this->mkdir_p_stand_in();
+		$real = $this->scratch_directory();
+		$link = $real . '-link';
+		mkdir( $real, 0700 );
+		symlink( $real, $link );
+
+		try {
+			$this->assertSame( 'ok', Storage\default_handler()->prepare_directory( $link . '/57', false ) );
+			$this->assertDirectoryExists( $real . '/57' );
+		} finally {
+			unlink( $link );
+			$this->remove_directory( $real );
+		}
+	}
+
+	public function test_a_configured_attachment_directory_that_is_a_link_is_refused() : void {
+		$this->mkdir_p_stand_in();
+		$base   = $this->scratch_directory();
+		$target = $this->scratch_directory();
+		mkdir( $base, 0700 );
+		mkdir( $target, 0755 );
+		symlink( $target, $base . '/58' );
+
+		try {
+			$this->assertSame( 'unsafe:the directory is a symbolic link', Storage\default_handler()->prepare_directory( $base . '/58', false ) );
+			$this->assertSame( 0755, fileperms( $target ) & 0777, 'The link target is left alone.' );
+		} finally {
+			unlink( $base . '/58' );
+			$this->remove_directory( $base );
+			$this->remove_directory( $target );
+		}
+	}
+
+	public function test_a_configured_base_directory_that_is_a_dangling_link_is_refused() : void {
+		$this->mkdir_p_stand_in();
+		$link = $this->scratch_directory() . '-link';
+		symlink( $this->scratch_directory(), $link );
+		Functions\when( 'wp_mkdir_p' )->justReturn( false );
+
+		try {
+			$this->assertSame( 'unsafe:its parent directory is not a directory', Storage\default_handler()->prepare_directory( $link . '/59', false ) );
+		} finally {
+			unlink( $link );
+		}
+	}
+
+	public function test_a_configured_directory_shared_with_a_group_is_accepted_as_it_is() : void {
+		$this->mkdir_p_stand_in();
+		$base = $this->scratch_directory();
+		mkdir( $base, 0770 );
+		chmod( $base, 0770 );
+
+		try {
+			$this->assertSame( 'ok', Storage\default_handler()->prepare_directory( $base . '/60', false ) );
+			$this->assertSame( 0770, fileperms( $base ) & 0777, 'The group keeps its access.' );
+			$this->assertSame( 0, fileperms( $base . '/60' ) & 0007, 'Other users have no access to the attachment directory.' );
+		} finally {
+			$this->remove_directory( $base );
+		}
+	}
+
+	public function test_a_configured_directory_that_others_can_read_is_made_private() : void {
+		$this->mkdir_p_stand_in();
+		$base = $this->scratch_directory();
+		mkdir( $base, 0755 );
+		chmod( $base, 0755 );
+
+		try {
+			$this->assertSame( 'ok', Storage\default_handler()->prepare_directory( $base . '/61', false ) );
+			$this->assertSame( 0700, fileperms( $base ) & 0777 );
+			$this->assertSame( 0700, fileperms( $base . '/61' ) & 0777 );
+		} finally {
+			$this->remove_directory( $base );
+		}
+	}
+
+	public function test_the_default_location_does_not_accept_a_directory_shared_with_a_group() : void {
+		$this->mkdir_p_stand_in();
+		$base = $this->scratch_directory();
+		mkdir( $base, 0770 );
+		chmod( $base, 0770 );
+
+		try {
+			$this->assertSame( 'ok', Storage\default_handler()->prepare_directory( $base . '/62' ) );
+			$this->assertSame( 0700, fileperms( $base ) & 0777, 'The strict rules set the mode 0700.' );
+		} finally {
+			$this->remove_directory( $base );
+		}
+	}
+
 	public function test_a_base_directory_that_is_a_link_is_refused() : void {
 		$this->mkdir_p_stand_in();
 		$real = $this->scratch_directory();
@@ -297,7 +388,7 @@ class QuarantineDirectoryTest extends TestCase {
 		$this->assertSame( 0, fileowner( $base ), 'The directory is left alone.' );
 	}
 
-	public function test_a_configured_directory_that_cannot_be_made_private_fails_the_mode_check_even_without_the_owner_check() : void {
+	public function test_a_configured_directory_that_others_can_access_and_cannot_be_changed_fails_the_check_without_the_owner_check() : void {
 		$base = realpath( '/tmp' );
 
 		if ( ! function_exists( 'posix_geteuid' ) || 0 === posix_geteuid() || false === $base || is_link( $base ) || 0 !== fileowner( $base ) ) {
@@ -306,7 +397,7 @@ class QuarantineDirectoryTest extends TestCase {
 
 		Functions\when( 'wp_mkdir_p' )->justReturn( true );
 
-		$this->assertSame( 'unsafe:its parent directory does not have mode 0700', Storage\default_handler()->prepare_directory( $base . '/hmpc-not-created', false ) );
+		$this->assertSame( 'unsafe:its parent directory can be accessed by other users', Storage\default_handler()->prepare_directory( $base . '/hmpc-not-created', false ) );
 		$this->assertSame( 0, fileowner( $base ), 'The directory is left alone.' );
 	}
 
@@ -372,12 +463,25 @@ class QuarantineDirectoryTest extends TestCase {
 		return $path;
 	}
 
-	public function test_a_file_is_left_in_place_when_the_quarantine_directory_is_a_link() : void {
-		$real = $this->scratch_directory();
-		$link = $real . '-link';
-		mkdir( $real, 0700 );
-		symlink( $real, $link );
-		$path = $this->attachment_to_quarantine( $link );
+	/**
+	 * Make a scratch directory that holds a link where the default quarantine base directory would be.
+	 *
+	 * @return array{0: string, 1: string} The temporary directory and the real directory the link points to.
+	 */
+	private function default_base_that_is_a_link() : array {
+		$temp   = $this->root . '/linked-temp';
+		$target = $this->root . '/linked-target';
+		mkdir( $temp, 0700 );
+		mkdir( $target, 0700 );
+		symlink( $target, $temp . '/hm-media-pii-cleaner-quarantine-' . self::SUFFIX );
+		$GLOBALS['hm_test_temp_dir'] = $temp;
+
+		return [ $temp, $target ];
+	}
+
+	public function test_a_file_is_left_in_place_when_the_default_base_directory_is_a_link() : void {
+		$this->default_base_that_is_a_link();
+		$path = $this->attachment_to_quarantine( '' );
 		$meta = &$this->record_meta();
 
 		try {
@@ -389,17 +493,12 @@ class QuarantineDirectoryTest extends TestCase {
 			$this->assertSame( [], $meta, 'No quarantine record is written.' );
 		} finally {
 			@unlink( $path );
-			unlink( $link );
-			$this->remove_directory( $real );
 		}
 	}
 
-	public function test_a_file_is_left_in_place_when_the_directory_under_a_link_cannot_be_created() : void {
-		$real = $this->scratch_directory();
-		$link = $real . '-link';
-		mkdir( $real, 0700 );
-		symlink( $real, $link );
-		$path = $this->attachment_to_quarantine( $link );
+	public function test_a_file_is_left_in_place_when_the_default_base_directory_is_a_link_and_the_directory_cannot_be_created() : void {
+		$this->default_base_that_is_a_link();
+		$path = $this->attachment_to_quarantine( '' );
 		Functions\when( 'wp_mkdir_p' )->justReturn( false );
 		$meta = &$this->record_meta();
 
@@ -412,8 +511,48 @@ class QuarantineDirectoryTest extends TestCase {
 			$this->assertSame( [], $meta );
 		} finally {
 			@unlink( $path );
-			unlink( $link );
-			$this->remove_directory( $real );
+		}
+	}
+
+	public function test_a_configured_base_directory_that_is_a_link_is_used() : void {
+		$real = $this->root . '/shared';
+		$link = $this->root . '/current';
+		mkdir( $real, 0700 );
+		symlink( $real, $link );
+		$path = $this->attachment_to_quarantine( $link );
+		$meta = &$this->record_meta();
+
+		try {
+			$result = Files\quarantine_attachment( 37 );
+
+			$this->assertTrue( $result['ok'], $result['detail'] );
+			$this->assertFileDoesNotExist( $path );
+			$this->assertSame( $link . '/37', $meta[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
+			$this->assertSame( 'unsafe bytes', file_get_contents( $real . '/37/' . basename( $path ) ) );
+		} finally {
+			@unlink( $path );
+		}
+	}
+
+	public function test_a_file_is_left_in_place_when_the_attachment_directory_in_a_configured_location_is_a_link() : void {
+		$base   = $this->root . '/configured';
+		$target = $this->root . '/elsewhere';
+		mkdir( $base, 0700 );
+		mkdir( $target, 0700 );
+		symlink( $target, $base . '/38' );
+		$path = $this->attachment_to_quarantine( $base );
+		$meta = &$this->record_meta();
+
+		try {
+			$result = Files\quarantine_attachment( 38 );
+
+			$this->assertFalse( $result['ok'] );
+			$this->assertSame( 'Quarantine directory failed a safety check (the directory is a symbolic link); quarantine will be retried.', $result['detail'] );
+			$this->assertFileExists( $path );
+			$this->assertSame( [], $meta );
+			$this->assertSame( [], array_diff( scandir( $target ), [ '.', '..' ] ) );
+		} finally {
+			@unlink( $path );
 		}
 	}
 
@@ -711,7 +850,7 @@ class QuarantineDirectoryTest extends TestCase {
 
 		foreach ( scandir( $directory ) as $entry ) {
 			if ( '.' !== $entry && '..' !== $entry ) {
-				is_dir( $directory . '/' . $entry ) ? $this->remove_directory( $directory . '/' . $entry ) : unlink( $directory . '/' . $entry );
+				is_dir( $directory . '/' . $entry ) && ! is_link( $directory . '/' . $entry ) ? $this->remove_directory( $directory . '/' . $entry ) : unlink( $directory . '/' . $entry );
 			}
 		}
 

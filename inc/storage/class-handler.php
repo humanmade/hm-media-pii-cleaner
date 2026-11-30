@@ -350,26 +350,33 @@ class Handler {
 	}
 
 	/**
-	 * Create a directory that only its owner can read, for quarantined files.
+	 * Create a directory that other users can't read, for quarantined files.
 	 *
-	 * A local directory and its parent must not be links, must be owned by the
-	 * user PHP runs as where that can be checked and `$check_owner` is true, and
-	 * must end up with mode 0700. For any other stream directory and its parent, a
-	 * failure to change the mode is ignored.
+	 * A local directory is checked and set up with one of two sets of rules. The
+	 * strict rules are for the default location in the system temporary directory,
+	 * where other users can create directories. The directory and its parent must
+	 * not be links, must be owned by the user PHP runs as where that can be
+	 * checked, and must end up with mode 0700. The other rules are for a location
+	 * the site's implementer chose. The parent may be a link, such as a shared
+	 * directory a deployment tool links to, but the directory itself may not be.
+	 * Neither may belong to a particular user, and neither may be accessible to
+	 * other users after the plugin tries to set the mode 0700, so a directory
+	 * that is shared with a group is accepted. For any other stream directory and
+	 * its parent, a failure to change the mode is ignored.
 	 *
 	 * A local directory that can't be created is checked as well, because an
 	 * existing parent that is a link, belongs to someone else or can't be made
 	 * private is the likely reason, and that is a failed safety check.
 	 *
-	 * @param string $dir         Directory path or stream URL.
-	 * @param bool   $check_owner Whether a local directory must be owned by the user PHP runs as.
+	 * @param string $dir    Directory path or stream URL.
+	 * @param bool   $strict Whether the strict rules apply to a local directory.
 	 * @return string `ok` when the directory exists and, for a local path, is private. `uncreatable` when it can't be created. `unsafe:` followed by a short reason, such as `its parent directory is a symbolic link`, when a local directory exists but fails a safety check.
 	 */
-	public function prepare_directory( string $dir, bool $check_owner = true ) : string {
+	public function prepare_directory( string $dir, bool $strict = true ) : string {
 		$local = is_local_path( $dir );
 
 		if ( ! wp_mkdir_p( $dir ) ) {
-			$problem = $local ? $this->directory_problem( $dir, $check_owner, false ) : '';
+			$problem = $local ? $this->directory_problem( $dir, $strict, false ) : '';
 
 			return '' === $problem ? 'uncreatable' : 'unsafe:' . $problem;
 		}
@@ -381,7 +388,7 @@ class Handler {
 			return 'ok';
 		}
 
-		$problem = $this->directory_problem( $dir, $check_owner );
+		$problem = $this->directory_problem( $dir, $strict );
 
 		return '' === $problem ? 'ok' : 'unsafe:' . $problem;
 	}
@@ -389,12 +396,12 @@ class Handler {
 	/**
 	 * Check a local directory and its parent against the safety checks of `prepare_directory()`.
 	 *
-	 * @param string $dir         Local directory path.
-	 * @param bool   $check_owner Whether the directories must be owned by the user PHP runs as.
-	 * @param bool   $must_exist  Whether a directory that doesn't exist fails the check. When false it is skipped.
+	 * @param string $dir        Local directory path.
+	 * @param bool   $strict     Whether the strict rules apply.
+	 * @param bool   $must_exist Whether a directory that doesn't exist fails the check. When false it is skipped.
 	 * @return string The reason a directory fails a check, or an empty string when none does.
 	 */
-	private function directory_problem( string $dir, bool $check_owner, bool $must_exist = true ) : string {
+	private function directory_problem( string $dir, bool $strict, bool $must_exist = true ) : string {
 		$dir         = rtrim( $dir, '/' );
 		$directories = [
 			dirname( $dir ) => 'its parent directory',
@@ -408,7 +415,7 @@ class Handler {
 				continue;
 			}
 
-			$problem = $this->private_directory_problem( $directory, $label, $check_owner );
+			$problem = $this->private_directory_problem( $directory, $label, $strict, ! $strict && dirname( $dir ) === $directory );
 
 			if ( '' !== $problem ) {
 				return $problem;
@@ -419,17 +426,18 @@ class Handler {
 	}
 
 	/**
-	 * Make a local directory owner-only and check that it is.
+	 * Make a local directory private and check that it is.
 	 *
-	 * @param string $directory   Directory path.
-	 * @param string $label       What to call the directory in the reason.
-	 * @param bool   $check_owner Whether the directory must be owned by the user PHP runs as.
-	 * @return string The reason the path is a link, isn't a directory, belongs to another user or can't be set to mode 0700, or an empty string when it passes.
+	 * @param string $directory  Directory path.
+	 * @param string $label      What to call the directory in the reason.
+	 * @param bool   $strict     Whether the strict rules apply: the directory must belong to the user PHP runs as and end up with mode 0700. Otherwise the mode is only changed when other users can access the directory, and it fails the check when they still can.
+	 * @param bool   $allow_link Whether the path may be a link to a directory.
+	 * @return string The reason the path is a link, isn't a directory, belongs to another user, or can't be made private enough, or an empty string when it passes.
 	 */
-	private function private_directory_problem( string $directory, string $label, bool $check_owner ) : string {
+	private function private_directory_problem( string $directory, string $label, bool $strict, bool $allow_link ) : string {
 		clearstatcache( true, $directory );
 
-		if ( is_link( $directory ) ) {
+		if ( ! $allow_link && is_link( $directory ) ) {
 			return $label . ' is a symbolic link';
 		}
 
@@ -437,12 +445,20 @@ class Handler {
 			return $label . ' is not a directory';
 		}
 
-		if ( $check_owner && function_exists( 'posix_geteuid' ) && fileowner( $directory ) !== posix_geteuid() ) {
+		if ( $strict && function_exists( 'posix_geteuid' ) && fileowner( $directory ) !== posix_geteuid() ) {
 			return $label . ' belongs to another user';
+		}
+
+		if ( ! $strict && 0 === ( fileperms( $directory ) & 0007 ) ) {
+			return '';
 		}
 
 		@chmod( $directory, 0700 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- quarantine must not be world-readable; the mode is checked below.
 		clearstatcache( true, $directory );
+
+		if ( ! $strict ) {
+			return 0 === ( fileperms( $directory ) & 0007 ) ? '' : $label . ' can be accessed by other users';
+		}
 
 		return 0700 === ( fileperms( $directory ) & 0777 ) ? '' : $label . ' does not have mode 0700';
 	}
