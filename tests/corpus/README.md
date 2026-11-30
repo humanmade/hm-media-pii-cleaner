@@ -9,14 +9,15 @@ A test bed that runs the PDF sanitizer (`Pdf\sanitize_attachment()`) over many P
 - `manifest.json` has one entry per fixture:
   - `features` lists what the file contains.
   - `markers` lists the marker strings in the file. It is empty for third-party files, which are checked through exiftool fields.
-  - `expect` records what the sanitizer does today: `outcome` (`sanitized` or `flagged`) and `retains`, which says for each structural feature, and for the title, whether it is still in the output.
+  - `text` lists strings that `pdftotext -layout` must find in the output. Generated fixtures have `Test bed page N body text` on each page. For veraPDF files it is the first line of the original's text, and it is empty for files with no extractable text.
+  - `expect` records what the sanitizer does today: `outcome` (`sanitized` or `flagged`) and `retains`, which says for each structural feature, and for the title, whether it is still in the output. `broken: true` marks a known defect: the file is sanitized but its text is missing.
   - `password` is the user password of an encrypted fixture, used to read the original.
 - `CorpusTest.php`, `Tools.php` and `worker.php` are the harness.
 - `fetch-external.sh` downloads extra PDFs for a sweep. They are never committed.
 
 ## Running
 
-You need `qpdf` and `exiftool` on your `PATH`.
+You need `qpdf`, `exiftool` and `pdftotext` (poppler-utils) on your `PATH`.
 
 ```
 composer test:corpus
@@ -30,13 +31,14 @@ For a file that is sanitized, the test checks that:
 - exiftool shows no value for Author, Creator, Producer, CreatorTool or MSIP fields;
 - `qpdf --check` passes with no warnings;
 - the page count matches the original;
+- every string in `text` is in the output. A missing string always fails, like a marker leak, unless `expect.broken` is true. Then the matrix shows the file as BROKEN and the test fails once the output is no longer broken, so you set `broken` back to false;
 - the structural features and the title match `expect.retains`.
 
 For a file that is flagged, the test checks that the file is unchanged, that nothing was written beside it and that no quarantine was recorded. In both cases the outcome must match `expect.outcome`. A marker leak in a sanitized file always fails, whatever the manifest says.
 
 The matrix of results is printed to STDERR and written to `tests/corpus/report.md`, which is gitignored.
 
-Without `qpdf` or `exiftool` the suite is skipped. Set `HM_PII_REQUIRE_TOOLS=1` to make that a failure, as CI does.
+Without `qpdf`, `exiftool` or `pdftotext` the suite is skipped. Set `HM_PII_REQUIRE_TOOLS=1` to make that a failure, as CI does.
 
 `composer test` does not run this suite.
 
@@ -68,7 +70,7 @@ The script needs `qpdf`. It checks that each file has the structure its name say
 
 ## Extra files
 
-`HM_PII_CORPUS_EXTRA=/some/dir` also sanitizes every PDF under that directory, for example a folder of private samples that must not be committed. These files get only the generic checks: the sanitizer must not crash, a sanitized file must show no Author, Creator, Producer, CreatorTool or MSIP value in exiftool, `qpdf --check` must pass and the page count must match. The results go to `tests/corpus/report-extra.md`.
+`HM_PII_CORPUS_EXTRA=/some/dir` also sanitizes every PDF under that directory, for example a folder of private samples that must not be committed. These files get only the generic checks: the sanitizer must not crash, a sanitized file must show no Author, Creator, Producer, CreatorTool or MSIP value in exiftool, the page count must match, and `qpdf --check` must pass on the output when it passes on the input. When the input already fails `qpdf --check`, the output isn't held to it and the report says "input already damaged". The results go to `tests/corpus/report-extra.md`.
 
 ```
 HM_PII_CORPUS_EXTRA=/some/dir composer test:corpus

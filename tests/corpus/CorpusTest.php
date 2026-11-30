@@ -28,10 +28,10 @@ final class CorpusTest extends TestCase {
 	private static string $scratch = '';
 
 	public static function setUpBeforeClass() : void {
-		$missing = array_values( array_filter( [ 'qpdf', 'exiftool' ], static fn( string $tool ) : bool => ! Tools::has( $tool ) ) );
+		$missing = array_values( array_filter( [ 'qpdf', 'exiftool', 'pdftotext' ], static fn( string $tool ) : bool => ! Tools::has( $tool ) ) );
 
 		if ( [] !== $missing ) {
-			$message = 'The corpus tests need ' . implode( ' and ', $missing ) . ' on the PATH.';
+			$message = 'The corpus tests need ' . implode( ', ', $missing ) . ' on the PATH.';
 			'1' === getenv( 'HM_PII_REQUIRE_TOOLS' ) ? self::fail( $message ) : self::markTestSkipped( $message . ' Set HM_PII_REQUIRE_TOOLS=1 to make this a failure.' );
 		}
 
@@ -161,6 +161,14 @@ final class CorpusTest extends TestCase {
 
 		unlink( $qdf );
 
+		if ( [] !== ( $entry['text'] ?? [] ) ) {
+			$text = Tools::text( $source, $password );
+			$this->assertNotNull( $text, 'pdftotext must be able to read the original.' );
+			foreach ( $entry['text'] as $string ) {
+				$this->assertStringContainsString( trim( (string) preg_replace( '/\s+/', ' ', $string ) ), $text );
+			}
+		}
+
 		$readable = [] === array_intersect( $entry['features'], [ 'encrypted', 'damaged_xref', 'junk_header', 'trailing_garbage' ] );
 		$tags     = Tools::exiftool( $source );
 		if ( [] !== $markers && $readable ) {
@@ -217,6 +225,8 @@ final class CorpusTest extends TestCase {
 			'kept'    => [],
 			'lost'    => [],
 			'ratio'   => '-',
+			'text'    => '-',
+			'broken'  => false,
 			'reason'  => '',
 		];
 
@@ -261,6 +271,7 @@ final class CorpusTest extends TestCase {
 			$observed = [
 				'outcome' => $row['outcome'],
 				'retains' => $retains ?? [],
+				'broken'  => $row['broken'],
 			];
 			self::$observed[ $entry['file'] ] = $observed;
 
@@ -271,6 +282,9 @@ final class CorpusTest extends TestCase {
 				} else {
 					if ( $expect['outcome'] !== $observed['outcome'] ) {
 						$failures[] = "Outcome is {$observed['outcome']}, the manifest expects {$expect['outcome']}.";
+					}
+					if ( ! empty( $expect['broken'] ) && ! $observed['broken'] ) {
+						$failures[] = 'The output is no longer broken. Set expect.broken to false in the manifest.';
 					}
 					$wanted = (array) $expect['retains'];
 					ksort( $wanted );
@@ -328,8 +342,27 @@ final class CorpusTest extends TestCase {
 
 		$passes       = Tools::qpdf_check( $copy );
 		$row['check'] = $passes ? 'pass' : 'FAIL';
-		if ( ! $passes ) {
+		if ( ! $passes && null === $entry && ! Tools::qpdf_check( $source, $password ) ) {
+			$row['check'] = 'input already damaged';
+		} elseif ( ! $passes ) {
 			$failures[] = 'qpdf --check does not pass on the output.';
+		}
+
+		$expected_text = $entry['text'] ?? [];
+		if ( [] !== $expected_text ) {
+			$text    = Tools::text( $copy );
+			$missing = array_values(
+				array_filter(
+					$expected_text,
+					static fn( string $string ) : bool => null === $text || ! str_contains( $text, trim( (string) preg_replace( '/\s+/', ' ', $string ) ) )
+				)
+			);
+
+			$row['text']   = [] === $missing ? 'ok' : 'BROKEN';
+			$row['broken'] = [] !== $missing;
+			if ( [] !== $missing && empty( $entry['expect']['broken'] ) && '1' !== getenv( 'HM_PII_CORPUS_UPDATE' ) ) {
+				$failures[] = 'Text is missing from the output: ' . implode( ' | ', array_slice( $missing, 0, 3 ) ) . ( count( $missing ) > 3 ? ' (and ' . ( count( $missing ) - 3 ) . ' more)' : '' ) . '.';
+			}
 		}
 
 		$pages_out    = Tools::page_count( $copy );
@@ -416,21 +449,32 @@ final class CorpusTest extends TestCase {
 		$lines = [
 			"# $title",
 			'',
-			'| Fixture | Outcome | qpdf --check | Pages (out/in) | Kept | Lost | Size ratio |',
-			'|---|---|---|---|---|---|---|',
+			'| Fixture | Outcome | qpdf --check | Pages (out/in) | Text | Kept | Lost | Size ratio |',
+			'|---|---|---|---|---|---|---|---|',
 		];
 
 		foreach ( $rows as $row ) {
 			$lines[] = sprintf(
-				'| %s | %s | %s | %s | %s | %s | %s |',
+				'| %s | %s | %s | %s | %s | %s | %s | %s |',
 				$row['file'],
 				$row['outcome'],
 				$row['check'],
 				$row['pages'],
+				$row['text'],
 				implode( ', ', $row['kept'] ) ?: '-',
 				implode( ', ', $row['lost'] ) ?: '-',
 				$row['ratio']
 			);
+		}
+
+		$broken = array_filter( $rows, static fn( array $row ) : bool => $row['broken'] );
+		if ( [] !== $broken ) {
+			$lines[] = '';
+			$lines[] = '## Sanitized but broken (text missing from the output)';
+			$lines[] = '';
+			foreach ( $broken as $row ) {
+				$lines[] = sprintf( '- `%s`', $row['file'] );
+			}
 		}
 
 		$reasons = array_filter( $rows, static fn( array $row ) : bool => '' !== $row['reason'] && 'sanitized' !== $row['outcome'] );
@@ -466,6 +510,10 @@ final class CorpusTest extends TestCase {
 				'outcome' => $observed['outcome'],
 				'retains' => [] === $observed['retains'] ? new \stdClass() : $observed['retains'],
 			];
+			if ( $observed['broken'] ) {
+				$entries[ $index ]['expect']['broken'] = true;
+				fwrite( STDERR, "\nHM_PII_CORPUS_UPDATE: {$entry['file']} is sanitized but its text is missing. Recorded as a known defect.\n" );
+			}
 		}
 
 		file_put_contents( self::MANIFEST, json_encode( $entries, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n" );

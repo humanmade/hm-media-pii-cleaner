@@ -21,6 +21,7 @@ class Tools {
 		'embedded_file' => '#/EmbeddedFiles\b#',
 		'javascript'    => '#/(?:JavaScript|JS)(?![A-Za-z])#',
 		'page_labels'   => '#/PageLabels\b#',
+		'signature'     => '#/FT\s*/Sig\b|/ByteRange\b#',
 	];
 
 	/**
@@ -125,6 +126,17 @@ class Tools {
 	 */
 	public static function qpdf_check( string $path, string $password = '' ) : bool {
 		return 0 === self::run( [ 'qpdf', '--check', '--password=' . $password, $path ] )['exit'];
+	}
+
+	/**
+	 * Text of a PDF as `pdftotext -layout` extracts it, with runs of whitespace collapsed.
+	 *
+	 * @return string|null Null when pdftotext can't read the file.
+	 */
+	public static function text( string $path, string $password = '' ) : ?string {
+		$result = self::run( [ 'pdftotext', '-layout', '-upw', $password, '-opw', $password, $path, '-' ] );
+
+		return 0 === $result['exit'] ? trim( (string) preg_replace( '/\s+/', ' ', $result['stdout'] ) ) : null;
 	}
 
 	/**

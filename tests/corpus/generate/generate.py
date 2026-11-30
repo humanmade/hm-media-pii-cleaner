@@ -122,6 +122,10 @@ def xmp_stream(pdf, packet, compressed=False):
     return pdf.make_indirect(stream)
 
 
+def body_text(number):
+    return f'Test bed page {number} body text'
+
+
 def page_text(label):
     return f'BT /F1 18 Tf 72 720 Td ({label}) Tj ET\n'.encode()
 
@@ -132,7 +136,7 @@ def build_base(pages=1, xmp_compressed=False, title=TITLE, content=None):
     font = pdf.make_indirect(Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
     for number in range(1, pages + 1):
         page = pdf.add_blank_page(page_size=(612, 792))
-        body = content(number) if content else page_text(f'Test bed page {number}')
+        body = content(number) if content else page_text(body_text(number))
         page.Contents = pdf.make_indirect(flate_stream(pdf, body))
         page.Resources = Dictionary(Font=Dictionary(F1=font))
     pdf.docinfo = pdf.make_indirect(Dictionary({f'/{key}': String(value) for key, value in info_entries(title)}))
@@ -218,7 +222,7 @@ def make_hybrid(path):
     font = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
     header = f'6 0 7 {len(info) + 1} '
     object_stream = (header + info + '\n' + font).encode()
-    content = flate(page_text('Test bed hybrid page'))
+    content = flate(page_text(body_text(1)))
     xmp = document_xmp()
 
     buffer = io.BytesIO()
@@ -303,7 +307,7 @@ def make_image_xmp(path, compressed=False):
     pdf = build_base()
     page = pdf.pages[0]
     page.Resources.XObject = Dictionary(Im0=image_xobject(pdf, compressed))
-    page.Contents = pdf.make_indirect(flate_stream(pdf, page_text('Test bed image page') + b'q 100 0 0 100 72 560 cm /Im0 Do Q\n'))
+    page.Contents = pdf.make_indirect(flate_stream(pdf, page_text(body_text(1)) + b'q 100 0 0 100 72 560 cm /Im0 Do Q\n'))
     save(pdf, path)
 
 
@@ -358,7 +362,7 @@ def make_tagged(path):
     def content(number):
         return (
             b'/P <</MCID 0>> BDC BT /F1 18 Tf 72 720 Td (Tagged heading) Tj ET EMC\n'
-            b'/P <</MCID 1>> BDC BT /F1 12 Tf 72 690 Td (Tagged paragraph) Tj ET EMC\n'
+            b'/P <</MCID 1>> BDC BT /F1 12 Tf 72 690 Td (Test bed page 1 body text) Tj ET EMC\n'
         )
 
     pdf = build_base(content=content)
@@ -503,6 +507,8 @@ def metadata_dict(raw):
     return match.group(0) if match else b''
 
 
+PAGES = {'multipage-labels.pdf': 20, 'outlines.pdf': 3, 'links.pdf': 2}
+
 FEATURES = {
     'classic-xref.pdf': [],
     'xmp-compressed.pdf': ['compressed_xmp'],
@@ -520,7 +526,7 @@ FEATURES = {
     'javascript.pdf': ['javascript'],
     'encrypted-owner.pdf': ['encrypted'],
     'encrypted-user.pdf': ['encrypted', 'encrypted_user'],
-    'signed.pdf': ['signed', 'incremental'],
+    'signed.pdf': ['signed', 'incremental', 'forms', 'signature'],
     'junk-header.pdf': ['junk_header'],
     'trailing-garbage.pdf': ['trailing_garbage'],
     'damaged-xref.pdf': ['damaged_xref'],
@@ -594,6 +600,7 @@ def update_manifest(names, markers_by_name):
     for name in names:
         file = f'generated/{name}'
         entry = {'file': file, 'features': FEATURES[name], 'markers': markers_by_name[name]}
+        entry['text'] = [body_text(number) for number in range(1, PAGES.get(name, 1) + 1)]
         if name == 'encrypted-user.pdf':
             entry['password'] = USER_PASSWORD
         if 'expect' in recorded.get(file, {}):

@@ -14,6 +14,9 @@
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
         ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
         "expect": {
             "outcome": "sanitized",
             "retains": {
@@ -38,6 +41,9 @@
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
         ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
         "expect": {
             "outcome": "flagged",
             "retains": {}
@@ -59,6 +65,9 @@
             "PIIMARK-XMPTOOL-Q7X",
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
         ],
         "expect": {
             "outcome": "sanitized",
@@ -85,6 +94,9 @@
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
         ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
         "expect": {
             "outcome": "flagged",
             "retains": {}
@@ -108,6 +120,9 @@
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
         ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
         "password": "user-pass-Q7X",
         "expect": {
             "outcome": "flagged",
@@ -130,6 +145,9 @@
             "PIIMARK-XMPTOOL-Q7X",
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
         ],
         "expect": {
             "outcome": "sanitized",
@@ -157,11 +175,15 @@
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
         ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
         "expect": {
             "outcome": "sanitized",
             "retains": {
                 "title": false
-            }
+            },
+            "broken": true
         }
     },
     {
@@ -183,6 +205,9 @@
             "PIIMARK-XMPDOCID-Q7X",
             "PIIMARK-IMGXMPCREATOR-Q7X",
             "PIIMARK-IMGXMPTOOL-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
         ],
         "expect": {
             "outcome": "flagged",
@@ -208,6 +233,9 @@
             "PIIMARK-IMGXMPCREATOR-Q7X",
             "PIIMARK-IMGXMPTOOL-Q7X"
         ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
         "expect": {
             "outcome": "sanitized",
             "retains": {
@@ -232,6 +260,9 @@
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
         ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
         "expect": {
             "outcome": "sanitized",
             "retains": {
@@ -255,6 +286,9 @@
             "PIIMARK-XMPTOOL-Q7X",
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
         ],
         "expect": {
             "outcome": "sanitized",
@@ -281,6 +315,9 @@
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
         ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
         "expect": {
             "outcome": "sanitized",
             "retains": {
@@ -305,6 +342,9 @@
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
         ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
         "expect": {
             "outcome": "sanitized",
             "retains": {
@@ -328,6 +368,10 @@
             "PIIMARK-XMPTOOL-Q7X",
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text",
+            "Test bed page 2 body text"
         ],
         "expect": {
             "outcome": "sanitized",
@@ -354,6 +398,28 @@
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
         ],
+        "text": [
+            "Test bed page 1 body text",
+            "Test bed page 2 body text",
+            "Test bed page 3 body text",
+            "Test bed page 4 body text",
+            "Test bed page 5 body text",
+            "Test bed page 6 body text",
+            "Test bed page 7 body text",
+            "Test bed page 8 body text",
+            "Test bed page 9 body text",
+            "Test bed page 10 body text",
+            "Test bed page 11 body text",
+            "Test bed page 12 body text",
+            "Test bed page 13 body text",
+            "Test bed page 14 body text",
+            "Test bed page 15 body text",
+            "Test bed page 16 body text",
+            "Test bed page 17 body text",
+            "Test bed page 18 body text",
+            "Test bed page 19 body text",
+            "Test bed page 20 body text"
+        ],
         "expect": {
             "outcome": "sanitized",
             "retains": {
@@ -379,6 +445,9 @@
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
         ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
         "expect": {
             "outcome": "flagged",
             "retains": {}
@@ -400,6 +469,11 @@
             "PIIMARK-XMPTOOL-Q7X",
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text",
+            "Test bed page 2 body text",
+            "Test bed page 3 body text"
         ],
         "expect": {
             "outcome": "sanitized",
@@ -426,6 +500,9 @@
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
         ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
         "expect": {
             "outcome": "sanitized",
             "retains": {
@@ -437,7 +514,9 @@
         "file": "generated/signed.pdf",
         "features": [
             "signed",
-            "incremental"
+            "incremental",
+            "forms",
+            "signature"
         ],
         "markers": [
             "PIIMARK-AUTHOR-Q7X",
@@ -451,9 +530,14 @@
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
         ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
         "expect": {
             "outcome": "sanitized",
             "retains": {
+                "forms": false,
+                "signature": false,
                 "title": true
             }
         }
@@ -474,6 +558,9 @@
             "PIIMARK-XMPTOOL-Q7X",
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
         ],
         "expect": {
             "outcome": "sanitized",
@@ -500,6 +587,9 @@
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
         ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
         "expect": {
             "outcome": "sanitized",
             "retains": {
@@ -524,6 +614,9 @@
             "PIIMARK-XMPPRODUCER-Q7X",
             "PIIMARK-XMPDOCID-Q7X"
         ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
         "expect": {
             "outcome": "sanitized",
             "retains": {
@@ -544,7 +637,8 @@
                 "tagged": false,
                 "outlines": false
             }
-        }
+        },
+        "text": []
     },
     {
         "file": "third-party/verapdf/pdfa2a-6-7-3-4-t01-pass-a.pdf",
@@ -559,7 +653,8 @@
                 "tagged": false,
                 "outlines": false
             }
-        }
+        },
+        "text": []
     },
     {
         "file": "third-party/verapdf/pdfa4-6-2-4-3-t01-pass-e.pdf",
@@ -573,7 +668,8 @@
             "retains": {
                 "outlines": false
             }
-        }
+        },
+        "text": []
     },
     {
         "file": "third-party/verapdf/ua1-7.1-t03-pass-b.pdf",
@@ -589,7 +685,10 @@
                 "outlines": false,
                 "title": true
             }
-        }
+        },
+        "text": [
+            "Header"
+        ]
     },
     {
         "file": "third-party/verapdf/ua1-7.18.1-t03-pass-f.pdf",
@@ -602,7 +701,10 @@
         "expect": {
             "outcome": "flagged",
             "retains": {}
-        }
+        },
+        "text": [
+            "text2"
+        ]
     },
     {
         "file": "third-party/verapdf/ua1-7.2-t17-pass-d.pdf",
@@ -614,6 +716,9 @@
         "expect": {
             "outcome": "flagged",
             "retains": {}
-        }
+        },
+        "text": [
+            "List"
+        ]
     }
 ]

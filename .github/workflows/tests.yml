@@ -121,10 +121,10 @@ jobs:
           php-version: '8.3'
           tools: composer
 
-      - name: Install qpdf and exiftool
+      - name: Install qpdf, exiftool and pdftotext
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qpdf libimage-exiftool-perl
+          sudo apt-get install -y --no-install-recommends qpdf libimage-exiftool-perl poppler-utils
 
       - name: Get Composer cache directory
         id: composer-cache
