@@ -25,6 +25,19 @@ const X_NS   = 'adobe:ns:meta/';
 const XML_NS = 'http://www.w3.org/XML/1998/namespace';
 
 /**
+ * Properties that identify a PDF/A or PDF/UA file. They state a fact about the
+ * file's structure, not about a person, so every filtered packet keeps them
+ * whatever the allowed fields filter says. Each is [ namespace, local name, prefix ].
+ */
+const STRUCTURAL_PROPERTIES = [
+	[ 'http://www.aiim.org/pdfa/ns/id/', 'part', 'pdfaid' ],
+	[ 'http://www.aiim.org/pdfa/ns/id/', 'conformance', 'pdfaid' ],
+	[ 'http://www.aiim.org/pdfa/ns/id/', 'amd', 'pdfaid' ],
+	[ 'http://www.aiim.org/pdfa/ns/id/', 'rev', 'pdfaid' ],
+	[ 'http://www.aiim.org/pdfua/ns/id/', 'part', 'pdfuaid' ],
+];
+
+/**
  * Minimal, harmless empty-XMP-packet placeholder — used when nothing
  * allowlisted was found, or when the filtered result doesn't fit the
  * available space.
@@ -67,7 +80,7 @@ function filter_xmp_packet( string $xmp ) : string {
 			throw new \RuntimeException( 'XMP packets containing a DTD are not allowed.' );
 		}
 
-		$allowed_properties = Fields\xmp_properties();
+		$allowed_properties = array_merge( Fields\xmp_properties(), STRUCTURAL_PROPERTIES );
 
 		$kept_elements = [];
 		foreach ( iterator_to_array( $dom->getElementsByTagNameNS( RDF_NS, 'Description' ) ) as $description ) {

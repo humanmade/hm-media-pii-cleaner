@@ -35,6 +35,30 @@ class XmpFilterTest extends TestCase {
 		$this->assertStringContainsString( '>2026-07-22T10:00:00+03:00</xmp:CreateDate>', $filtered );
 	}
 
+	public function test_always_keeps_the_pdf_a_and_pdf_ua_identification() : void {
+		$xmp = str_replace(
+			'<rdf:Description rdf:about="">',
+			'<rdf:Description rdf:about="" pdfaid:part="1" pdfaid:conformance="A" pdfaid:amd="2" pdfaid:rev="2005">',
+			$this->packet( '<pdfuaid:part>1</pdfuaid:part><dc:creator>Private Person</dc:creator>', 'xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/"' )
+		);
+
+		foreach ( [ null, [] ] as $fields ) {
+			if ( null !== $fields ) {
+				\Brain\Monkey\Filters\expectApplied( \HM\MediaPiiCleaner\Fields\FILTER )->andReturn( $fields );
+			}
+			$filtered = XmpFilter\filter_xmp_packet( $xmp );
+
+			$this->assertStringContainsString( 'pdfaid:part="1"', $filtered );
+			$this->assertStringContainsString( 'pdfaid:conformance="A"', $filtered );
+			$this->assertStringContainsString( 'pdfaid:amd="2"', $filtered );
+			$this->assertStringContainsString( 'pdfaid:rev="2005"', $filtered );
+			$this->assertStringContainsString( '>1</pdfuaid:part>', $filtered );
+			$this->assertStringContainsString( 'xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"', $filtered );
+			$this->assertStringNotContainsString( 'Private Person', $filtered );
+			$this->assertSame( $filtered, XmpFilter\filter_xmp_packet( $filtered ) );
+		}
+	}
+
 	public function test_rebuilds_multilingual_rdf_container() : void {
 		$xmp = $this->packet(
 			'<dc:title><rdf:Alt>'
