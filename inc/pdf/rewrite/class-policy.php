@@ -8,6 +8,7 @@
 namespace HM\MediaPiiCleaner\Pdf\Rewrite;
 
 use HM\MediaPiiCleaner\Fields;
+use HM\MediaPiiCleaner\Images;
 use HM\MediaPiiCleaner\XmpFilter;
 use setasign\Fpdi\PdfParser\Type\PdfArray;
 use setasign\Fpdi\PdfParser\Type\PdfDictionary;
@@ -27,6 +28,7 @@ use setasign\Fpdi\PdfParser\Type\PdfType;
  * - /PieceInfo, /AA and /AF entries, wherever they are;
  * - JavaScript: the name tree, the open action and link, field or outline actions that run it;
  * - embedded files and media: the name tree, /Collection, every /EF entry, and file attachment, rich media, screen and movie annotations;
+ * - EXIF, XMP and IPTC segments in JPEG images, which are otherwise copied as stored;
  * - the /XFA entry of the AcroForm;
  * - author names and dates on markup annotations, and the /I info of article threads.
  *
@@ -74,6 +76,13 @@ final class Policy {
 	 * @var array<int, array<string, PdfType|null>>
 	 */
 	private array $keys = [];
+
+	/**
+	 * Functions that clean the bytes of a stream, by source number.
+	 *
+	 * @var array<int, callable>
+	 */
+	private array $streams = [];
 
 	/**
 	 * What each object is, from where it was first found: catalog, names, acroform, threads, thread, annots or annot. An object that is none of these has no entry.
@@ -134,6 +143,7 @@ final class Policy {
 		$overrides = [
 			'objects' => $this->objects,
 			'keys'    => $this->keys,
+			'streams' => $this->streams,
 			'trailer' => [ 'Info' => $this->clean_info( $trailer['Info'] ?? null ) ],
 		];
 		if ( $this->declares_pdfa_1( $trailer['Root']->value ) ) {
@@ -171,9 +181,29 @@ final class Policy {
 			return;
 		}
 
+		if ( $this->document->is_jpeg_image( $value ) ) {
+			$this->streams[ $number ] = [ $this, 'strip_jpeg' ];
+		}
+
 		$clean = $this->clean_dictionary( $value->value, $role );
 		if ( $clean !== $value->value ) {
 			$this->keys[ $number ] = $this->changed_entries( $value->value, $clean );
+		}
+	}
+
+	/**
+	 * Remove EXIF, XMP and IPTC segments from a JPEG image, without re-encoding it.
+	 *
+	 * A JPEG that can't be walked is returned as it is, and the verifier then flags the file.
+	 *
+	 * @param string $jpeg JPEG file bytes.
+	 * @return string
+	 */
+	public function strip_jpeg( string $jpeg ) : string {
+		try {
+			return Images\strip_jpeg_metadata( $jpeg )['data'];
+		} catch ( \RuntimeException $error ) {
+			return $jpeg;
 		}
 	}
 

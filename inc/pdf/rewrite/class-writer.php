@@ -38,6 +38,9 @@ use setasign\Fpdi\PdfParser\Type\PdfType;
  * - `keys`: source object number => [ key => PdfType|null ]. It sets or, with
  *   null, removes entries of that object's dictionary, or of a stream's
  *   dictionary. Keys are written as the reader holds them (names escaped).
+ * - `streams`: source object number => callable( string $bytes ) : string. It
+ *   changes the stored bytes of that stream as it is copied, with the filters
+ *   as they are. The dictionary's /Length is set from the result.
  * - `trailer`: key => PdfType|null. It sets or removes `Root` or `Info`. A
  *   reference is followed; any other value is written as a new object.
  * - `classic`: true to write every object in the file under a classic
@@ -83,6 +86,13 @@ final class Writer {
 	 * @var bool
 	 */
 	private bool $classic;
+
+	/**
+	 * Functions that change the stored bytes of a stream, by source number.
+	 *
+	 * @var array<int, callable>
+	 */
+	private array $stream_changes;
 
 	/**
 	 * Trailer entry overrides.
@@ -157,7 +167,7 @@ final class Writer {
 	 * @throws Exception When the document is encrypted, has no Root, or can't be read.
 	 */
 	public static function write( Document $document, array $overrides = [] ) : string {
-		$unknown = array_diff( array_keys( $overrides ), [ 'objects', 'keys', 'trailer', 'classic' ] );
+		$unknown = array_diff( array_keys( $overrides ), [ 'objects', 'keys', 'streams', 'trailer', 'classic' ] );
 		if ( $unknown ) {
 			throw new \InvalidArgumentException( 'Unknown PDF rewrite override: ' . implode( ', ', $unknown ) );
 		}
@@ -181,6 +191,7 @@ final class Writer {
 		$this->document          = $document;
 		$this->replacements      = $overrides['objects'] ?? [];
 		$this->key_overrides     = $overrides['keys'] ?? [];
+		$this->stream_changes    = $overrides['streams'] ?? [];
 		$this->trailer_overrides = $overrides['trailer'] ?? [];
 		$this->classic           = ! empty( $overrides['classic'] ) || version_compare( $document->get_version(), self::MIN_VERSION, '<' );
 	}
@@ -238,7 +249,7 @@ final class Writer {
 		}
 
 		if ( $value instanceof PdfStream ) {
-			$this->write_stream( $number, $value, $this->with_key_overrides( $key, $value->value ) );
+			$this->write_stream( $number, $value, $this->with_key_overrides( $key, $value->value ), $key );
 
 			return;
 		}
@@ -293,9 +304,10 @@ final class Writer {
 	 * @param int           $number     New object number.
 	 * @param PdfStream     $stream     Stream whose body is copied.
 	 * @param PdfDictionary $dictionary Dictionary to write, before /Length is set.
+	 * @param int|string    $key        Source object number, or the key of an added object.
 	 * @throws Exception When the stream is a cross-reference or object stream, or can't be read.
 	 */
-	private function write_stream( int $number, PdfStream $stream, PdfDictionary $dictionary ) : void {
+	private function write_stream( int $number, PdfStream $stream, PdfDictionary $dictionary, int|string $key ) : void {
 		$entries = $dictionary->value;
 		$type    = Document::name_of( $this->document->resolve( $entries['Type'] ?? null ) );
 		if ( 'XRef' === $type || 'ObjStm' === $type ) {
@@ -303,6 +315,9 @@ final class Writer {
 		}
 
 		$bytes = $this->document->raw_stream( $stream );
+		if ( isset( $this->stream_changes[ $key ] ) ) {
+			$bytes = ( $this->stream_changes[ $key ] )( $bytes );
+		}
 
 		if ( $this->should_compress( $entries, $bytes ) ) {
 			$compressed = gzcompress( $bytes );

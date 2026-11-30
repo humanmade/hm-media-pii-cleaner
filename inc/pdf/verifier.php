@@ -11,6 +11,7 @@
 namespace HM\MediaPiiCleaner\Pdf;
 
 use HM\MediaPiiCleaner\Fields;
+use HM\MediaPiiCleaner\Images;
 use HM\MediaPiiCleaner\Pdf\Rewrite\Document;
 use HM\MediaPiiCleaner\Pdf\Rewrite\Exception;
 use HM\MediaPiiCleaner\XmpFilter;
@@ -87,6 +88,10 @@ function verify_document( Document $document ) : ?string {
 			return 'Output has an XMP stream that is not in its filtered form.';
 		}
 
+		if ( $value instanceof PdfStream && $document->is_jpeg_image( $value ) && ! is_stripped_jpeg( $document->raw_stream( $value ) ) ) {
+			return 'Output has a JPEG image that still has EXIF, XMP or IPTC metadata, or can\'t be checked.';
+		}
+
 		foreach ( Document::descendants( $value ) as $inner ) {
 			if ( ! $inner instanceof PdfDictionary ) {
 				continue;
@@ -106,6 +111,20 @@ function verify_document( Document $document ) : ?string {
 	}
 
 	return null;
+}
+
+/**
+ * Whether a JPEG is unchanged by the metadata stripper, so it has nothing left to remove.
+ *
+ * @param string $jpeg JPEG file bytes.
+ * @return bool
+ */
+function is_stripped_jpeg( string $jpeg ) : bool {
+	try {
+		return Images\strip_jpeg_metadata( $jpeg )['data'] === $jpeg;
+	} catch ( \RuntimeException $e ) {
+		return false;
+	}
 }
 
 /**

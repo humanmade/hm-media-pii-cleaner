@@ -56,6 +56,7 @@ What it removes:
 - Document properties in `/Info` that aren't allowed, and the whole dictionary when nothing is left. The `/ID` is replaced.
 - Personal data in XMP packets, wherever they are in the file. XMP is filtered with the same allowlist as images.
 - JavaScript, including actions that run a script from a link, form field or bookmark. The link, field or bookmark stays.
+- EXIF, XMP and IPTC data inside JPEG images that the PDF contains (images stored with only the `DCTDecode` filter). The image data isn't decoded or re-encoded.
 - Embedded files and media: attachments, `/EF` entries, and file attachment, rich media, screen and movie annotations.
 - `/PieceInfo` and `/AA` entries, the `/XFA` form, and the author name and date of markup annotations such as comments and highlights. Field names are not touched.
 

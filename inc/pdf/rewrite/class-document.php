@@ -350,6 +350,25 @@ final class Document {
 	}
 
 	/**
+	 * Whether a stream is an image whose only filter is DCTDecode, so its bytes are a JPEG file.
+	 *
+	 * @param PdfStream $stream Stream.
+	 * @return bool
+	 * @throws Exception When a reference in its dictionary can't be read.
+	 */
+	public function is_jpeg_image( PdfStream $stream ) : bool {
+		$entries = $stream->value->value;
+		if ( 'Image' !== self::name_of( $this->resolve( $entries['Subtype'] ?? null ) ) ) {
+			return false;
+		}
+
+		$filters = $this->resolve( $entries['Filter'] ?? null );
+		$filters = $filters instanceof PdfArray ? array_values( $filters->value ) : [ $filters ];
+
+		return 1 === count( $filters ) && 'DCTDecode' === self::name_of( $this->resolve( $filters[0] ) );
+	}
+
+	/**
 	 * The stored bytes of a stream, filters still applied.
 	 *
 	 * A stream from get() is read from the file, and its /Length must match the

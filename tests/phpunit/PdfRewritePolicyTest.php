@@ -264,6 +264,78 @@ class PdfRewritePolicyTest extends PdfRewriteTestCase {
 		$this->assertStringContainsString( 'JavaScript', $result['reason'] );
 	}
 
+	/**
+	 * A real 8x8 JPEG with an EXIF segment and a comment holding markers, and an ICC profile segment.
+	 */
+	private function jpeg_with_exif() : string {
+		if ( ! function_exists( 'imagejpeg' ) ) {
+			$this->markTestSkipped( 'GD is needed to make a JPEG.' );
+		}
+
+		$image = imagecreatetruecolor( 8, 8 );
+		ob_start();
+		imagejpeg( $image );
+		$jpeg = (string) ob_get_clean();
+
+		$segment = static fn( string $marker, string $payload ) : string => "\xFF" . $marker . pack( 'n', strlen( $payload ) + 2 ) . $payload;
+		$exif    = "Exif\x00\x00MM\x00*\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00PIIMARK-EXIF-Q7X";
+
+		// Directly after the SOI, ahead of the JFIF segment GD writes.
+		return substr( $jpeg, 0, 2 )
+			. $segment( "\xE1", $exif )
+			. $segment( "\xE2", "ICC_PROFILE\x00\x01\x01KEPT-ICC" )
+			. $segment( "\xFE", 'PIIMARK-COMMENT-Q7X' )
+			. substr( $jpeg, 2 );
+	}
+
+	private function image_pdf( string $image_bytes, string $filter = '/Filter /DCTDecode' ) : string {
+		$objects    = $this->page_objects();
+		$objects[3] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Im 6 0 R >> >> >>';
+		$objects[6] = $this->stream_body( '/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 ' . $filter, $image_bytes );
+
+		return $this->classic_pdf( $objects );
+	}
+
+	public function test_jpeg_images_lose_their_exif_and_comments_but_keep_their_other_segments() : void {
+		$jpeg   = $this->jpeg_with_exif();
+		$source = $this->image_pdf( $jpeg );
+		$out    = $this->clean( $source );
+		$all    = $this->everything_in( $out );
+
+		$this->assertStringContainsString( 'PIIMARK-EXIF-Q7X', $source );
+		$this->assertStringNotContainsString( 'PIIMARK-EXIF-Q7X', $all );
+		$this->assertStringNotContainsString( 'PIIMARK-COMMENT-Q7X', $all );
+		$this->assertStringContainsString( 'KEPT-ICC', $all );
+		$this->assertStringContainsString( "JFIF\x00", $all );
+		$this->assert_qpdf_clean( $out );
+		$this->assert_verified( $source, $out );
+	}
+
+	public function test_a_jpeg_with_another_filter_in_front_is_copied_as_stored() : void {
+		$out = $this->clean( $this->image_pdf( $this->jpeg_with_exif(), '/Filter [/ASCIIHexDecode /DCTDecode]' ) );
+
+		$this->assertStringContainsString( 'PIIMARK-EXIF-Q7X', $this->everything_in( $out ) );
+	}
+
+	public function test_a_dct_image_that_is_not_a_readable_jpeg_fails_verification() : void {
+		$source = $this->image_pdf( 'not a jpeg PIIMARK-RAW-Q7X' );
+		$out    = $this->clean( $source );
+
+		$this->assertStringContainsString( 'PIIMARK-RAW-Q7X', $this->everything_in( $out ) );
+		$result = Pdf\verify( Pdf\count_pages( Document::open( $this->temp_file( $source ) ) ), $out );
+
+		$this->assertFalse( $result['ok'] );
+		$this->assertStringContainsString( 'JPEG', $result['reason'] );
+	}
+
+	public function test_the_verifier_rejects_a_jpeg_that_still_has_exif() : void {
+		$source = $this->image_pdf( $this->jpeg_with_exif() );
+		$result = Pdf\verify( Pdf\count_pages( Document::open( $this->temp_file( $source ) ) ), $source );
+
+		$this->assertFalse( $result['ok'] );
+		$this->assertStringContainsString( 'JPEG', $result['reason'] );
+	}
+
 	public function test_a_pdfa_1_file_stays_classic_and_keeps_its_version() : void {
 		$path   = dirname( __DIR__ ) . '/corpus/fixtures/third-party/verapdf/pdfa1a-6-8-2-2-t01-pass-a.pdf';
 		$source = (string) file_get_contents( $path );
