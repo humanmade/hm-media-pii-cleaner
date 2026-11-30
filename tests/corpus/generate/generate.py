@@ -54,6 +54,14 @@ MARKERS = {
     'xmp_producer': 'PIIMARK-XMPPRODUCER-Q7X',
     'xmp_document_id': 'PIIMARK-XMPDOCID-Q7X',
 }
+OFFICE_MARKERS = {
+    'author_email': 'PIIMARK-AUTHOREMAIL-Q7X',
+    'author_email_name': 'PIIMARK-AUTHOREMAILNAME-Q7X',
+    'company': 'PIIMARK-COMPANY-Q7X',
+    'last_modified_by': 'PIIMARK-LASTMODBY-Q7X',
+    'xmp_owner': 'PIIMARK-XMPOWNER-Q7X',
+    'caption_writer': 'PIIMARK-CAPTIONWRITER-Q7X',
+}
 IMAGE_MARKERS = {
     'image_creator': 'PIIMARK-IMGXMPCREATOR-Q7X',
     'image_tool': 'PIIMARK-IMGXMPTOOL-Q7X',
@@ -62,7 +70,7 @@ MSIP_KEY = 'MSIP_Label_00000000-0000-0000-0000-000000000000_SiteId'
 CREATION_DATE = "D:20240102030405+00'00'"
 
 
-def xmp_packet(creator, tool, producer, document_id):
+def xmp_packet(creator, tool, producer, document_id, extra=''):
     """Build an XMP packet with personal properties and the allowed title."""
     padding = (' ' * 99 + '\n') * 6
     return (
@@ -78,6 +86,7 @@ def xmp_packet(creator, tool, producer, document_id):
         f'<xmp:CreatorTool>{tool}</xmp:CreatorTool>\n'
         f'<pdf:Producer>{producer}</pdf:Producer>\n'
         f'<xmpMM:DocumentID>uuid:{document_id}</xmpMM:DocumentID>\n'
+        f'{extra}'
         '</rdf:Description>\n'
         '</rdf:RDF>\n'
         '</x:xmpmeta>\n'
@@ -134,7 +143,7 @@ def page_text(label):
     return f'BT /F1 18 Tf 72 720 Td ({label}) Tj ET\n'.encode()
 
 
-def build_base(pages=1, xmp_compressed=False, title=TITLE, content=None):
+def build_base(pages=1, xmp_compressed=False, title=TITLE, content=None, extra_info=(), extra_xmp=''):
     """A small PDF with personal metadata in /Info and the document XMP."""
     pdf = Pdf.new()
     font = pdf.make_indirect(Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
@@ -143,8 +152,9 @@ def build_base(pages=1, xmp_compressed=False, title=TITLE, content=None):
         body = content(number) if content else page_text(body_text(number))
         page.Contents = pdf.make_indirect(flate_stream(pdf, body))
         page.Resources = Dictionary(Font=Dictionary(F1=font))
-    pdf.docinfo = pdf.make_indirect(Dictionary({f'/{key}': String(value) for key, value in info_entries(title)}))
-    pdf.Root.Metadata = xmp_stream(pdf, document_xmp(), xmp_compressed)
+    pdf.docinfo = pdf.make_indirect(Dictionary({f'/{key}': String(value) for key, value in [*info_entries(title), *extra_info]}))
+    packet = xmp_packet(MARKERS['xmp_creator'], MARKERS['xmp_tool'], MARKERS['xmp_producer'], MARKERS['xmp_document_id'], extra_xmp)
+    pdf.Root.Metadata = xmp_stream(pdf, packet, xmp_compressed)
     return pdf
 
 
@@ -556,6 +566,89 @@ def make_leftover_files(directory):
     raw.write(directory / 'bytes-after-endstream.pdf')
 
 
+def make_exiftool_files(directory):
+    """Test-only files exiftool can't read as they are, each holding a marker.
+
+    A reader that stopped at a warning, or at nothing, would take them for clean files. qpdf
+    reads them all, so the QDF view shows what exiftool misses.
+    """
+    clean_info = f'<< /Title ({TITLE}) >>'
+
+    # Cross-reference entries of 19 bytes (a single line feed), which exiftool rejects.
+    raw = RawFile('1.4')
+    raw.add_page_tree()
+    raw.add(5, f'<< /Title ({TITLE}) /Author ({MARKERS["author"]}) >>')
+    table = raw.buffer.tell()
+    rows = '0 1\n0000000000 65535 f\n' + ''.join(f'{number} 1\n{raw.offsets[number]:010d} 00000 n\n' for number in range(1, 6))
+    raw.buffer.write(f'xref\n{rows}trailer\n<< /Size 6 /Root 1 0 R /Info 5 0 R >>\nstartxref\n{table}\n%%EOF\n'.encode())
+    raw.write(directory / 'exiftool-short-xref.pdf')
+
+    def with_xmp(name, dictionary, data):
+        raw = RawFile('1.4')
+        raw.add_page_tree('<< /Type /Catalog /Pages 2 0 R /Metadata 6 0 R >>')
+        raw.add(5, clean_info)
+        raw.add(6, dictionary, data)
+        raw.xref_table(range(1, 7), 7)
+        raw.write(directory / name)
+
+    packet = creator_xmp()
+
+    # XMP behind a filter exiftool doesn't support.
+    runs = b''.join(bytes([len(packet[at:at + 128]) - 1]) + packet[at:at + 128] for at in range(0, len(packet), 128)) + b'\x80'
+    with_xmp('exiftool-runlength-xmp.pdf', '<< /Type /Metadata /Subtype /XML /Filter /RunLengthDecode /Length LEN >>', runs)
+
+    # XMP with a PNG predictor whose rows use the Sub filter, which exiftool doesn't undo.
+    columns = 32
+    padded = packet + b' ' * (-len(packet) % columns)
+    rows = b''
+    for at in range(0, len(padded), columns):
+        row = padded[at:at + columns]
+        rows += b'\x01' + bytes([row[0]]) + bytes((row[index] - row[index - 1]) % 256 for index in range(1, columns))
+    with_xmp(
+        'exiftool-predictor-xmp.pdf',
+        f'<< /Type /Metadata /Subtype /XML /Filter /FlateDecode /DecodeParms << /Predictor 15 /Columns {columns} >> /Length LEN >>',
+        flate(rows),
+    )
+
+    # More than 100 KB of uncompressed XMP.
+    with_xmp('exiftool-large-xmp.pdf', '<< /Type /Metadata /Subtype /XML /Length LEN >>', packet + b' ' * 120000)
+
+
+def make_structure_files(directory, tmp):
+    """Test-only files with a marker in a dictionary that structure checks have to accept as-is."""
+    clean_info = f'<< /Title ({TITLE}) >>'
+    marker = f'({MARKERS["author"]})'
+
+    def object_stream_file(name, stream_entries='', xref_entries=''):
+        raw = RawFile()
+        header = '7 0 '
+        raw.add_page_tree()
+        raw.add(6, f'<< /Type /ObjStm /N 1 /First {len(header)} {stream_entries} /Filter /FlateDecode /Length LEN >>', flate((header + clean_info).encode()))
+        table = raw.buffer.tell()
+        entries = [(0, 0, 255)] + [(1, raw.offsets[number], 0) for number in range(1, 5)]
+        entries += [(0, 0, 0), (1, raw.offsets[6], 0), (2, 6, 0), (1, table, 0)]
+        raw.xref_stream(8, entries, 9, [(0, 9)], xref_entries)
+        raw.write(directory / name)
+
+    object_stream_file('objstm-dict-string.pdf', stream_entries=f'/PieceInfo {marker}')
+    object_stream_file('xref-stream-dict-string.pdf', xref_entries=f'/PieceInfo {marker}')
+
+    # A linearized file whose /H points at the catalog, an ordinary object, instead of the hint stream.
+    base = tmp / 'hint-base.pdf'
+    save(build_base(), base)
+    linearized = tmp / 'hint-linearized.pdf'
+    qpdf_convert(base, linearized, '--linearize')
+    data = linearized.read_bytes()
+    hint = re.search(rb'/H \[\s*(\d+)\s+\d+\s*\]', data)
+    catalog = re.search(rb'(?:^|\n)(\d+ 0 obj)\s*<<[^>]*?/Type /Catalog', data)
+    width = len(hint.group(1))
+    target = b'%0*d' % (width, catalog.start(1))
+    if len(target) != width:
+        raise SystemExit('linearization-hint-not-stream.pdf: the catalog offset does not fit in /H')
+    data = data[:hint.start(1)] + target + data[hint.end(1):]
+    (directory / 'linearization-hint-not-stream.pdf').write_bytes(data)
+
+
 def image_xobject(pdf, compressed_xmp):
     packet = xmp_packet(
         IMAGE_MARKERS['image_creator'], IMAGE_MARKERS['image_tool'], IMAGE_MARKERS['image_tool'], IMAGE_MARKERS['image_tool']
@@ -737,6 +830,22 @@ def make_multipage_labels(path):
     save(pdf, path)
 
 
+def make_office_metadata(path):
+    """Personal fields that office and imaging tools write, beyond the standard ones."""
+    marks = OFFICE_MARKERS
+    extra_info = [
+        ('_AuthorEmail', marks['author_email']),
+        ('_AuthorEmailDisplayName', marks['author_email_name']),
+        ('Company', marks['company']),
+        ('LastModifiedBy', marks['last_modified_by']),
+    ]
+    extra_xmp = (
+        f'<xmpRights:Owner xmlns:xmpRights="http://ns.adobe.com/xap/1.0/rights/"><rdf:Bag><rdf:li>{marks["xmp_owner"]}</rdf:li></rdf:Bag></xmpRights:Owner>\n'
+        f'<photoshop:CaptionWriter xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">{marks["caption_writer"]}</photoshop:CaptionWriter>\n'
+    )
+    save(build_base(extra_info=extra_info, extra_xmp=extra_xmp), path)
+
+
 def make_pdf20(path):
     save(build_base(), path, force_version='2.0')
 
@@ -748,6 +857,7 @@ def has(raw, *needles):
 
 
 CHECKS = {
+    'office-metadata.pdf': lambda raw, qdf: has(raw, b'/_AuthorEmail', b'/LastModifiedBy', b'xmpRights:Owner', b'photoshop:CaptionWriter'),
     'classic-xref.pdf': lambda raw, qdf: has(raw, b'\nxref\n') and b'/Type /XRef' not in raw and b'/ObjStm' not in raw and b'/Filter' not in metadata_dict(raw),
     'xmp-compressed.pdf': lambda raw, qdf: b'/Subtype /XML' in raw and b'/FlateDecode' in metadata_dict(raw) and MARKERS['xmp_creator'].encode() not in raw,
     'object-streams.pdf': lambda raw, qdf: has(raw, b'/Type /ObjStm', b'/Type /XRef') and b'\nxref\n' not in raw,
@@ -781,6 +891,7 @@ PAGES = {'multipage-labels.pdf': 20, 'outlines.pdf': 3, 'links.pdf': 2}
 
 FEATURES = {
     'classic-xref.pdf': [],
+    'office-metadata.pdf': [],
     'xmp-compressed.pdf': ['compressed_xmp'],
     'object-streams.pdf': ['object_streams'],
     'hybrid-xref.pdf': ['hybrid', 'object_streams'],
@@ -808,6 +919,7 @@ FEATURES = {
 def build_all(tmp):
     builders = {
         'classic-xref.pdf': lambda p: make_classic_xref(p),
+        'office-metadata.pdf': lambda p: make_office_metadata(p),
         'xmp-compressed.pdf': lambda p: make_xmp_compressed(p),
         'object-streams.pdf': lambda p: make_object_streams(p, tmp),
         'hybrid-xref.pdf': lambda p: make_hybrid(p),
@@ -875,6 +987,11 @@ def verify(name, markers):
     return present
 
 
+def expected_markers(name):
+    extra = IMAGE_MARKERS if name.startswith('image-xmp') else OFFICE_MARKERS if name == 'office-metadata.pdf' else {}
+    return list(MARKERS.values()) + list(extra.values())
+
+
 def update_manifest(names, markers_by_name):
     existing = json.loads(MANIFEST.read_text()) if MANIFEST.exists() else []
     recorded = {entry['file']: entry for entry in existing}
@@ -902,13 +1019,14 @@ def main():
     make_superseded_leak(HARNESS / 'superseded-revision-leak.pdf')
     make_personal_fields(HARNESS / 'personal-fields.pdf')
     make_leftover_files(HARNESS)
+    make_exiftool_files(HARNESS)
     with tempfile.TemporaryDirectory() as directory:
         make_revision_files(HARNESS, Path(directory))
+        make_structure_files(HARNESS, Path(directory))
         names = build_all(Path(directory))
     markers_by_name = {}
     for name in names:
-        expected = list(MARKERS.values()) + (list(IMAGE_MARKERS.values()) if name.startswith('image-xmp') else [])
-        markers_by_name[name] = verify(name, expected)
+        markers_by_name[name] = verify(name, expected_markers(name))
         print(f'{name}: {(OUT / name).stat().st_size} bytes, {len(markers_by_name[name])} markers')
     update_manifest(names, markers_by_name)
     leak = (HARNESS / 'superseded-revision-leak.pdf').read_bytes()

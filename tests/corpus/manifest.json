@@ -453,6 +453,37 @@
         }
     },
     {
+        "file": "generated/office-metadata.pdf",
+        "features": [],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X",
+            "PIIMARK-AUTHOREMAIL-Q7X",
+            "PIIMARK-AUTHOREMAILNAME-Q7X",
+            "PIIMARK-COMPANY-Q7X",
+            "PIIMARK-LASTMODBY-Q7X",
+            "PIIMARK-XMPOWNER-Q7X",
+            "PIIMARK-CAPTIONWRITER-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "title": true
+            }
+        }
+    },
+    {
         "file": "generated/outlines.pdf",
         "features": [
             "outlines"
