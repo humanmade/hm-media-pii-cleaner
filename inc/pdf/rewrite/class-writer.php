@@ -25,9 +25,10 @@ use setasign\Fpdi\PdfParser\Type\PdfType;
  * It walks from the trailer's /Root and /Info and copies what it reaches, so
  * superseded revisions, unreferenced objects and linearization data are left
  * behind. Objects are renumbered from 1 in the order they are found. Streams
- * keep their stored bytes and filters, with /Length corrected. Objects that
- * aren't streams go into compressed object streams, and a cross-reference
- * stream locates everything.
+ * keep their stored bytes and filters, with /Length corrected, except that a
+ * stream with no filter is Flate-compressed unless it is an image or XMP
+ * metadata. Objects that aren't streams go into compressed object streams,
+ * and a cross-reference stream locates everything.
  *
  * The overrides change what is copied. They have three optional parts:
  *
@@ -278,11 +279,39 @@ final class Writer {
 
 		$bytes = $this->document->raw_stream( $stream );
 
+		if ( $this->should_compress( $entries, $bytes ) ) {
+			$compressed = gzcompress( $bytes );
+			if ( false !== $compressed && strlen( $compressed ) < strlen( $bytes ) ) {
+				$bytes             = $compressed;
+				$entries['Filter'] = PdfName::create( 'FlateDecode' );
+			}
+		}
+
 		unset( $entries['Length'] );
 		$entries['Length'] = PdfNumeric::create( strlen( $bytes ) );
 
 		$this->entries[ $number ] = [ 1, strlen( $this->output ), 0 ];
 		$this->output            .= "$number 0 obj\n" . $this->encode( PdfDictionary::create( $entries ) ) . "\nstream\n" . $bytes . "\nendstream\nendobj\n";
+	}
+
+	/**
+	 * Whether a stream with no filter should be Flate-compressed.
+	 *
+	 * Images, XMP metadata and streams whose data lives outside the file are left alone.
+	 *
+	 * @param array  $entries Stream dictionary entries.
+	 * @param string $bytes   Stored bytes.
+	 * @return bool
+	 */
+	private function should_compress( array $entries, string $bytes ) : bool {
+		if ( '' === $bytes || isset( $entries['Filter'] ) || isset( $entries['DecodeParms'] ) || isset( $entries['F'] ) ) {
+			return false;
+		}
+
+		$type    = Document::name_of( $this->document->resolve( $entries['Type'] ?? null ) );
+		$subtype = Document::name_of( $this->document->resolve( $entries['Subtype'] ?? null ) );
+
+		return 'Metadata' !== $type && 'Image' !== $subtype;
 	}
 
 	/**

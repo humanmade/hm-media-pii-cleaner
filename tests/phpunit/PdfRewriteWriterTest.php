@@ -183,6 +183,44 @@ class PdfRewriteWriterTest extends PdfRewriteTestCase {
 		$this->assertInstanceOf( PdfArray::class, $this->marked_stream( $out, 'Lzw' )[0]['DecodeParms'] );
 	}
 
+	public function test_unfiltered_streams_are_flate_compressed() : void {
+		$text       = str_repeat( 'BT /F1 12 Tf 20 100 Td (Hello rewrite) Tj ET ', 200 );
+		$objects    = $this->page_objects();
+		$objects[4] = $this->stream_body( '/Marker /Content', $text );
+		$source     = $this->classic_pdf( $objects );
+
+		$out    = $this->rewrite( $source );
+		$stream = $this->marked_stream( $out, 'Content' );
+
+		$this->assertSame( 'FlateDecode', $stream[0]['Filter']->value );
+		$this->assertSame( $text, gzuncompress( $stream[1] ) );
+		$this->assertLessThan( strlen( $source ) / 3, strlen( $out ) );
+		$this->assert_qpdf_clean( $out );
+		$this->assertStringContainsString( 'Hello rewrite', $this->pdf_text( $out ) );
+	}
+
+	public function test_images_metadata_and_incompressible_streams_stay_as_they_are() : void {
+		$pixels = str_repeat( "\x00\x01\x02\x03", 500 );
+		$xmp    = '<?xpacket begin="" id="w"?><x:xmpmeta xmlns:x="adobe:ns:meta/">' . str_repeat( ' ', 400 ) . '</x:xmpmeta><?xpacket end="w"?>';
+		$random = random_bytes( 8 );
+
+		$objects    = $this->page_objects();
+		$objects[1] = '<< /Type /Catalog /Pages 2 0 R /Metadata 8 0 R /Extras [6 0 R 7 0 R 9 0 R 10 0 R] >>';
+		$objects[6] = $this->stream_body( '/Marker /Pixels /Type /XObject /Subtype /Image /Width 2000 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8', $pixels );
+		$objects[7] = $this->stream_body( '/Marker /Random', $random );
+		$objects[8] = $this->stream_body( '/Type /Metadata /Subtype /XML /Marker /Xmp', $xmp );
+		$objects[9] = $this->stream_body( '/Marker /External /F (data.bin)', str_repeat( 'x', 500 ) );
+		$objects[10] = $this->stream_body( '/Marker /Empty', '' );
+
+		$out = $this->rewrite( $this->classic_pdf( $objects ) );
+
+		foreach ( [ 'Pixels' => $pixels, 'Random' => $random, 'Xmp' => $xmp, 'External' => str_repeat( 'x', 500 ), 'Empty' => '' ] as $marker => $bytes ) {
+			$stream = $this->marked_stream( $out, $marker );
+			$this->assertSame( $bytes, $stream[1], $marker );
+			$this->assertArrayNotHasKey( 'Filter', $stream[0], $marker );
+		}
+	}
+
 	public function test_the_id_is_fresh_on_every_write() : void {
 		$source = $this->classic_pdf( $this->page_objects(), [ 'trailer' => '/ID [<00112233445566778899aabbccddeeff> <00112233445566778899aabbccddeeff>]' ] );
 
