@@ -4,3 +4,7 @@ composer.lock
 .phpunit.cache/
 .phpunit.result.cache
 build/
+tests/corpus/report.md
+tests/corpus/report-extra.md
+tests/corpus/external/
+__pycache__/

@@ -1,0 +1,623 @@
+"""
+Generate the PDF corpus fixtures in tests/corpus/fixtures/generated/.
+
+Every fixture carries fake personal metadata built from fixed marker strings
+(PIIMARK-...-Q7X), so a leak in a sanitized file can be found byte-wise, plus
+an allowed title that must survive.
+
+Run from the repository root:
+
+    uv run --with pikepdf --with pyhanko --with pyhanko-certvalidator python -I tests/corpus/generate/generate.py
+
+Needs the `qpdf` command line tool. Output is equivalent from run to run, not
+byte-identical: the signed and encrypted fixtures contain fresh random values.
+The script also updates tests/corpus/manifest.json (file, features, markers),
+keeping each entry's recorded `expect` and any entry it doesn't generate.
+"""
+
+import datetime
+import io
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zlib
+from pathlib import Path
+
+import pikepdf
+from pikepdf import Array, Dictionary, Name, Pdf, String
+
+CORPUS = Path(__file__).resolve().parents[1]
+FIXTURES = CORPUS / 'fixtures'
+OUT = FIXTURES / 'generated'
+MANIFEST = CORPUS / 'manifest.json'
+
+TITLE = 'Test bed title'
+USER_PASSWORD = 'user-pass-Q7X'
+OWNER_PASSWORD = 'owner-pass-Q7X'
+
+MARKERS = {
+    'author': 'PIIMARK-AUTHOR-Q7X',
+    'creator': 'PIIMARK-CREATOR-Q7X',
+    'producer': 'PIIMARK-PRODUCER-Q7X',
+    'subject': 'PIIMARK-SUBJECT-Q7X',
+    'keywords': 'PIIMARK-KEYWORDS-Q7X',
+    'msip': 'PIIMARK-MSIP-Q7X',
+    'xmp_creator': 'PIIMARK-XMPCREATOR-Q7X',
+    'xmp_tool': 'PIIMARK-XMPTOOL-Q7X',
+    'xmp_producer': 'PIIMARK-XMPPRODUCER-Q7X',
+    'xmp_document_id': 'PIIMARK-XMPDOCID-Q7X',
+}
+IMAGE_MARKERS = {
+    'image_creator': 'PIIMARK-IMGXMPCREATOR-Q7X',
+    'image_tool': 'PIIMARK-IMGXMPTOOL-Q7X',
+}
+MSIP_KEY = 'MSIP_Label_00000000-0000-0000-0000-000000000000_SiteId'
+CREATION_DATE = "D:20240102030405+00'00'"
+
+
+def xmp_packet(creator, tool, producer, document_id):
+    """Build an XMP packet with personal properties and the allowed title."""
+    padding = (' ' * 99 + '\n') * 6
+    return (
+        '<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>\n'
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/">\n'
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n'
+        '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"'
+        ' xmlns:xmp="http://ns.adobe.com/xap/1.0/"'
+        ' xmlns:pdf="http://ns.adobe.com/pdf/1.3/"'
+        ' xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/">\n'
+        f'<dc:title><rdf:Alt><rdf:li xml:lang="x-default">{TITLE}</rdf:li></rdf:Alt></dc:title>\n'
+        f'<dc:creator><rdf:Seq><rdf:li>{creator}</rdf:li></rdf:Seq></dc:creator>\n'
+        f'<xmp:CreatorTool>{tool}</xmp:CreatorTool>\n'
+        f'<pdf:Producer>{producer}</pdf:Producer>\n'
+        f'<xmpMM:DocumentID>uuid:{document_id}</xmpMM:DocumentID>\n'
+        '</rdf:Description>\n'
+        '</rdf:RDF>\n'
+        '</x:xmpmeta>\n'
+        f'{padding}<?xpacket end="w"?>'
+    ).encode('utf-8')
+
+
+def document_xmp():
+    return xmp_packet(MARKERS['xmp_creator'], MARKERS['xmp_tool'], MARKERS['xmp_producer'], MARKERS['xmp_document_id'])
+
+
+def info_entries(title=TITLE):
+    """The /Info entries as (key, value) pairs: personal values plus the allowed title and date."""
+    return [
+        ('Title', title),
+        ('Author', MARKERS['author']),
+        ('Creator', MARKERS['creator']),
+        ('Producer', MARKERS['producer']),
+        ('Subject', MARKERS['subject']),
+        ('Keywords', MARKERS['keywords']),
+        ('CreationDate', CREATION_DATE),
+        (MSIP_KEY, MARKERS['msip']),
+    ]
+
+
+def flate(data):
+    return zlib.compress(data, 9)
+
+
+def flate_stream(pdf, data, **entries):
+    stream = pdf.make_stream(b'')
+    stream.write(flate(data), filter=Name.FlateDecode)
+    for key, value in entries.items():
+        stream[Name('/' + key)] = value
+    return stream
+
+
+def xmp_stream(pdf, packet, compressed=False):
+    stream = pdf.make_stream(b'')
+    if compressed:
+        stream.write(flate(packet), filter=Name.FlateDecode)
+    else:
+        stream.write(packet)
+    stream.Type = Name.Metadata
+    stream.Subtype = Name.XML
+    return pdf.make_indirect(stream)
+
+
+def page_text(label):
+    return f'BT /F1 18 Tf 72 720 Td ({label}) Tj ET\n'.encode()
+
+
+def build_base(pages=1, xmp_compressed=False, title=TITLE, content=None):
+    """A small PDF with personal metadata in /Info and the document XMP."""
+    pdf = Pdf.new()
+    font = pdf.make_indirect(Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+    for number in range(1, pages + 1):
+        page = pdf.add_blank_page(page_size=(612, 792))
+        body = content(number) if content else page_text(f'Test bed page {number}')
+        page.Contents = pdf.make_indirect(flate_stream(pdf, body))
+        page.Resources = Dictionary(Font=Dictionary(F1=font))
+    pdf.docinfo = pdf.make_indirect(Dictionary({f'/{key}': String(value) for key, value in info_entries(title)}))
+    pdf.Root.Metadata = xmp_stream(pdf, document_xmp(), xmp_compressed)
+    return pdf
+
+
+def save(pdf, path, **options):
+    options.setdefault('object_stream_mode', pikepdf.ObjectStreamMode.disable)
+    pdf.save(
+        path, static_id=True, compress_streams=False, recompress_flate=False,
+        stream_decode_level=pikepdf.StreamDecodeLevel.none, **options,
+    )
+
+
+def qpdf(*args, check=True):
+    result = subprocess.run(['qpdf', *args], capture_output=True)
+    if check and result.returncode != 0:
+        raise RuntimeError(f"qpdf {' '.join(args)} failed ({result.returncode}): {result.stderr.decode(errors='replace')}")
+    return result
+
+
+def qpdf_convert(source, target, *options):
+    qpdf('--static-id', '--compress-streams=n', '--stream-data=preserve', *options, str(source), str(target))
+
+
+def classic_bytes(pdf):
+    buffer = io.BytesIO()
+    save(pdf, buffer)
+    return buffer.getvalue()
+
+
+# --- Variants -----------------------------------------------------------------
+
+
+def make_classic_xref(path):
+    save(build_base(), path)
+
+
+def deflate_root_metadata(raw):
+    """Compress the document XMP stream in a classic-xref file and rebuild the xref table.
+
+    qpdf always writes the root metadata stream uncompressed, so the compressed
+    stream has to be put in after saving.
+    """
+    table = raw.rindex(b'\nxref\n') + 1
+    head, tail = raw[:table], raw[table:]
+    pattern = re.compile(rb'<< /Subtype /XML /Type /Metadata /Length \d+ >>\nstream\n(.*?)\nendstream', re.DOTALL)
+    match = pattern.search(head)
+    packed = flate(match.group(1))
+    replacement = b'<< /Filter /FlateDecode /Subtype /XML /Type /Metadata /Length %d >>\nstream\n%s\nendstream' % (len(packed), packed)
+    head = head[:match.start()] + replacement + head[match.end():]
+    offsets = [match.start() for match in re.finditer(rb'(?m)^\d+ 0 obj\n', head)]
+    size = int(re.search(rb'/Size (\d+)', tail).group(1))
+    if len(offsets) != size - 1:
+        raise RuntimeError('Unexpected object count while rebuilding the xref table.')
+    entries = b''.join(b'%010d 00000 n \n' % offset for offset in offsets)
+    trailer = tail[tail.index(b'trailer'):tail.index(b'startxref')]
+    return head + b'xref\n0 %d\n0000000000 65535 f \n' % size + entries + trailer + b'startxref\n%d\n%%%%EOF\n' % len(head)
+
+
+def make_xmp_compressed(path):
+    path.write_bytes(deflate_root_metadata(classic_bytes(build_base())))
+
+
+def make_object_streams(path, tmp):
+    base = tmp / 'object-streams-base.pdf'
+    save(build_base(), base)
+    qpdf_convert(base, path, '--object-streams=generate')
+
+
+def make_linearized(path, tmp):
+    base = tmp / 'linearized-base.pdf'
+    save(build_base(), base)
+    qpdf_convert(base, path, '--linearize')
+
+
+def make_hybrid(path):
+    """Classic xref table plus /XRefStm. The Info dictionary and font live in an object stream."""
+    info = '<< ' + ' '.join(
+        f'/{key} ({value})' for key, value in info_entries()
+    ) + ' >>'
+    font = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
+    header = f'6 0 7 {len(info) + 1} '
+    object_stream = (header + info + '\n' + font).encode()
+    content = flate(page_text('Test bed hybrid page'))
+    xmp = document_xmp()
+
+    buffer = io.BytesIO()
+    offsets = {}
+
+    def add(number, dictionary, stream=None):
+        offsets[number] = buffer.tell()
+        buffer.write(f'{number} 0 obj\n'.encode())
+        if stream is None:
+            buffer.write(dictionary.encode() + b'\nendobj\n')
+        else:
+            buffer.write(dictionary.replace('LEN', str(len(stream))).encode() + b'\nstream\n' + stream + b'\nendstream\nendobj\n')
+
+    buffer.write(b'%PDF-1.5\n%\xe2\xe3\xcf\xd3\n')
+    add(1, '<< /Type /Catalog /Pages 2 0 R /Metadata 8 0 R >>')
+    add(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>')
+    add(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 7 0 R >> >> >>')
+    add(4, '<< /Filter /FlateDecode /Length LEN >>', content)
+    add(5, f'<< /Type /ObjStm /N 2 /First {len(header)} /Filter /FlateDecode /Length LEN >>', flate(object_stream))
+    add(8, '<< /Type /Metadata /Subtype /XML /Length LEN >>', xmp)
+    # Objects 6 and 7 are in the object stream: free in the table, found through /XRefStm.
+    xref_stream = bytes([2, 0, 5, 0, 2, 0, 5, 1])
+    add(9, '<< /Type /XRef /Size 10 /W [1 2 1] /Index [6 2] /Length LEN >>', xref_stream)
+
+    table_offset = buffer.tell()
+    lines = ['xref', '0 6', '0000000000 65535 f ']
+    lines += [f'{offsets[number]:010d} 00000 n ' for number in range(1, 6)]
+    lines += ['8 2'] + [f'{offsets[number]:010d} 00000 n ' for number in (8, 9)]
+    buffer.write(('\n'.join(lines) + '\n').encode())
+    buffer.write(
+        f'trailer\n<< /Size 10 /Root 1 0 R /Info 6 0 R /XRefStm {offsets[9]} '
+        f'/ID [<00112233445566778899aabbccddeeff><00112233445566778899aabbccddeeff>] >>\n'
+        f'startxref\n{table_offset}\n%%EOF\n'.encode()
+    )
+    path.write_bytes(buffer.getvalue())
+
+
+def make_incremental(path):
+    """Revision 1 has marker metadata and an old title; an appended update changes /Title."""
+    raw = classic_bytes(build_base(title='Superseded title (first revision)'))
+    with Pdf.open(io.BytesIO(raw)) as pdf:
+        info_number = pdf.trailer.Info.objgen[0]
+        root_number = pdf.Root.objgen[0]
+        size = int(pdf.trailer.Size)
+        identifier = ''.join(bytes(part).hex() for part in pdf.trailer.ID[:1])
+    previous = int(re.findall(rb'startxref\s+(\d+)', raw)[-1])
+
+    update = io.BytesIO()
+    update.write(raw)
+    if not raw.endswith(b'\n'):
+        update.write(b'\n')
+    offset = update.tell()
+    info = '<< ' + ' '.join(f'/{key} ({value})' for key, value in info_entries()) + ' >>'
+    update.write(f'{info_number} 0 obj\n{info}\nendobj\n'.encode())
+    table = update.tell()
+    update.write(
+        f'xref\n{info_number} 1\n{offset:010d} 00000 n \n'
+        f'trailer\n<< /Size {size} /Root {root_number} 0 R /Info {info_number} 0 R /Prev {previous} '
+        f'/ID [<{identifier}><{identifier}>] >>\nstartxref\n{table}\n%%EOF\n'.encode()
+    )
+    path.write_bytes(update.getvalue())
+
+
+def image_xobject(pdf, compressed_xmp):
+    packet = xmp_packet(
+        IMAGE_MARKERS['image_creator'], IMAGE_MARKERS['image_tool'], IMAGE_MARKERS['image_tool'], IMAGE_MARKERS['image_tool']
+    )
+    pixel_data = bytes(value for y in range(4) for x in range(4) for value in (x * 60, y * 60, 128))
+    image = pdf.make_stream(b'')
+    image.write(flate(pixel_data), filter=Name.FlateDecode)
+    image.Type = Name.XObject
+    image.Subtype = Name.Image
+    image.Width = 4
+    image.Height = 4
+    image.ColorSpace = Name.DeviceRGB
+    image.BitsPerComponent = 8
+    image.Metadata = xmp_stream(pdf, packet, compressed_xmp)
+    return pdf.make_indirect(image)
+
+
+def make_image_xmp(path, compressed=False):
+    pdf = build_base()
+    page = pdf.pages[0]
+    page.Resources.XObject = Dictionary(Im0=image_xobject(pdf, compressed))
+    page.Contents = pdf.make_indirect(flate_stream(pdf, page_text('Test bed image page') + b'q 100 0 0 100 72 560 cm /Im0 Do Q\n'))
+    save(pdf, path)
+
+
+def make_outlines(path):
+    pdf = build_base(pages=3)
+    with pdf.open_outline() as outline:
+        third = pikepdf.OutlineItem('Section 1.1.1', 2)
+        second = pikepdf.OutlineItem('Section 1.1', 1)
+        second.children.append(third)
+        first = pikepdf.OutlineItem('Chapter 1', 0)
+        first.children.append(second)
+        outline.root.extend([first, pikepdf.OutlineItem('Chapter 2', 2)])
+    save(pdf, path)
+
+
+def make_links(path):
+    pdf = build_base(pages=2)
+    first, second = pdf.pages[0], pdf.pages[1]
+    uri = pdf.make_indirect(Dictionary(
+        Type=Name.Annot, Subtype=Name.Link, Rect=[72, 600, 272, 620], Border=[0, 0, 0],
+        A=Dictionary(S=Name.URI, URI=String('https://example.com/')),
+    ))
+    goto = pdf.make_indirect(Dictionary(
+        Type=Name.Annot, Subtype=Name.Link, Rect=[72, 560, 272, 580], Border=[0, 0, 0],
+        A=Dictionary(S=Name.GoTo, D=Array([second.obj, Name.Fit])),
+    ))
+    first.Annots = Array([uri, goto])
+    save(pdf, path)
+
+
+def make_forms(path):
+    pdf = build_base()
+    page = pdf.pages[0]
+    font = page.Resources.Font.F1
+    text_field = pdf.make_indirect(Dictionary(
+        Type=Name.Annot, Subtype=Name.Widget, FT=Name.Tx, T=String('name'), V=String('Test value'),
+        Rect=[72, 600, 272, 620], F=4, P=page.obj, DA=String('/F1 12 Tf 0 g'),
+    ))
+    checkbox = pdf.make_indirect(Dictionary(
+        Type=Name.Annot, Subtype=Name.Widget, FT=Name.Btn, T=String('agree'), V=Name.Off, AS=Name.Off,
+        Rect=[72, 560, 92, 580], F=4, P=page.obj,
+    ))
+    page.Annots = Array([text_field, checkbox])
+    pdf.Root.AcroForm = Dictionary(
+        Fields=Array([text_field, checkbox]), NeedAppearances=True,
+        DA=String('/F1 12 Tf 0 g'), DR=Dictionary(Font=Dictionary(F1=font)),
+    )
+    save(pdf, path)
+
+
+def make_tagged(path):
+    def content(number):
+        return (
+            b'/P <</MCID 0>> BDC BT /F1 18 Tf 72 720 Td (Tagged heading) Tj ET EMC\n'
+            b'/P <</MCID 1>> BDC BT /F1 12 Tf 72 690 Td (Tagged paragraph) Tj ET EMC\n'
+        )
+
+    pdf = build_base(content=content)
+    page = pdf.pages[0]
+    page.StructParents = 0
+    root = pdf.make_indirect(Dictionary(Type=Name.StructTreeRoot))
+    document = pdf.make_indirect(Dictionary(Type=Name.StructElem, S=Name.Document, P=root))
+    heading = pdf.make_indirect(Dictionary(Type=Name.StructElem, S=Name.H1, P=document, Pg=page.obj, K=0))
+    paragraph = pdf.make_indirect(Dictionary(Type=Name.StructElem, S=Name.P, P=document, Pg=page.obj, K=1))
+    document.K = Array([heading, paragraph])
+    root.K = document
+    root.ParentTree = Dictionary(Nums=Array([0, Array([heading, paragraph])]))
+    pdf.Root.StructTreeRoot = root
+    pdf.Root.MarkInfo = Dictionary(Marked=True)
+    pdf.Root.Lang = String('en-GB')
+    save(pdf, path)
+
+
+def make_embedded_file(path):
+    pdf = build_base()
+    pdf.attachments['attachment.txt'] = pikepdf.AttachedFileSpec(
+        pdf, b'Embedded file body for the test bed.\n', mime_type='text/plain', description='Test attachment'
+    )
+    save(pdf, path)
+
+
+def make_javascript(path):
+    pdf = build_base()
+    action = pdf.make_indirect(Dictionary(S=Name.JavaScript, JS=String("app.alert('Test bed');")))
+    pdf.Root.Names = Dictionary(JavaScript=Dictionary(Names=Array([String('init'), action])))
+    pdf.Root.OpenAction = action
+    save(pdf, path)
+
+
+def make_encrypted(path, tmp, user):
+    base = tmp / 'encrypted-base.pdf'
+    save(build_base(), base)
+    qpdf('--encrypt', user, OWNER_PASSWORD, '256', '--', str(base), str(path))
+
+
+def make_signed(path):
+    from asn1crypto import keys as asn1_keys, x509 as asn1_x509
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+    from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+    from pyhanko.sign import fields, signers
+    from pyhanko_certvalidator.registry import SimpleCertificateStore
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Test Bed Signer')])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=3650))
+        .sign(key, hashes.SHA256())
+    )
+    signer = signers.SimpleSigner(
+        signing_cert=asn1_x509.Certificate.load(certificate.public_bytes(serialization.Encoding.DER)),
+        signing_key=asn1_keys.PrivateKeyInfo.load(key.private_bytes(
+            serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        )),
+        cert_registry=SimpleCertificateStore(),
+    )
+    writer = IncrementalPdfFileWriter(io.BytesIO(classic_bytes(build_base())))
+    output = signers.PdfSigner(
+        signers.PdfSignatureMetadata(field_name='Signature1'),
+        signer=signer,
+        new_field_spec=fields.SigFieldSpec(sig_field_name='Signature1'),
+    ).sign_pdf(writer)
+    path.write_bytes(output.getvalue())
+
+
+def make_junk_header(path):
+    path.write_bytes(b'JUNK-BEFORE-HEADER 0123456789\r\n' + classic_bytes(build_base()))
+
+
+def make_trailing_garbage(path):
+    path.write_bytes(classic_bytes(build_base()) + b'\n' + b'TRAILING-GARBAGE ' * 64 + b'\n')
+
+
+def make_damaged_xref(path):
+    raw = classic_bytes(build_base())
+    damaged = re.sub(
+        rb'(\d{10}) (\d{5}) n ',
+        lambda match: b'%010d %s n ' % (int(match.group(1)) + 13, match.group(2)),
+        raw,
+    )
+    path.write_bytes(damaged)
+
+
+def make_multipage_labels(path):
+    pdf = build_base(pages=20)
+    pdf.Root.PageLabels = Dictionary(Nums=Array([
+        0, Dictionary(S=Name.r),
+        4, Dictionary(S=Name.D, St=1),
+        14, Dictionary(S=Name.D, P=String('A-'), St=1),
+    ]))
+    save(pdf, path)
+
+
+def make_pdf20(path):
+    save(build_base(), path, force_version='2.0')
+
+
+# --- Verification of the bytes each variant is meant to have --------------------
+
+def has(raw, *needles):
+    return all(needle in raw for needle in needles)
+
+
+CHECKS = {
+    'classic-xref.pdf': lambda raw, qdf: has(raw, b'\nxref\n') and b'/Type /XRef' not in raw and b'/ObjStm' not in raw and b'/Filter' not in metadata_dict(raw),
+    'xmp-compressed.pdf': lambda raw, qdf: b'/Subtype /XML' in raw and b'/FlateDecode' in metadata_dict(raw) and MARKERS['xmp_creator'].encode() not in raw,
+    'object-streams.pdf': lambda raw, qdf: has(raw, b'/Type /ObjStm', b'/Type /XRef') and b'\nxref\n' not in raw,
+    'hybrid-xref.pdf': lambda raw, qdf: has(raw, b'\nxref\n', b'/XRefStm', b'/Type /ObjStm'),
+    'linearized.pdf': lambda raw, qdf: b'/Linearized' in raw[:1024],
+    'incremental-update.pdf': lambda raw, qdf: raw.count(b'%%EOF') == 2 and raw.count(b'/Prev') == 1 and b'Superseded title' in raw,
+    'image-xmp.pdf': lambda raw, qdf: IMAGE_MARKERS['image_creator'].encode() in raw and b'/Subtype /Image' in raw,
+    'image-xmp-compressed.pdf': lambda raw, qdf: IMAGE_MARKERS['image_creator'].encode() not in raw and IMAGE_MARKERS['image_creator'].encode() in qdf.encode('latin-1'),
+    'outlines.pdf': lambda raw, qdf: has(qdf.encode('latin-1'), b'/Outlines', b'Section 1.1.1'),
+    'links.pdf': lambda raw, qdf: has(qdf.encode('latin-1'), b'/Subtype /Link', b'/S /URI', b'/S /GoTo'),
+    'forms.pdf': lambda raw, qdf: has(qdf.encode('latin-1'), b'/AcroForm', b'/FT /Tx', b'/FT /Btn'),
+    'tagged.pdf': lambda raw, qdf: has(qdf.encode('latin-1'), b'/StructTreeRoot', b'/MarkInfo', b'/Lang'),
+    'embedded-file.pdf': lambda raw, qdf: has(qdf.encode('latin-1'), b'/EmbeddedFiles', b'/EmbeddedFile'),
+    'javascript.pdf': lambda raw, qdf: has(qdf.encode('latin-1'), b'/JavaScript', b'/JS'),
+    'encrypted-owner.pdf': lambda raw, qdf: b'/Encrypt' in raw and b'/AESV3' in raw,
+    'encrypted-user.pdf': lambda raw, qdf: b'/Encrypt' in raw and b'/AESV3' in raw,
+    'signed.pdf': lambda raw, qdf: has(raw, b'/ByteRange', b'/Type /Sig') or has(raw, b'/ByteRange', b'/Sig'),
+    'junk-header.pdf': lambda raw, qdf: raw.startswith(b'JUNK') and raw.find(b'%PDF-') > 0,
+    'trailing-garbage.pdf': lambda raw, qdf: raw.rstrip().endswith(b'TRAILING-GARBAGE') and raw.count(b'%%EOF') == 1,
+    'damaged-xref.pdf': lambda raw, qdf: raw.startswith(b'%PDF-') and b'\nxref\n' in raw,
+    'multipage-labels.pdf': lambda raw, qdf: has(qdf.encode('latin-1'), b'/PageLabels') and qdf.count('/Type /Page\n') == 20,
+    'pdf20.pdf': lambda raw, qdf: raw.startswith(b'%PDF-2.0'),
+}
+
+def metadata_dict(raw):
+    match = re.search(rb'<<[^<>]*?/Type /Metadata[^<>]*?>>', raw)
+    return match.group(0) if match else b''
+
+
+FEATURES = {
+    'classic-xref.pdf': [],
+    'xmp-compressed.pdf': ['compressed_xmp'],
+    'object-streams.pdf': ['object_streams'],
+    'hybrid-xref.pdf': ['hybrid', 'object_streams'],
+    'linearized.pdf': ['linearized'],
+    'incremental-update.pdf': ['incremental'],
+    'image-xmp.pdf': ['per_object_xmp'],
+    'image-xmp-compressed.pdf': ['per_object_xmp', 'compressed_xmp'],
+    'outlines.pdf': ['outlines'],
+    'links.pdf': ['links'],
+    'forms.pdf': ['forms'],
+    'tagged.pdf': ['tagged'],
+    'embedded-file.pdf': ['embedded_file'],
+    'javascript.pdf': ['javascript'],
+    'encrypted-owner.pdf': ['encrypted'],
+    'encrypted-user.pdf': ['encrypted', 'encrypted_user'],
+    'signed.pdf': ['signed', 'incremental'],
+    'junk-header.pdf': ['junk_header'],
+    'trailing-garbage.pdf': ['trailing_garbage'],
+    'damaged-xref.pdf': ['damaged_xref'],
+    'multipage-labels.pdf': ['page_labels'],
+    'pdf20.pdf': ['pdf20'],
+}
+
+
+def build_all(tmp):
+    builders = {
+        'classic-xref.pdf': lambda p: make_classic_xref(p),
+        'xmp-compressed.pdf': lambda p: make_xmp_compressed(p),
+        'object-streams.pdf': lambda p: make_object_streams(p, tmp),
+        'hybrid-xref.pdf': lambda p: make_hybrid(p),
+        'linearized.pdf': lambda p: make_linearized(p, tmp),
+        'incremental-update.pdf': lambda p: make_incremental(p),
+        'image-xmp.pdf': lambda p: make_image_xmp(p),
+        'image-xmp-compressed.pdf': lambda p: make_image_xmp(p, compressed=True),
+        'outlines.pdf': lambda p: make_outlines(p),
+        'links.pdf': lambda p: make_links(p),
+        'forms.pdf': lambda p: make_forms(p),
+        'tagged.pdf': lambda p: make_tagged(p),
+        'embedded-file.pdf': lambda p: make_embedded_file(p),
+        'javascript.pdf': lambda p: make_javascript(p),
+        'encrypted-owner.pdf': lambda p: make_encrypted(p, tmp, ''),
+        'encrypted-user.pdf': lambda p: make_encrypted(p, tmp, USER_PASSWORD),
+        'signed.pdf': lambda p: make_signed(p),
+        'junk-header.pdf': lambda p: make_junk_header(p),
+        'trailing-garbage.pdf': lambda p: make_trailing_garbage(p),
+        'damaged-xref.pdf': lambda p: make_damaged_xref(p),
+        'multipage-labels.pdf': lambda p: make_multipage_labels(p),
+        'pdf20.pdf': lambda p: make_pdf20(p),
+    }
+    for name, build in builders.items():
+        build(OUT / name)
+    return list(builders)
+
+
+def decrypted_qdf(path, password=''):
+    result = qpdf('--qdf', '--object-streams=disable', '--decrypt', f'--password={password}', str(path), '-', check=False)
+    return result.stdout.decode('latin-1')
+
+
+def verify(name, markers):
+    path = OUT / name
+    raw = path.read_bytes()
+    if len(raw) > 50 * 1024:
+        raise SystemExit(f'{name}: {len(raw)} bytes, over the 50 KB budget')
+    qdf = decrypted_qdf(path, USER_PASSWORD if name == 'encrypted-user.pdf' else '')
+    if not CHECKS[name](raw, qdf):
+        raise SystemExit(f'{name}: the file does not have the structure this variant is meant to have')
+    present = [marker for marker in markers if marker in qdf or marker.encode() in raw]
+    # pyHanko rewrites /Producer and pdf:Producer when it signs, so the signed file keeps fewer markers.
+    if name != 'signed.pdf' and present != markers:
+        raise SystemExit(f'{name}: markers missing: {sorted(set(markers) - set(present))}')
+    if len(present) < 6:
+        raise SystemExit(f'{name}: only {len(present)} markers found')
+    if name == 'damaged-xref.pdf':
+        # The xref offsets must be wrong, so a reader has to rebuild the table.
+        if 'reconstruct' not in qpdf('--check', str(path), check=False).stderr.decode(errors='replace').lower():
+            raise SystemExit(f'{name}: qpdf did not need to reconstruct the xref table')
+    elif name != 'encrypted-user.pdf' and qpdf('--check', str(path), check=False).returncode not in (0, 3):
+        raise SystemExit(f'{name}: qpdf --check reports errors')
+    return present
+
+
+def update_manifest(names, markers_by_name):
+    existing = json.loads(MANIFEST.read_text()) if MANIFEST.exists() else []
+    recorded = {entry['file']: entry for entry in existing}
+    generated = []
+    for name in names:
+        file = f'generated/{name}'
+        entry = {'file': file, 'features': FEATURES[name], 'markers': markers_by_name[name]}
+        if name == 'encrypted-user.pdf':
+            entry['password'] = USER_PASSWORD
+        if 'expect' in recorded.get(file, {}):
+            entry['expect'] = recorded[file]['expect']
+        generated.append(entry)
+    others = [entry for entry in existing if not entry['file'].startswith('generated/')]
+    MANIFEST.write_text(json.dumps(sorted(generated, key=lambda e: e['file']) + others, indent=4) + '\n')
+
+
+def main():
+    if shutil.which('qpdf') is None:
+        raise SystemExit('qpdf is required to generate the fixtures.')
+    OUT.mkdir(parents=True, exist_ok=True)
+    for stale in OUT.glob('*.pdf'):
+        stale.unlink()
+    with tempfile.TemporaryDirectory() as directory:
+        names = build_all(Path(directory))
+    markers_by_name = {}
+    for name in names:
+        expected = list(MARKERS.values()) + (list(IMAGE_MARKERS.values()) if name.startswith('image-xmp') else [])
+        markers_by_name[name] = verify(name, expected)
+        print(f'{name}: {(OUT / name).stat().st_size} bytes, {len(markers_by_name[name])} markers')
+    update_manifest(names, markers_by_name)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
