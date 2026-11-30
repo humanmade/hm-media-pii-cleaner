@@ -44,6 +44,37 @@ class ResourceLimitsTest extends TestCase {
 		Limits\assert_data_processable( str_repeat( 'x', 1025 ), HM_MEDIA_PII_CLEANER_PDF_MIME, 1024 );
 	}
 
+	public function test_a_pdf_with_many_objects_needs_memory_for_each_object() : void {
+		$mib        = 1024 * 1024;
+		$per_object = HM_MEDIA_PII_CLEANER_PDF_BYTES_PER_OBJECT;
+		$size       = 4 * $mib;
+		$available  = 128 * $mib - 4 * $mib - HM_MEDIA_PII_CLEANER_MEMORY_RESERVE_BYTES;
+		$fits       = intdiv( $available - $size * 3, $per_object );
+
+		Limits\assert_pdf_objects_processable( $fits, $size, 128 * $mib, 4 * $mib );
+		$this->assertTrue( true, 'The most objects that fit are accepted.' );
+
+		$this->expectException( Limits\Too_Large_Exception::class );
+		$this->expectExceptionMessage( sprintf( 'PDF has %d objects', $fits + 1 ) );
+
+		Limits\assert_pdf_objects_processable( $fits + 1, $size, 128 * $mib, 4 * $mib );
+	}
+
+	public function test_the_object_budget_follows_the_memory_limit() : void {
+		$mib = 1024 * 1024;
+
+		try {
+			Limits\assert_pdf_objects_processable( 300000, (int) ( 4.3 * $mib ), 128 * $mib, 4 * $mib );
+			$this->fail( '300,000 objects should not fit in 128M.' );
+		} catch ( Limits\Too_Large_Exception $e ) {
+			$this->assertSame( Limits\Too_Large_Exception::CAUSE_MEMORY, $e->get_cause() );
+		}
+
+		Limits\assert_pdf_objects_processable( 300000, (int) ( 4.3 * $mib ), 256 * $mib, 4 * $mib );
+		Limits\assert_pdf_objects_processable( 9000000, 100 * $mib, -1, 4 * $mib );
+		$this->assertTrue( true, '300,000 objects fit in 256M, and an unlimited memory limit never refuses.' );
+	}
+
 	public function test_upload_prefilter_rejects_covered_file_over_hard_limit() : void {
 		$file = Dispatcher\reject_unsafe_upload(
 			[

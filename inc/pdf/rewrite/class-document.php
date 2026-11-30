@@ -252,6 +252,17 @@ final class Document {
 	}
 
 	/**
+	 * Number of objects the newest cross-reference data lists, free entries included.
+	 *
+	 * It is the size of the cross-reference table, so it is known without reading any object.
+	 *
+	 * @return int
+	 */
+	public function get_object_count() : int {
+		return count( $this->kinds );
+	}
+
+	/**
 	 * Number of cross-reference sections on the /Prev chain; one for a file with a single revision.
 	 *
 	 * @return int

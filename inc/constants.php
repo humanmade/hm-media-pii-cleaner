@@ -78,6 +78,8 @@ defined( 'HM_MEDIA_PII_CLEANER_MAX_IMAGE_BYTES' ) || define( 'HM_MEDIA_PII_CLEAN
 defined( 'HM_MEDIA_PII_CLEANER_MAX_PDF_BYTES' ) || define( 'HM_MEDIA_PII_CLEANER_MAX_PDF_BYTES', 100 * 1024 * 1024 );
 defined( 'HM_MEDIA_PII_CLEANER_MAX_VIDEO_BYTES' ) || define( 'HM_MEDIA_PII_CLEANER_MAX_VIDEO_BYTES', 512 * 1024 * 1024 );
 defined( 'HM_MEDIA_PII_CLEANER_MAX_OOXML_BYTES' ) || define( 'HM_MEDIA_PII_CLEANER_MAX_OOXML_BYTES', 50 * 1024 * 1024 );
+// Memory a PDF needs for each object in its cross-reference data, over every pass (reading, classifying, rewriting, verifying). Measured peaks are up to about 600 bytes an object.
+defined( 'HM_MEDIA_PII_CLEANER_PDF_BYTES_PER_OBJECT' ) || define( 'HM_MEDIA_PII_CLEANER_PDF_BYTES_PER_OBJECT', 700 );
 defined( 'HM_MEDIA_PII_CLEANER_MEMORY_RESERVE_BYTES' ) || define( 'HM_MEDIA_PII_CLEANER_MEMORY_RESERVE_BYTES', 16 * 1024 * 1024 );
 
 // Expanded-ZIP budgets for OOXML packages. These are checked before an entry is decompressed.

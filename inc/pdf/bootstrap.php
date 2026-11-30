@@ -58,9 +58,11 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
 
 	try {
 		// One budget, worked out before the file is read, covers the source and the output. The output is checked against it too, so a file that passed is never refused after the rewrite.
-		$budget = Limits\processing_limit_for_mime( HM_MEDIA_PII_CLEANER_PDF_MIME );
-		Limits\assert_file_processable( $path, HM_MEDIA_PII_CLEANER_PDF_MIME, $budget );
-		$document = Rewrite\Document::open( $path );
+		$memory_usage = memory_get_usage( true );
+		$budget       = Limits\processing_limit_for_mime( HM_MEDIA_PII_CLEANER_PDF_MIME, null, $memory_usage );
+		$size         = Limits\assert_file_processable( $path, HM_MEDIA_PII_CLEANER_PDF_MIME, $budget );
+		$document     = Rewrite\Document::open( $path );
+		Limits\assert_pdf_objects_processable( $document->get_object_count(), $size, null, $memory_usage );
 
 		$refusal = refusal_detail( Rewrite\classify_document( $document ) );
 		if ( '' !== $refusal ) {

@@ -267,6 +267,41 @@ function assert_file_processable( string $path, string $mime, ?int $limit = null
 }
 
 /**
+ * Assert that a PDF with this many objects fits the memory that is left.
+ *
+ * A PDF needs memory for each object it lists, whatever its size in bytes, as
+ * well as for the copies of the file itself.
+ *
+ * @param int      $objects            Number of objects in the file's cross-reference data.
+ * @param int      $size               File size in bytes.
+ * @param int|null $memory_limit_bytes PHP memory limit in bytes; null reads ini.
+ * @param int|null $memory_usage_bytes Memory allocated before the file was read; null reads PHP.
+ * @throws Too_Large_Exception When the objects and the file need more than the memory left.
+ */
+function assert_pdf_objects_processable( int $objects, int $size, ?int $memory_limit_bytes = null, ?int $memory_usage_bytes = null ) : void {
+	$memory_limit_bytes ??= parse_ini_bytes( (string) ini_get( 'memory_limit' ) );
+	if ( $memory_limit_bytes < 0 ) {
+		return;
+	}
+
+	$memory_usage_bytes ??= memory_get_usage( true );
+	$available            = max( 0, $memory_limit_bytes - $memory_usage_bytes - max( 0, (int) HM_MEDIA_PII_CLEANER_MEMORY_RESERVE_BYTES ) );
+	$needed               = $objects * max( 0, (int) HM_MEDIA_PII_CLEANER_PDF_BYTES_PER_OBJECT ) + $size * memory_multiplier_for_mime( HM_MEDIA_PII_CLEANER_PDF_MIME );
+
+	if ( $needed > $available ) {
+		throw new Too_Large_Exception(
+			sprintf(
+				'PDF has %d objects; with the file of %s they need about %s, and %s is available in this PHP worker.',
+				$objects,
+				format_bytes( $size ),
+				format_bytes( $needed ),
+				format_bytes( $available )
+			)
+		);
+	}
+}
+
+/**
  * Assert that an in-memory payload fits a resource budget.
  *
  * @param string   $data  Bytes to process.
