@@ -57,6 +57,7 @@ trait S3Mock {
 	 * Build the client S3 Uploads hands out, with an empty response queue.
 	 */
 	protected function set_up_s3() : void {
+		\HM\MediaPiiCleaner\Storage\flush_cache();
 		$this->s3_mock    = new MockHandler();
 		$this->s3_history = new History();
 		$client           = new S3Client(

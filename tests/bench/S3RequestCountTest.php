@@ -107,7 +107,12 @@ class S3RequestCountTest extends IntegrationTestCase {
 		return $bytes;
 	}
 
-	public function test_jpeg_upload_with_three_sub_sizes() : void {
+	/**
+	 * Seed a JPEG with three sub-sizes and point the attachment at it.
+	 *
+	 * @return array Attachment metadata.
+	 */
+	private function seed_jpeg_with_sub_sizes() : array {
 		$bytes = $this->jpeg();
 		$files = [ 'photo.jpg', 'photo-150x150.jpg', 'photo-300x225.jpg', 'photo-1024x768.jpg' ];
 
@@ -126,13 +131,33 @@ class S3RequestCountTest extends IntegrationTestCase {
 		Functions\when( 'get_post_mime_type' )->justReturn( 'image/jpeg' );
 		Functions\when( 'wp_get_attachment_metadata' )->justReturn( $metadata );
 
+		return $metadata;
+	}
+
+	/**
+	 * Without EWWW only the priority-20 callback is registered.
+	 */
+	public function test_jpeg_upload_with_three_sub_sizes_without_ewww() : void {
+		$metadata = $this->seed_jpeg_with_sub_sizes();
+
+		Dispatcher\sanitize_and_verify( $metadata, self::ATTACHMENT_ID );
+		$this->report( 'jpeg-3-sub-sizes-without-ewww', 'priority 20 pass (the only pass)' );
+		$this->assertSame( 'sanitized', $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] ?? '' );
+	}
+
+	/**
+	 * With EWWW active the priority-7 callback runs first, then priority 20.
+	 */
+	public function test_jpeg_upload_with_three_sub_sizes_with_ewww() : void {
+		$metadata = $this->seed_jpeg_with_sub_sizes();
+
 		Dispatcher\sanitize_images_before_ewww( $metadata, self::ATTACHMENT_ID );
-		$this->report( 'jpeg-3-sub-sizes', 'priority 7 pass (does the work)' );
+		$this->report( 'jpeg-3-sub-sizes-with-ewww', 'priority 7 pass (does the work)' );
 		$this->assertSame( 'sanitized', $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] ?? '' );
 
 		$this->history->clear();
 		Dispatcher\sanitize_and_verify( $metadata, self::ATTACHMENT_ID );
-		$this->report( 'jpeg-3-sub-sizes', 'priority 20 pass (verifies again)' );
+		$this->report( 'jpeg-3-sub-sizes-with-ewww', 'priority 20 pass (verifies again)' );
 	}
 
 	public function test_clean_pdf() : void {

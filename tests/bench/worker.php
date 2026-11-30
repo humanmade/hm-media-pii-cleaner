@@ -3,7 +3,7 @@
  * Runs the plugin's sanitizers on one file in this PHP process and prints one
  * JSON line with the outcome, the time and the peak memory.
  *
- * Usage: php -d memory_limit=<limit> tests/bench/worker.php <path> <mime> [upload|cli]
+ * Usage: php -d memory_limit=<limit> tests/bench/worker.php <path> <mime> [upload|upload-ewww|cli]
  *
  * Only a trimmed Composer loader (FPDI and FPDF), the WordPress stubs and the
  * plugin's own files are loaded, so the peak is not inflated by PHPUnit or the
@@ -11,9 +11,10 @@
  * gives each run its own copy. A fatal error prints a JSON line from a
  * shutdown function; the runner also reads the exit code and stderr.
  *
- * `upload` runs what the hooks run: the upload prefilter, then the priority-7
- * and priority-20 callbacks of wp_generate_attachment_metadata. `cli` runs what
- * the WP-CLI sanitize commands run for that type.
+ * `upload` runs what the hooks run on a site without EWWW: the upload prefilter,
+ * then the priority-20 callback of wp_generate_attachment_metadata. `upload-ewww`
+ * adds the priority-7 callback, which is registered only where EWWW is active.
+ * `cli` runs what the WP-CLI sanitize commands run for that type.
  *
  * @package HM\MediaPiiCleaner
  */
@@ -117,7 +118,7 @@ register_shutdown_function( $emit );
 try {
 	$metadata = [];
 
-	if ( 'upload' === $mode ) {
+	if ( 'upload' === $mode || 'upload-ewww' === $mode ) {
 		$prefilter = Dispatcher\reject_unsafe_upload(
 			[
 				'type'     => $mime,
@@ -128,10 +129,13 @@ try {
 
 		$result['prefilter'] = isset( $prefilter['error'] ) ? 'refused' : 'allowed';
 
-		$first_pass                   = microtime( true );
-		$metadata                     = Dispatcher\sanitize_images_before_ewww( $metadata, 1 );
-		$result['first_pass_seconds'] = round( microtime( true ) - $first_pass, 3 );
-		$metadata                     = Dispatcher\sanitize_and_verify( $metadata, 1 );
+		if ( 'upload-ewww' === $mode ) {
+			$first_pass                   = microtime( true );
+			$metadata                     = Dispatcher\sanitize_images_before_ewww( $metadata, 1 );
+			$result['first_pass_seconds'] = round( microtime( true ) - $first_pass, 3 );
+		}
+
+		$metadata = Dispatcher\sanitize_and_verify( $metadata, 1 );
 	} else {
 		switch ( $mime ) {
 			case 'image/jpeg':

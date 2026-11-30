@@ -157,6 +157,7 @@ class StorageBackendClientTest extends StorageBackendTestCase {
 		$this->assertSame( 0, filesize( $path ), 'The stream wrapper stats a key without an extension as an empty directory.' );
 		$this->assertSame( strlen( $png ), Storage\size( $path ) );
 		$this->s3_history->clear();
+		Storage\flush_cache();
 
 		$this->assertSame( $png, Limits\read_file( $path, 'image/png' ) );
 		$this->assertSame( [ 'HeadObject' ], $this->s3_command_names(), 'The size comes from one HeadObject.' );

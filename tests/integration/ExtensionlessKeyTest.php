@@ -24,6 +24,7 @@ class ExtensionlessKeyTest extends IntegrationTestCase {
 		$this->assertSame( strlen( $body ), Storage\size( $path ) );
 		$this->assertSame( strlen( $body ), Limits\assert_file_processable( $path, 'application/pdf' ) );
 		$this->history->clear();
+		Storage\flush_cache();
 
 		$this->assertSame( $body, Limits\read_file( $path, 'application/pdf' ) );
 		$this->assertSame( 1, count( array_keys( $this->command_names(), 'HeadObject', true ) ), 'The size comes from one HeadObject.' );

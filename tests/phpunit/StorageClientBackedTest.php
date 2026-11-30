@@ -306,6 +306,23 @@ class StorageClientBackedTest extends TestCase {
 		$this->assertSame( [], Files\take_replaced_paths() );
 	}
 
+	public function test_a_write_after_a_state_check_reuses_the_head_but_verifies_with_a_new_one() : void {
+		$bytes = 'sanitized bytes';
+		$this->queue_s3(
+			$this->s3_head( 99 ),
+			$this->s3_acl(),
+			new Result( [] ),
+			...$this->s3_read_back( $bytes )
+		);
+
+		$this->assertSame( 'present', Storage\state( self::PATH ) );
+		$this->assertTrue( Storage\write( self::PATH, $bytes ) );
+
+		$this->assertSame( self::WRITE_COMMANDS, $this->s3_command_names(), 'One HeadObject before the write, from the state check, and one to verify it.' );
+		$this->assertSame( strlen( $bytes ), Storage\size( self::PATH ), 'The size after the write is the verified one.' );
+		$this->assertSame( self::WRITE_COMMANDS, $this->s3_command_names(), 'Reading the new size sends no request.' );
+	}
+
 	public function test_a_write_that_cannot_be_read_back_fails_but_is_recorded() : void {
 		$this->queue_s3(
 			$this->s3_head( 8 ),
@@ -1045,6 +1062,32 @@ class StorageClientBackedTest extends TestCase {
 		$this->assertSame( 'private', $put['ACL'] );
 	}
 
+	public function test_a_state_and_a_size_cost_one_head_request_until_the_object_changes() : void {
+		$this->queue_s3( $this->s3_head( 4 ), $this->s3_head( 9 ) );
+
+		$this->assertSame( 'present', Storage\state( self::PATH ) );
+		$this->assertSame( 4, Storage\size( self::PATH ) );
+		$this->assertSame( 'present', Storage\state( self::PATH ) );
+		$this->assertSame( [ 'HeadObject' ], $this->s3_command_names() );
+
+		Storage\clear_stat_cache( self::PATH );
+
+		$this->assertSame( 9, Storage\size( self::PATH ), 'A write or delete clears what was kept.' );
+		$this->assertSame( [ 'HeadObject', 'HeadObject' ], $this->s3_command_names() );
+	}
+
+	public function test_a_missing_object_is_kept_as_missing_and_flush_forgets_it() : void {
+		$this->queue_s3( $this->s3_error( 'HeadObject', 'NoSuchKey', 404 ), $this->s3_head( 4 ) );
+
+		$this->assertSame( 'missing', Storage\state( self::PATH ) );
+		$this->assertNull( Storage\size( self::PATH ) );
+		$this->assertSame( [ 'HeadObject' ], $this->s3_command_names() );
+
+		Storage\flush_cache();
+
+		$this->assertSame( 'present', Storage\state( self::PATH ) );
+	}
+
 	public function test_file_state_of_an_s3_object() : void {
 		$this->queue_s3(
 			$this->s3_head( 4 ),
@@ -1057,9 +1100,11 @@ class StorageClientBackedTest extends TestCase {
 
 		$this->assertSame( 'present', Storage\state( self::PATH ) );
 		$this->assertSame( 'missing', Storage\state( 's3://bucket/uploads/absent.pdf' ) );
+		Storage\flush_cache();
 		$this->assertSame( 'unknown', Storage\state( self::PATH ), 'A 403 is not a missing file.' );
-		$this->assertSame( 'unknown', Storage\state( self::PATH ), 'A 500 is not a missing file.' );
+		$this->assertSame( 'unknown', Storage\state( self::PATH ), 'A 500 is not a missing file, and an unknown answer is not kept.' );
 		$this->assertSame( 'missing', Storage\state( self::PATH ), 'A 404 with no error code is missing.' );
+		Storage\flush_cache();
 		$this->assertSame( 'missing', Storage\state( self::PATH ), 'A NotFound code with no response is missing.' );
 		$this->assertSame( array_fill( 0, 6, 'HeadObject' ), $this->s3_command_names() );
 	}

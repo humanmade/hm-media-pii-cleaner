@@ -5,13 +5,33 @@ namespace HM\MediaPiiCleaner\Tests;
 use Brain\Monkey\Functions;
 use HM\MediaPiiCleaner\Dispatcher;
 use HM\MediaPiiCleaner\Images;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 
 /**
  * Tests upload-time ordering around EWWW Image Optimizer.
  */
 class HookSequencingTest extends TestCase {
 
-	public function test_dispatcher_sanitizes_before_and_after_ewww_priorities() : void {
+	public function test_without_ewww_images_are_sanitized_once_at_priority_20() : void {
+		$GLOBALS['hm_test_registered_hooks'] = [];
+
+		Dispatcher\bootstrap();
+
+		$this->assertContains(
+			[ 'filter', 'wp_generate_attachment_metadata', 'HM\\MediaPiiCleaner\\Dispatcher\\sanitize_and_verify', 20, 2 ],
+			$GLOBALS['hm_test_registered_hooks']
+		);
+		$this->assertNotContains(
+			[ 'filter', 'wp_generate_attachment_metadata', 'HM\\MediaPiiCleaner\\Dispatcher\\sanitize_images_before_ewww', 7, 2 ],
+			$GLOBALS['hm_test_registered_hooks']
+		);
+	}
+
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState( false )]
+	public function test_with_ewww_dispatcher_sanitizes_before_and_after_ewww_priorities() : void {
+		define( 'EWWW_IMAGE_OPTIMIZER_VERSION', 892 );
 		$GLOBALS['hm_test_registered_hooks'] = [];
 
 		Dispatcher\bootstrap();

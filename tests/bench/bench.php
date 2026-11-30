@@ -23,6 +23,8 @@
 
 require __DIR__ . '/cases.php';
 
+const HM_MEDIA_PII_CLEANER_STATUS_TOO_LARGE = 'too_large';
+
 const HM_BENCH_MIB = 1048576;
 
 $options = getopt( '', [ 'limits:', 'cases:', 'skip-fixtures', 'samples:', 'timeout:', 'dir:', 'out:', 'markdown:' ] );
@@ -134,6 +136,18 @@ function hm_bench_outcome( array $row ) : array {
 
 	if ( 'sanitized' === $status ) {
 		return [ 'sanitized', '' ];
+	}
+
+	if ( HM_MEDIA_PII_CLEANER_STATUS_TOO_LARGE === $status ) {
+		return [
+			'too_large',
+			match ( true ) {
+				str_contains( $detail, 'PDF has ' ) => 'object count',
+				str_contains( $detail, 'configured maximum' ) => 'configured maximum',
+				default => 'memory',
+			},
+			$detail,
+		];
 	}
 
 	$class = match ( true ) {
@@ -248,7 +262,11 @@ foreach ( array_filter( explode( ',', $options['samples'] ?? '' ) ) as $spec ) {
 $rows = [];
 
 foreach ( array_merge( $cases, $fixtures ) as $case ) {
-	$modes = 'image' === $case['group'] || 'ooxml' === $case['group'] || 'video' === $case['group'] ? [ 'upload', 'cli' ] : [ 'upload' ];
+	$modes = match ( $case['group'] ) {
+		'image'         => [ 'upload', 'upload-ewww', 'cli' ],
+		'ooxml', 'video' => [ 'upload', 'cli' ],
+		default         => [ 'upload' ],
+	};
 
 	foreach ( $modes as $mode ) {
 		foreach ( $limits as $limit ) {
@@ -339,6 +357,7 @@ function hm_bench_table( array $rows, array $limits, string $mode, array $groups
 }
 
 $md  = "### Upload path, generated cases\n\n" . hm_bench_table( $rows, $limits, 'upload', [ 'image', 'ooxml', 'video', 'pdf' ] ) . "\n";
+$md .= "### Upload path with EWWW active, image cases\n\n" . hm_bench_table( $rows, $limits, 'upload-ewww', [ 'image' ] ) . "\n";
 $md .= "### CLI path, generated non-PDF cases\n\n" . hm_bench_table( $rows, $limits, 'cli', [ 'image', 'ooxml', 'video' ] ) . "\n";
 $md .= "### Corpus fixtures (PDF)\n\n" . hm_bench_table( $rows, $limits, 'upload', [ 'fixture' ] ) . "\n";
 
