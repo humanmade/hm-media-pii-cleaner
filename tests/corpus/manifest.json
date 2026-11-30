@@ -1,5 +1,38 @@
 [
     {
+        "file": "generated/annotations.pdf",
+        "features": [
+            "annotations",
+            "forms"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X",
+            "PIIMARK-ANNOTTEXT-Q7X",
+            "PIIMARK-ANNOTHIGHLIGHT-Q7X",
+            "PIIMARK-ANNOTPOPUP-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "annotations": false,
+                "forms": false,
+                "title": true
+            }
+        }
+    },
+    {
         "file": "generated/classic-xref.pdf",
         "features": [],
         "markers": [

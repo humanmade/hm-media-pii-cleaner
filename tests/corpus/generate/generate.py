@@ -62,6 +62,11 @@ OFFICE_MARKERS = {
     'xmp_owner': 'PIIMARK-XMPOWNER-Q7X',
     'caption_writer': 'PIIMARK-CAPTIONWRITER-Q7X',
 }
+ANNOTATION_MARKERS = {
+    'annotation_text': 'PIIMARK-ANNOTTEXT-Q7X',
+    'annotation_highlight': 'PIIMARK-ANNOTHIGHLIGHT-Q7X',
+    'annotation_popup': 'PIIMARK-ANNOTPOPUP-Q7X',
+}
 IMAGE_MARKERS = {
     'image_creator': 'PIIMARK-IMGXMPCREATOR-Q7X',
     'image_tool': 'PIIMARK-IMGXMPTOOL-Q7X',
@@ -620,10 +625,10 @@ def make_metadata_files(directory):
     dc = 'xmlns:dc="http://purl.org/dc/elements/1.1/"'
     creator = f'<dc:creator><rdf:Seq><rdf:li>{MARKERS["xmp_creator"]}</rdf:li></rdf:Seq></dc:creator>'
 
-    def packet(*descriptions, close=True):
+    def packet(*descriptions, close=True, about=''):
         return (
             '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
-            + ''.join(f'<rdf:Description rdf:about="" {namespaces}>{body}</rdf:Description>' for namespaces, body in descriptions)
+            + ''.join(f'<rdf:Description rdf:about="{about}" {namespaces}>{body}</rdf:Description>' for namespaces, body in descriptions)
             + ('</rdf:RDF></x:xmpmeta>' if close else '</rdf:RDF>')
         ).encode()
 
@@ -652,12 +657,26 @@ def make_metadata_files(directory):
     # Only allowed properties, with the PDF/A identification: nothing to report.
     allowed = f'{dc} xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"'
     body = (
-        f'<dc:title><rdf:Alt><rdf:li xml:lang="x-default">{TITLE}</rdf:li></rdf:Alt></dc:title>'
+        f'<dc:title><rdf:Alt><rdf:li xml:lang="x-default">{TITLE}</rdf:li><rdf:li xml:lang="en-GB">{TITLE}</rdf:li></rdf:Alt></dc:title>'
         '<xmp:CreateDate>2024-01-02T03:04:05+00:00</xmp:CreateDate><pdfaid:part>1</pdfaid:part><pdfaid:conformance>A</pdfaid:conformance>'
     )
     write('metadata-allowed-only.pdf', packet((allowed, body)))
     # A catalog /Metadata that is not a stream.
     write('metadata-catalog-not-stream.pdf', None, '<< /Type /Metadata >>')
+    # XMP in UTF-16 with a byte order mark, with no type, linked from a page by a key of its own.
+    write('metadata-utf16-xmp.pdf', b'\xff\xfe' + packet((dc, creator)).decode().encode('utf-16-le'), '<< /Length LEN >>', catalog_metadata=False, page_entries=' /Extra 6 0 R')
+    # XMP with other prefixes for the packet and for RDF, on a page and untyped.
+    other = (
+        '<m:xmpmeta xmlns:m="adobe:ns:meta/"><r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        f'<r:Description r:about="" {dc}>{creator.replace("rdf:", "r:")}</r:Description></r:RDF></m:xmpmeta>'
+    ).encode()
+    write('metadata-other-prefixes.pdf', other, '<< /Length LEN >>', catalog_metadata=False, page_entries=' /Extra 6 0 R')
+    # RDF elements that hold a value straight under the description, and an RDF attribute with a value.
+    write('metadata-rdf-value.pdf', packet((dc, f'<rdf:value>{MARKERS["xmp_creator"]}</rdf:value>')))
+    write('metadata-rdf-bag-under-description.pdf', packet((dc, f'<rdf:Bag><rdf:li>{MARKERS["xmp_creator"]}</rdf:li></rdf:Bag>')))
+    write('metadata-rdf-about.pdf', packet((dc, ''), about=MARKERS['xmp_creator']))
+    # An xml:lang that is a marker, not a language tag.
+    write('metadata-bad-language.pdf', packet((dc, f'<dc:title><rdf:Alt><rdf:li xml:lang="{MARKERS["xmp_creator"]}">{TITLE}</rdf:li></rdf:Alt></dc:title>')))
 
 
 def make_structure_files(directory, tmp):
@@ -893,6 +912,32 @@ def make_office_metadata(path):
     save(build_base(extra_info=extra_info, extra_xmp=extra_xmp), path)
 
 
+def make_annotations(path):
+    """Markup annotations whose author (/T) is a marker, a popup that has one too, and a form field."""
+    marks = ANNOTATION_MARKERS
+    pdf = build_base()
+    page = pdf.pages[0]
+    note = pdf.make_indirect(Dictionary(
+        Type=Name.Annot, Subtype=Name.Text, Rect=[72, 600, 92, 620], Name=Name.Note, F=4, P=page.obj,
+        Contents=String('Note text'), T=String(marks['annotation_text']),
+    ))
+    popup = pdf.make_indirect(Dictionary(
+        Type=Name.Annot, Subtype=Name.Popup, Rect=[100, 560, 250, 620], Parent=note, Open=False, F=28, P=page.obj,
+        T=String(marks['annotation_popup']),
+    ))
+    note.Popup = popup
+    highlight = pdf.make_indirect(Dictionary(
+        Type=Name.Annot, Subtype=Name.Highlight, Rect=[72, 715, 300, 735], QuadPoints=[72, 735, 300, 735, 72, 715, 300, 715],
+        C=[1, 1, 0], F=4, P=page.obj, Contents=String('Highlight text'), T=String(marks['annotation_highlight']),
+    ))
+    field = pdf.make_indirect(Dictionary(
+        Type=Name.Annot, Subtype=Name.Widget, FT=Name.Tx, T=String('field_name'), Rect=[72, 500, 272, 520], F=4, P=page.obj,
+    ))
+    page.Annots = Array([note, popup, highlight, field])
+    pdf.Root.AcroForm = Dictionary(Fields=Array([field]))
+    save(pdf, path)
+
+
 def make_pdf20(path):
     save(build_base(), path, force_version='2.0')
 
@@ -905,6 +950,7 @@ def has(raw, *needles):
 
 CHECKS = {
     'office-metadata.pdf': lambda raw, qdf: has(raw, b'/_AuthorEmail', b'/LastModifiedBy', b'xmpRights:Owner', b'photoshop:CaptionWriter'),
+    'annotations.pdf': lambda raw, qdf: has(qdf.encode('latin-1'), b'/Subtype /Text', b'/Subtype /Highlight', b'/Subtype /Popup', b'/Subtype /Widget'),
     'classic-xref.pdf': lambda raw, qdf: has(raw, b'\nxref\n') and b'/Type /XRef' not in raw and b'/ObjStm' not in raw and b'/Filter' not in metadata_dict(raw),
     'xmp-compressed.pdf': lambda raw, qdf: b'/Subtype /XML' in raw and b'/FlateDecode' in metadata_dict(raw) and MARKERS['xmp_creator'].encode() not in raw,
     'object-streams.pdf': lambda raw, qdf: has(raw, b'/Type /ObjStm', b'/Type /XRef') and b'\nxref\n' not in raw,
@@ -938,6 +984,7 @@ PAGES = {'multipage-labels.pdf': 20, 'outlines.pdf': 3, 'links.pdf': 2}
 
 FEATURES = {
     'classic-xref.pdf': [],
+    'annotations.pdf': ['annotations', 'forms'],
     'office-metadata.pdf': [],
     'xmp-compressed.pdf': ['compressed_xmp'],
     'object-streams.pdf': ['object_streams'],
@@ -966,6 +1013,7 @@ FEATURES = {
 def build_all(tmp):
     builders = {
         'classic-xref.pdf': lambda p: make_classic_xref(p),
+        'annotations.pdf': lambda p: make_annotations(p),
         'office-metadata.pdf': lambda p: make_office_metadata(p),
         'xmp-compressed.pdf': lambda p: make_xmp_compressed(p),
         'object-streams.pdf': lambda p: make_object_streams(p, tmp),
@@ -1035,7 +1083,7 @@ def verify(name, markers):
 
 
 def expected_markers(name):
-    extra = IMAGE_MARKERS if name.startswith('image-xmp') else OFFICE_MARKERS if name == 'office-metadata.pdf' else {}
+    extra = IMAGE_MARKERS if name.startswith('image-xmp') else OFFICE_MARKERS if name == 'office-metadata.pdf' else ANNOTATION_MARKERS if name == 'annotations.pdf' else {}
     return list(MARKERS.values()) + list(extra.values())
 
 
