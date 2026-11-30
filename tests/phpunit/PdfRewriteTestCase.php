@@ -54,7 +54,7 @@ abstract class PdfRewriteTestCase extends TestCase {
 	 */
 	protected function classic_pdf( array $objects, array $options = [] ) : string {
 		$junk = $options['junk'] ?? '';
-		$pdf  = $junk . '%PDF-' . ( $options['version'] ?? '1.4' ) . "\n%\xE2\xE3\xCF\xD3\n";
+		$pdf  = $junk . '%PDF-' . ( $options['version'] ?? '1.5' ) . "\n%\xE2\xE3\xCF\xD3\n";
 
 		$offsets = [];
 		foreach ( $objects as $number => $body ) {

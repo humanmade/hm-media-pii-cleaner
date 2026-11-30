@@ -68,15 +68,40 @@ class PdfRewriteWriterTest extends PdfRewriteTestCase {
 		$this->assertSame( range( 1, count( $numbers ) ), $numbers );
 	}
 
-	public function test_output_is_one_clean_revision_in_pdf_15() : void {
-		$out = $this->rewrite( $this->classic_pdf( $this->page_objects(), [ 'version' => '1.4' ] ) );
+	public function test_output_is_one_clean_revision_with_object_streams() : void {
+		$out = $this->rewrite( $this->classic_pdf( $this->page_objects(), [ 'version' => '1.5' ] ) );
 
 		$this->assertStringStartsWith( "%PDF-1.5\n", $out );
+		$this->assertStringContainsString( '/Type /ObjStm', $out );
 		$this->assertSame( 1, substr_count( $out, 'startxref' ) );
 		$this->assertSame( 1, substr_count( $out, '%%EOF' ) );
 		$this->assert_qpdf_clean( $out );
 		$this->assertSame( 1, $this->page_count( $out ) );
 		$this->assertStringContainsString( 'Hello rewrite', $this->pdf_text( $out ) );
+		$this->assertSame( 1, $this->open_bytes( $out )->get_section_count() );
+	}
+
+	public function test_a_source_below_pdf_15_stays_classic_and_keeps_its_version() : void {
+		$out = $this->rewrite( $this->classic_pdf( $this->page_objects(), [ 'version' => '1.4' ] ) );
+
+		$this->assertStringStartsWith( "%PDF-1.4\n", $out );
+		$this->assertStringNotContainsString( '/ObjStm', $out );
+		$this->assertStringNotContainsString( '/XRef', $out );
+		$this->assertStringContainsString( "\nxref\n0 6\n", $out );
+		$this->assertSame( 1, substr_count( $out, 'startxref' ) );
+		$this->assert_qpdf_clean( $out );
+		$this->assertStringContainsString( 'Hello rewrite', $this->pdf_text( $out ) );
+		$this->assert_compact( $this->open_bytes( $out ) );
+	}
+
+	public function test_the_classic_override_keeps_a_newer_version_and_skips_object_streams() : void {
+		$out = $this->rewrite( $this->classic_pdf( $this->page_objects(), [ 'version' => '1.7' ] ), [ 'classic' => true ] );
+
+		$this->assertStringStartsWith( "%PDF-1.7\n", $out );
+		$this->assertStringNotContainsString( '/ObjStm', $out );
+		$this->assertStringNotContainsString( '/XRef', $out );
+		$this->assert_qpdf_clean( $out );
+		$this->assertSame( 5, count( $this->open_bytes( $out )->get_object_numbers() ) );
 	}
 
 	public function test_a_newer_header_version_is_kept() : void {

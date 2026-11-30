@@ -78,6 +78,13 @@ final class Document {
 	private array $trailer = [];
 
 	/**
+	 * Number of cross-reference sections on the /Prev chain.
+	 *
+	 * @var int
+	 */
+	private int $sections = 0;
+
+	/**
 	 * Whether any trailer names an encryption dictionary.
 	 *
 	 * @var bool
@@ -212,6 +219,15 @@ final class Document {
 		}
 
 		return $this->signed;
+	}
+
+	/**
+	 * Number of cross-reference sections on the /Prev chain; one for a file with a single revision.
+	 *
+	 * @return int
+	 */
+	public function get_section_count() : int {
+		return $this->sections;
 	}
 
 	/**
@@ -412,6 +428,7 @@ final class Document {
 				throw new Exception( Exception::PREV_CYCLE, 'PDF cross-reference sections loop through /Prev.' );
 			}
 			$seen[ $offset ] = true;
+			++$this->sections;
 
 			[ $kinds, $fields, $trailer ] = $this->read_section( $offset );
 

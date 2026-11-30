@@ -28,7 +28,7 @@ use setasign\Fpdi\PdfParser\Type\PdfType;
  * keep their stored bytes and filters, with /Length corrected, except that a
  * stream with no filter is Flate-compressed unless it is an image or XMP
  * metadata. Objects that aren't streams go into compressed object streams,
- * and a cross-reference stream locates everything.
+ * and a cross-reference stream locates everything, unless the output is classic.
  *
  * The overrides change what is copied. They have three optional parts:
  *
@@ -40,6 +40,9 @@ use setasign\Fpdi\PdfParser\Type\PdfType;
  *   dictionary. Keys are written as the reader holds them (names escaped).
  * - `trailer`: key => PdfType|null. It sets or removes `Root` or `Info`. A
  *   reference is followed; any other value is written as a new object.
+ * - `classic`: true to write every object in the file under a classic
+ *   cross-reference table, with no object streams. This is also the default
+ *   for a source whose header is below 1.5, so the version is never raised.
  */
 final class Writer {
 
@@ -73,6 +76,13 @@ final class Writer {
 	 * @var array<int, array<string, PdfType|null>>
 	 */
 	private array $key_overrides;
+
+	/**
+	 * Whether to write a classic cross-reference table and no object streams.
+	 *
+	 * @var bool
+	 */
+	private bool $classic;
 
 	/**
 	 * Trailer entry overrides.
@@ -140,7 +150,7 @@ final class Writer {
 	 * @throws Exception When the document is encrypted, has no Root, or can't be read.
 	 */
 	public static function write( Document $document, array $overrides = [] ) : string {
-		$unknown = array_diff( array_keys( $overrides ), [ 'objects', 'keys', 'trailer' ] );
+		$unknown = array_diff( array_keys( $overrides ), [ 'objects', 'keys', 'trailer', 'classic' ] );
 		if ( $unknown ) {
 			throw new \InvalidArgumentException( 'Unknown PDF rewrite override: ' . implode( ', ', $unknown ) );
 		}
@@ -165,6 +175,7 @@ final class Writer {
 		$this->replacements      = $overrides['objects'] ?? [];
 		$this->key_overrides     = $overrides['keys'] ?? [];
 		$this->trailer_overrides = $overrides['trailer'] ?? [];
+		$this->classic           = ! empty( $overrides['classic'] ) || version_compare( $document->get_version(), self::MIN_VERSION, '<' );
 	}
 
 	/**
@@ -193,8 +204,7 @@ final class Writer {
 		}
 		$info = isset( $trailer['Info'] ) ? $this->reference_to( $trailer['Info'] ) : 'null';
 
-		$version = version_compare( $this->document->get_version(), self::MIN_VERSION, '<' ) ? self::MIN_VERSION : $this->document->get_version();
-		$this->output = '%PDF-' . $version . "\n%\xE2\xE3\xCF\xD3\n";
+		$this->output = '%PDF-' . $this->document->get_version() . "\n%\xE2\xE3\xCF\xD3\n";
 
 		for ( $position = 0; $position < count( $this->queue ); $position++ ) {
 			$this->copy_object( $position + 1, $this->queue[ $position ] );
@@ -232,7 +242,15 @@ final class Writer {
 			throw new \InvalidArgumentException( 'Key overrides apply only to dictionaries and streams.' );
 		}
 
-		$this->group[] = [ $number, $this->encode( $value ) ];
+		$text = $this->encode( $value );
+		if ( $this->classic ) {
+			$this->entries[ $number ] = [ 1, strlen( $this->output ), 0 ];
+			$this->output            .= "$number 0 obj\n$text\nendobj\n";
+
+			return;
+		}
+
+		$this->group[] = [ $number, $text ];
 		if ( count( $this->group ) >= self::GROUP_SIZE ) {
 			$this->flush_group();
 		}
@@ -350,6 +368,10 @@ final class Writer {
 	 * @return string
 	 */
 	private function finish( string $root, string $info ) : string {
+		if ( $this->classic ) {
+			return $this->finish_classic( $root, $info );
+		}
+
 		$next = count( $this->queue ) + 1;
 
 		foreach ( $this->containers as $container ) {
@@ -385,6 +407,31 @@ final class Writer {
 			. " /ID [<$id> <$id>] /Filter /FlateDecode /Length " . strlen( $rows ) . " >>\nstream\n" . $rows . "\nendstream\nendobj\n";
 
 		return $this->output . "startxref\n$xref_offset\n%%EOF\n";
+	}
+
+	/**
+	 * Write a classic cross-reference table and trailer, and finish the file.
+	 *
+	 * @param string $root Reference to the catalog.
+	 * @param string $info Reference to the Info dictionary, or `null`.
+	 * @return string
+	 * @throws Exception When an offset doesn't fit a table entry.
+	 */
+	private function finish_classic( string $root, string $info ) : string {
+		$size   = count( $this->queue ) + 1;
+		$offset = strlen( $this->output );
+		if ( $offset > 9999999999 ) {
+			throw new Exception( Exception::LIMIT, 'PDF is too large for a classic cross-reference table.' );
+		}
+
+		$this->output .= "xref\n0 $size\n0000000000 65535 f \n";
+		for ( $number = 1; $number < $size; $number++ ) {
+			$this->output .= sprintf( "%010d 00000 n \n", $this->entries[ $number ][1] );
+		}
+
+		$id = bin2hex( random_bytes( 16 ) );
+
+		return $this->output . "trailer\n<< /Size $size /Root $root" . ( 'null' === $info ? '' : " /Info $info" ) . " /ID [<$id> <$id>] >>\nstartxref\n$offset\n%%EOF\n";
 	}
 
 	/**
