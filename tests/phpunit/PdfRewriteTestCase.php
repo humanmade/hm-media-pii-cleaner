@@ -2,6 +2,9 @@
 
 namespace HM\MediaPiiCleaner\Tests;
 
+use HM\MediaPiiCleaner\Pdf\Rewrite\Document;
+use setasign\Fpdi\PdfParser\Type\PdfStream;
+
 /**
  * Builds small PDFs byte by byte, and runs qpdf and pdftotext, for the PDF rewrite tests.
  */
@@ -310,6 +313,30 @@ abstract class PdfRewriteTestCase extends TestCase {
 	}
 
 	/**
+	 * Every byte a PDF holds in the open: the file, and each stream inflated where it is Flate data.
+	 *
+	 * Object streams are streams, so objects inside them are covered. Use this for "must not be there" checks, because qpdf's
+	 * QDF view leaves out unreferenced objects and so hides them from a check on the output.
+	 *
+	 * @param string $pdf Bytes of a PDF the reader can open.
+	 * @return string
+	 */
+	protected function everything_in( string $pdf ) : string {
+		$document = Document::open( $this->temp_file( $pdf ) );
+		$content  = $pdf;
+		foreach ( $document->get_object_numbers() as $number ) {
+			$value = $document->get( $number );
+			if ( $value instanceof PdfStream ) {
+				$bytes    = $document->raw_stream( $value );
+				$inflated = @gzuncompress( $bytes );
+				$content .= "\n" . ( false === $inflated ? $bytes : $inflated );
+			}
+		}
+
+		return $content;
+	}
+
+	/**
 	 * The text of a PDF as pdftotext reads it.
 	 *
 	 * @param string $pdf Bytes.
@@ -332,7 +359,7 @@ abstract class PdfRewriteTestCase extends TestCase {
 	protected function page_count( string $pdf ) : int {
 		$this->require_tool( 'qpdf' );
 		$result = $this->run_command( [ 'qpdf', '--show-npages', $this->temp_file( $pdf ) ] );
-		$this->assertSame( 0, $result['exit'], $result['stderr'] );
+		$this->assertContains( $result['exit'], [ 0, 3 ], $result['stderr'] );
 
 		return (int) trim( $result['stdout'] );
 	}

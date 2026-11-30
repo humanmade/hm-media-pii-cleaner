@@ -1,0 +1,477 @@
+<?php
+/**
+ * Writes a PDF holding only the objects reachable from the trailer.
+ *
+ * @package HM\MediaPiiCleaner
+ */
+
+namespace HM\MediaPiiCleaner\Pdf\Rewrite;
+
+use setasign\Fpdi\PdfParser\Type\PdfArray;
+use setasign\Fpdi\PdfParser\Type\PdfBoolean;
+use setasign\Fpdi\PdfParser\Type\PdfDictionary;
+use setasign\Fpdi\PdfParser\Type\PdfHexString;
+use setasign\Fpdi\PdfParser\Type\PdfIndirectObjectReference;
+use setasign\Fpdi\PdfParser\Type\PdfName;
+use setasign\Fpdi\PdfParser\Type\PdfNull;
+use setasign\Fpdi\PdfParser\Type\PdfNumeric;
+use setasign\Fpdi\PdfParser\Type\PdfStream;
+use setasign\Fpdi\PdfParser\Type\PdfString;
+use setasign\Fpdi\PdfParser\Type\PdfType;
+
+/**
+ * Copies a document into a single new revision.
+ *
+ * It walks from the trailer's /Root and /Info and copies what it reaches, so
+ * superseded revisions, unreferenced objects and linearization data are left
+ * behind. Objects are renumbered from 1 in the order they are found. Streams
+ * keep their stored bytes and filters, with /Length corrected. Objects that
+ * aren't streams go into compressed object streams, and a cross-reference
+ * stream locates everything.
+ *
+ * The overrides change what is copied. They have three optional parts:
+ *
+ * - `objects`: source object number => a PdfType that replaces the object (a
+ *   PdfStream built with PdfStream::create() for a stream), or null to delete
+ *   it. References to a deleted object become null.
+ * - `keys`: source object number => [ key => PdfType|null ]. It sets or, with
+ *   null, removes entries of that object's dictionary, or of a stream's
+ *   dictionary. Keys are written as the reader holds them (names escaped).
+ * - `trailer`: key => PdfType|null. It sets or removes `Root` or `Info`. A
+ *   reference is followed; any other value is written as a new object.
+ */
+final class Writer {
+
+	/**
+	 * Most objects in one object stream.
+	 */
+	private const GROUP_SIZE = 100;
+
+	/**
+	 * Lowest PDF version that allows object streams and cross-reference streams.
+	 */
+	private const MIN_VERSION = '1.5';
+
+	/**
+	 * Document being copied.
+	 *
+	 * @var Document
+	 */
+	private Document $document;
+
+	/**
+	 * Replacement objects by source number; null deletes.
+	 *
+	 * @var array<int, PdfType|null>
+	 */
+	private array $replacements;
+
+	/**
+	 * Dictionary entry overrides by source number.
+	 *
+	 * @var array<int, array<string, PdfType|null>>
+	 */
+	private array $key_overrides;
+
+	/**
+	 * Trailer entry overrides.
+	 *
+	 * @var array<string, PdfType|null>
+	 */
+	private array $trailer_overrides;
+
+	/**
+	 * New object number of each source object found so far.
+	 *
+	 * @var array<int|string, int>
+	 */
+	private array $numbers = [];
+
+	/**
+	 * Source objects in the order they were found; a new number is position + 1.
+	 *
+	 * @var array<int, int|string>
+	 */
+	private array $queue = [];
+
+	/**
+	 * Values for objects the overrides add, by synthetic key.
+	 *
+	 * @var array<string, PdfType>
+	 */
+	private array $added = [];
+
+	/**
+	 * Output so far.
+	 *
+	 * @var string
+	 */
+	private string $output = '';
+
+	/**
+	 * Cross-reference entry of each new object: type, offset or object stream number, index.
+	 *
+	 * @var array<int, array{0: int, 1: int, 2: int}>
+	 */
+	private array $entries = [];
+
+	/**
+	 * Encoded objects waiting to go into the next object stream: number and text.
+	 *
+	 * @var array<int, array{0: int, 1: string}>
+	 */
+	private array $group = [];
+
+	/**
+	 * Finished object streams: compressed data, first-offset and member numbers.
+	 *
+	 * @var array<int, array{data: string, first: int, members: int[]}>
+	 */
+	private array $containers = [];
+
+	/**
+	 * Copy the reachable objects of a document into a new PDF.
+	 *
+	 * @param Document $document  Document to copy.
+	 * @param array    $overrides Optional `objects`, `keys` and `trailer` overrides.
+	 * @return string The new PDF.
+	 * @throws \InvalidArgumentException For an unknown override or key overrides on something that has no dictionary.
+	 * @throws Exception When the document is encrypted, has no Root, or can't be read.
+	 */
+	public static function write( Document $document, array $overrides = [] ) : string {
+		$unknown = array_diff( array_keys( $overrides ), [ 'objects', 'keys', 'trailer' ] );
+		if ( $unknown ) {
+			throw new \InvalidArgumentException( 'Unknown PDF rewrite override: ' . implode( ', ', $unknown ) );
+		}
+
+		$writer = new self( $document, $overrides );
+
+		try {
+			return $writer->run();
+		} catch ( \InvalidArgumentException $error ) {
+			throw $error;
+		} catch ( \Throwable $error ) {
+			throw Exception::wrap( $error );
+		}
+	}
+
+	/**
+	 * @param Document $document  Document to copy.
+	 * @param array    $overrides Overrides.
+	 */
+	private function __construct( Document $document, array $overrides ) {
+		$this->document          = $document;
+		$this->replacements      = $overrides['objects'] ?? [];
+		$this->key_overrides     = $overrides['keys'] ?? [];
+		$this->trailer_overrides = $overrides['trailer'] ?? [];
+	}
+
+	/**
+	 * Copy the document.
+	 *
+	 * @return string
+	 * @throws Exception When the document can't be copied.
+	 */
+	private function run() : string {
+		if ( $this->document->is_encrypted() ) {
+			throw new Exception( Exception::ENCRYPTED, 'Encrypted PDFs cannot be copied.' );
+		}
+
+		$trailer = $this->document->get_trailer()->value;
+		foreach ( $this->trailer_overrides as $key => $value ) {
+			if ( null === $value ) {
+				unset( $trailer[ $key ] );
+			} else {
+				$trailer[ $key ] = $value;
+			}
+		}
+
+		$root = isset( $trailer['Root'] ) ? $this->reference_to( $trailer['Root'] ) : 'null';
+		if ( 'null' === $root ) {
+			throw new Exception( Exception::NO_ROOT, 'PDF has no Root to copy.' );
+		}
+		$info = isset( $trailer['Info'] ) ? $this->reference_to( $trailer['Info'] ) : 'null';
+
+		$version = version_compare( $this->document->get_version(), self::MIN_VERSION, '<' ) ? self::MIN_VERSION : $this->document->get_version();
+		$this->output = '%PDF-' . $version . "\n%\xE2\xE3\xCF\xD3\n";
+
+		for ( $position = 0; $position < count( $this->queue ); $position++ ) {
+			$this->copy_object( $position + 1, $this->queue[ $position ] );
+		}
+		$this->flush_group();
+
+		return $this->finish( $root, $info );
+	}
+
+	/**
+	 * Write one object, or queue it for an object stream.
+	 *
+	 * @param int        $number New object number.
+	 * @param int|string $key    Source object number, or the key of an added object.
+	 * @throws \InvalidArgumentException For key overrides on something that has no dictionary.
+	 */
+	private function copy_object( int $number, int|string $key ) : void {
+		if ( is_string( $key ) ) {
+			$value = $this->added[ $key ];
+		} elseif ( array_key_exists( $key, $this->replacements ) ) {
+			$value = $this->replacements[ $key ];
+		} else {
+			$value = $this->document->get( $key );
+		}
+
+		if ( $value instanceof PdfStream ) {
+			$this->write_stream( $number, $value, $this->with_key_overrides( $key, $value->value ) );
+
+			return;
+		}
+
+		if ( $value instanceof PdfDictionary ) {
+			$value = $this->with_key_overrides( $key, $value );
+		} elseif ( isset( $this->key_overrides[ $key ] ) ) {
+			throw new \InvalidArgumentException( 'Key overrides apply only to dictionaries and streams.' );
+		}
+
+		$this->group[] = [ $number, $this->encode( $value ) ];
+		if ( count( $this->group ) >= self::GROUP_SIZE ) {
+			$this->flush_group();
+		}
+	}
+
+	/**
+	 * Apply the key overrides of a source object to its dictionary.
+	 *
+	 * @param int|string    $key        Source object number, or the key of an added object.
+	 * @param PdfDictionary $dictionary Dictionary as read.
+	 * @return PdfDictionary The same dictionary when nothing changes, otherwise a copy.
+	 */
+	private function with_key_overrides( int|string $key, PdfDictionary $dictionary ) : PdfDictionary {
+		if ( empty( $this->key_overrides[ $key ] ) ) {
+			return $dictionary;
+		}
+
+		$entries = $dictionary->value;
+		foreach ( $this->key_overrides[ $key ] as $name => $value ) {
+			if ( null === $value ) {
+				unset( $entries[ $name ] );
+			} else {
+				$entries[ $name ] = $value;
+			}
+		}
+
+		return PdfDictionary::create( $entries );
+	}
+
+	/**
+	 * Write a stream object with its stored bytes.
+	 *
+	 * @param int           $number     New object number.
+	 * @param PdfStream     $stream     Stream whose body is copied.
+	 * @param PdfDictionary $dictionary Dictionary to write, before /Length is set.
+	 * @throws Exception When the stream is a cross-reference or object stream, or can't be read.
+	 */
+	private function write_stream( int $number, PdfStream $stream, PdfDictionary $dictionary ) : void {
+		$entries = $dictionary->value;
+		$type    = Document::name_of( $this->document->resolve( $entries['Type'] ?? null ) );
+		if ( 'XRef' === $type || 'ObjStm' === $type ) {
+			throw new Exception( Exception::STRUCTURAL_LEAK, 'A cross-reference or object stream is reachable from the document.' );
+		}
+
+		$bytes = $this->document->raw_stream( $stream );
+
+		unset( $entries['Length'] );
+		$entries['Length'] = PdfNumeric::create( strlen( $bytes ) );
+
+		$this->entries[ $number ] = [ 1, strlen( $this->output ), 0 ];
+		$this->output            .= "$number 0 obj\n" . $this->encode( PdfDictionary::create( $entries ) ) . "\nstream\n" . $bytes . "\nendstream\nendobj\n";
+	}
+
+	/**
+	 * Compress the waiting objects into an object stream.
+	 */
+	private function flush_group() : void {
+		if ( [] === $this->group ) {
+			return;
+		}
+
+		$header  = '';
+		$body    = '';
+		$members = [];
+		foreach ( $this->group as [ $number, $text ] ) {
+			$header   .= $number . ' ' . strlen( $body ) . ' ';
+			$body     .= $text . "\n";
+			$members[] = $number;
+		}
+
+		$this->containers[] = [
+			'data'    => gzcompress( $header . $body ),
+			'first'   => strlen( $header ),
+			'members' => $members,
+		];
+		$this->group        = [];
+	}
+
+	/**
+	 * Write the object streams and the cross-reference stream, and finish the file.
+	 *
+	 * @param string $root Reference to the catalog.
+	 * @param string $info Reference to the Info dictionary, or `null`.
+	 * @return string
+	 */
+	private function finish( string $root, string $info ) : string {
+		$next = count( $this->queue ) + 1;
+
+		foreach ( $this->containers as $container ) {
+			$this->entries[ $next ] = [ 1, strlen( $this->output ), 0 ];
+			foreach ( $container['members'] as $index => $member ) {
+				$this->entries[ $member ] = [ 2, $next, $index ];
+			}
+
+			$this->output .= "$next 0 obj\n<< /Type /ObjStm /N " . count( $container['members'] ) . ' /First ' . $container['first'] . ' /Filter /FlateDecode /Length ' . strlen( $container['data'] ) . " >>\nstream\n" . $container['data'] . "\nendstream\nendobj\n";
+			++$next;
+		}
+
+		$xref_offset            = strlen( $this->output );
+		$this->entries[ $next ] = [ 1, $xref_offset, 0 ];
+		$size                   = $next + 1;
+
+		$widest = 1;
+		foreach ( $this->entries as $entry ) {
+			$widest = max( $widest, intdiv( strlen( decbin( $entry[1] ) ) + 7, 8 ) );
+		}
+
+		$rows = pack( 'C', 0 ) . str_repeat( "\x00", $widest ) . pack( 'n', 65535 );
+		for ( $number = 1; $number < $size; $number++ ) {
+			[ $type, $field2, $field3 ] = $this->entries[ $number ];
+			$rows                      .= pack( 'C', $type ) . substr( pack( 'J', $field2 ), 8 - $widest ) . pack( 'n', $field3 );
+		}
+		$rows = gzcompress( $rows );
+
+		$id = bin2hex( random_bytes( 16 ) );
+
+		$this->output .= "$next 0 obj\n<< /Type /XRef /Size $size /W [1 $widest 2] /Root $root"
+			. ( 'null' === $info ? '' : " /Info $info" )
+			. " /ID [<$id> <$id>] /Filter /FlateDecode /Length " . strlen( $rows ) . " >>\nstream\n" . $rows . "\nendstream\nendobj\n";
+
+		return $this->output . "startxref\n$xref_offset\n%%EOF\n";
+	}
+
+	/**
+	 * Reference to the new object for a trailer value.
+	 *
+	 * @param PdfType $value A reference, or a direct value to write as a new object.
+	 * @return string `N 0 R`, or `null` when the target is deleted or not in use.
+	 */
+	private function reference_to( PdfType $value ) : string {
+		if ( $value instanceof PdfIndirectObjectReference ) {
+			return $this->encode_reference( $value );
+		}
+
+		$key               = 'added-' . count( $this->added );
+		$this->added[ $key ] = $value;
+
+		return $this->number( $key ) . ' 0 R';
+	}
+
+	/**
+	 * New number of a source object, assigning the next one on first sight.
+	 *
+	 * @param int|string $key Source object number, or the key of an added object.
+	 * @return int
+	 */
+	private function number( int|string $key ) : int {
+		if ( ! isset( $this->numbers[ $key ] ) ) {
+			$this->queue[]         = $key;
+			$this->numbers[ $key ] = count( $this->queue );
+		}
+
+		return $this->numbers[ $key ];
+	}
+
+	/**
+	 * Write a reference to the new number of its target.
+	 *
+	 * @param PdfIndirectObjectReference $reference Reference as read.
+	 * @return string
+	 */
+	private function encode_reference( PdfIndirectObjectReference $reference ) : string {
+		$source = $reference->value;
+
+		if ( array_key_exists( $source, $this->replacements ) ) {
+			if ( null === $this->replacements[ $source ] ) {
+				return 'null';
+			}
+		} elseif ( ! $this->document->has( $source ) || $this->document->generation( $source ) !== $reference->generationNumber ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- FPDI property.
+			return 'null';
+		}
+
+		return $this->number( $source ) . ' 0 R';
+	}
+
+	/**
+	 * Write a value as PDF syntax, with references pointing at the new numbers.
+	 *
+	 * @param PdfType $value Value.
+	 * @return string
+	 * @throws Exception For a value with no PDF syntax of its own, such as a stray keyword.
+	 */
+	private function encode( PdfType $value ) : string {
+		return match ( true ) {
+			$value instanceof PdfIndirectObjectReference => $this->encode_reference( $value ),
+			$value instanceof PdfDictionary => $this->encode_dictionary( $value ),
+			$value instanceof PdfArray => '[' . implode( ' ', array_map( [ $this, 'encode' ], $value->value ) ) . ']',
+			$value instanceof PdfName => '/' . $value->value,
+			$value instanceof PdfString => '(' . $value->value . ')',
+			$value instanceof PdfHexString => '<' . $value->value . '>',
+			$value instanceof PdfNumeric => self::format_number( $value->value ),
+			$value instanceof PdfBoolean => $value->value ? 'true' : 'false',
+			$value instanceof PdfNull => 'null',
+			default => throw new Exception( Exception::BAD_OBJECT, 'PDF object holds a value that has no PDF syntax.' ),
+		};
+	}
+
+	/**
+	 * Write a dictionary, leaving out entries whose value is null.
+	 *
+	 * @param PdfDictionary $dictionary Dictionary.
+	 * @return string
+	 */
+	private function encode_dictionary( PdfDictionary $dictionary ) : string {
+		$parts = [];
+		foreach ( $dictionary->value as $key => $entry ) {
+			$text = $this->encode( $entry );
+			if ( 'null' !== $text ) {
+				$parts[] = "/$key $text";
+			}
+		}
+
+		return '<< ' . implode( ' ', $parts ) . ' >>';
+	}
+
+	/**
+	 * Write a number without an exponent.
+	 *
+	 * @param int|float $value Number.
+	 * @return string
+	 */
+	private static function format_number( int|float $value ) : string {
+		$number = json_encode( $value, JSON_THROW_ON_ERROR );
+		if ( ! str_contains( $number, 'e' ) ) {
+			return $number;
+		}
+
+		[ $mantissa, $exponent ] = explode( 'e', $number );
+		$sign                    = '-' === $mantissa[0] ? '-' : '';
+		[ $whole, $fraction ]    = array_pad( explode( '.', ltrim( $mantissa, '-' ) ), 2, '' );
+		$digits                  = $whole . $fraction;
+		$point                   = strlen( $whole ) + (int) $exponent;
+
+		if ( $point <= 0 ) {
+			return $sign . '0.' . str_repeat( '0', -$point ) . $digits;
+		}
+		if ( $point >= strlen( $digits ) ) {
+			return $sign . str_pad( $digits, $point, '0' );
+		}
+
+		return $sign . substr( $digits, 0, $point ) . '.' . substr( $digits, $point );
+	}
+}

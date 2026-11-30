@@ -47,6 +47,7 @@ require_once $plugin_dir . '/inc/pdf/verifier.php';
 require_once $plugin_dir . '/inc/pdf/rewrite/class-exception.php';
 require_once $plugin_dir . '/inc/pdf/rewrite/class-parser.php';
 require_once $plugin_dir . '/inc/pdf/rewrite/class-document.php';
+require_once $plugin_dir . '/inc/pdf/rewrite/class-writer.php';
 require_once $plugin_dir . '/inc/pdf/bootstrap.php';
 require_once $plugin_dir . '/inc/video/sanitizer.php';
 require_once $plugin_dir . '/inc/video/bootstrap.php';
