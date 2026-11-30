@@ -111,6 +111,19 @@ function memory_multiplier_for_mime( string $mime ) : int {
 }
 
 /**
+ * Raise PHP's memory limit for processing media, as far as WordPress allows.
+ *
+ * WordPress applies `WP_MAX_MEMORY_LIMIT` and the `hm_media_pii_cleaner_memory_limit`
+ * filter. The limits below read the memory limit when they are called, so they
+ * follow the raised value.
+ */
+function raise_memory_limit() : void {
+	if ( function_exists( 'wp_raise_memory_limit' ) ) {
+		wp_raise_memory_limit( 'hm_media_pii_cleaner' );
+	}
+}
+
+/**
  * Convert a PHP ini byte value (for example 128M or -1) to bytes.
  *
  * @param string $value Raw ini value.

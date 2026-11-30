@@ -113,6 +113,8 @@ function sanitize_and_verify( array $metadata, int $attachment_id ) : array {
 		return $metadata;
 	}
 
+	Limits\raise_memory_limit();
+
 	$metadata = Images\filter_attachment_metadata( $metadata );
 
 	switch ( $mime ) {
