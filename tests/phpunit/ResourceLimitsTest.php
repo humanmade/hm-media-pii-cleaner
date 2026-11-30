@@ -31,9 +31,17 @@ class ResourceLimitsTest extends TestCase {
 			Limits\processing_limit_for_mime( 'image/jpeg', $memory_limit, $memory_usage )
 		);
 		$this->assertSame(
-			16 * 1024 * 1024,
+			32 * 1024 * 1024,
 			Limits\processing_limit_for_mime( HM_MEDIA_PII_CLEANER_PDF_MIME, $memory_limit, $memory_usage )
 		);
+	}
+
+	public function test_a_payload_is_checked_against_the_budget_it_is_given() : void {
+		Limits\assert_data_processable( str_repeat( 'x', 1024 ), HM_MEDIA_PII_CLEANER_PDF_MIME, 1024 );
+
+		$this->expectException( Limits\Too_Large_Exception::class );
+
+		Limits\assert_data_processable( str_repeat( 'x', 1025 ), HM_MEDIA_PII_CLEANER_PDF_MIME, 1024 );
 	}
 
 	public function test_upload_prefilter_rejects_covered_file_over_hard_limit() : void {

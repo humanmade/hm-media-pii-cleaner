@@ -57,7 +57,9 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
 	}
 
 	try {
-		Limits\assert_file_processable( $path, HM_MEDIA_PII_CLEANER_PDF_MIME );
+		// One budget, worked out before the file is read, covers the source and the output. The output is checked against it too, so a file that passed is never refused after the rewrite.
+		$budget = Limits\processing_limit_for_mime( HM_MEDIA_PII_CLEANER_PDF_MIME );
+		Limits\assert_file_processable( $path, HM_MEDIA_PII_CLEANER_PDF_MIME, $budget );
 		$document = Rewrite\Document::open( $path );
 
 		$refusal = refusal_detail( Rewrite\classify_document( $document ) );
@@ -68,7 +70,7 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
 		$output       = Rewrite\Writer::write( $document, Rewrite\Policy::overrides( $document ) );
 		$source_pages = count_pages( $document );
 		$document     = null;
-		Limits\assert_data_processable( $output, HM_MEDIA_PII_CLEANER_PDF_MIME );
+		Limits\assert_data_processable( $output, HM_MEDIA_PII_CLEANER_PDF_MIME, $budget );
 	} catch ( Limits\Too_Large_Exception $e ) {
 		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_TOO_LARGE, Status\too_large_detail( $attachment_id, $e ), false );
 	} catch ( Rewrite\Exception $e ) {

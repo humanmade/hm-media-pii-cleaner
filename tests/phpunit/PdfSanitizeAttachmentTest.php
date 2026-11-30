@@ -75,6 +75,23 @@ class PdfSanitizeAttachmentTest extends PdfRewriteTestCase {
 		$this->assertStringContainsString( 'Hello rewrite', $this->pdf_text( $written ) );
 	}
 
+	public function test_the_budget_before_the_rewrite_also_covers_the_output() : void {
+		$path = $this->attach( $this->leaky_pdf() );
+
+		// The memory in use grows after the first reading, as it does once the file and its output are in memory.
+		$readings = 0;
+		\Patchwork\redefine( 'ini_get', fn( string $name ) => 'memory_limit' === $name ? '24M' : \Patchwork\relay() );
+		\Patchwork\redefine( 'memory_get_usage', static function () use ( &$readings ) : int {
+			return 1 === ++$readings ? 0 : 22 * 1024 * 1024;
+		} );
+
+		$outcome = Pdf\sanitize_attachment( 1 );
+
+		$this->assertTrue( $outcome['ok'], $outcome['reason'] );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_SANITIZED, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertStringNotContainsString( 'INFO-AUTHOR-MARKER', $this->everything_in( (string) file_get_contents( $path ) ) );
+	}
+
 	public function test_a_dry_run_changes_nothing() : void {
 		$source = $this->leaky_pdf();
 		$path   = $this->attach( $source );

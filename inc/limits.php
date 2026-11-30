@@ -101,7 +101,7 @@ function configured_limit_for_mime( string $mime ) : int {
  */
 function memory_multiplier_for_mime( string $mime ) : int {
 	if ( HM_MEDIA_PII_CLEANER_PDF_MIME === $mime ) {
-		return 6;
+		return 3;
 	}
 	if ( in_array( $mime, HM_MEDIA_PII_CLEANER_VIDEO_MIMES, true ) ) {
 		return 5;
@@ -243,21 +243,22 @@ function too_large_cause( int $size, string $mime ) : string {
 }
 
 /**
- * Assert that a file can be processed within the current resource budget.
+ * Assert that a file can be processed within a resource budget.
  *
- * @param string $path File path.
- * @param string $mime MIME type.
+ * @param string   $path  File path.
+ * @param string   $mime  MIME type.
+ * @param int|null $limit Largest size allowed, in bytes. When null, the budget the memory in use now leaves.
  * @return int The file size in bytes.
  * @throws \RuntimeException When the file size is unavailable.
  * @throws Too_Large_Exception When the file is over its budget.
  */
-function assert_file_processable( string $path, string $mime ) : int {
+function assert_file_processable( string $path, string $mime, ?int $limit = null ) : int {
 	$size = Storage\size( $path );
 	if ( null === $size ) {
 		throw new \RuntimeException( 'Unable to determine the attachment file size.' );
 	}
 
-	$error = size_error( $size, $mime );
+	$error = null === $limit ? size_error( $size, $mime ) : limit_error( $size, $mime, $limit );
 	if ( '' !== $error ) {
 		throw new Too_Large_Exception( $error, too_large_cause( $size, $mime ) );
 	}
