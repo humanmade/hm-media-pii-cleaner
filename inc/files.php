@@ -324,6 +324,10 @@ function no_quarantine_location_message() : string {
  * or delete that isn't confirmed. A later run tries again, and skips files an
  * earlier run already moved.
  *
+ * A file that is empty although the metadata records a size for it is a lost
+ * file, not an unsafe one, so no file is copied or deleted and no record is
+ * written. The result says to restore it from a backup.
+ *
  * The quarantine directory's storage handler prepares the directory and names
  * each destination file. An S3 Uploads quarantine directory is a key prefix, so
  * it is never created, and its files keep their basenames: they share one
@@ -385,6 +389,15 @@ function quarantine_attachment( int $attachment_id ) : array {
 		];
 	}
 
+	$empty_detail = empty_file_detail( $attachment_id, $paths );
+
+	if ( '' !== $empty_detail ) {
+		return [
+			'ok'     => false,
+			'detail' => $empty_detail . not_files_note( $skipped ),
+		];
+	}
+
 	$base      = quarantine_base_dir();
 	$directory = '' === $base ? '' : trailingslashit( $base ) . $attachment_id;
 	$handler   = '' === $directory ? null : Storage\handler_for( $directory );
@@ -443,6 +456,49 @@ function quarantine_attachment( int $attachment_id ) : array {
 		'ok'     => true,
 		'detail' => 'Public attachment files were quarantined.' . not_files_note( $skipped ),
 	];
+}
+
+/**
+ * Find an attachment file that is empty although its metadata records a size.
+ *
+ * The main file's recorded size is the metadata `filesize`, and a generated
+ * size file's is the `filesize` of the size whose file has the same name. Files
+ * with no recorded size are never reported.
+ *
+ * @param int      $attachment_id Attachment post ID.
+ * @param string[] $paths         Paths of files that exist, the main file first.
+ * @return string Description of the first such file, or an empty string when there is none.
+ */
+function empty_file_detail( int $attachment_id, array $paths ) : string {
+	$metadata = null;
+	$main     = null;
+
+	foreach ( $paths as $path ) {
+		if ( 0 !== Storage\size( $path ) ) {
+			continue;
+		}
+
+		$metadata ??= wp_get_attachment_metadata( $attachment_id );
+		$main     ??= get_attached_file( $attachment_id );
+		$recorded   = 0;
+
+		if ( $path === $main ) {
+			$recorded = (int) ( $metadata['filesize'] ?? 0 );
+		} elseif ( ! empty( $metadata['sizes'] ) && is_array( $metadata['sizes'] ) ) {
+			foreach ( $metadata['sizes'] as $size ) {
+				if ( ! empty( $size['file'] ) && wp_basename( $size['file'] ) === wp_basename( $path ) ) {
+					$recorded = (int) ( $size['filesize'] ?? 0 );
+					break;
+				}
+			}
+		}
+
+		if ( $recorded > 0 ) {
+			return sprintf( 'The file is empty, but its recorded size is %d bytes. Restore it from a backup.', $recorded );
+		}
+	}
+
+	return '';
 }
 
 /**
