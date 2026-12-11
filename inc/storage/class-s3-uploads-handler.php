@@ -245,8 +245,9 @@ class S3_Uploads_Handler extends Handler {
 	 * Write a stream to an object with one PUT request that is never public.
 	 *
 	 * Exactly `$expected_size` bytes are read from the stream while their SHA-256
-	 * hash is taken, and they are kept in a temporary stream. The write fails when
-	 * the stream has fewer or more bytes. The ACL is `private`, unless the
+	 * and MD5 hashes are taken, and they are kept in a temporary stream. The write
+	 * fails when the stream has fewer or more bytes. The PUT carries the MD5, so S3
+	 * rejects a body that isn't those bytes. The ACL is `private`, unless the
 	 * `hm_media_pii_cleaner_s3_acl_params` filter says otherwise. The write counts
 	 * only when the stored object, read back through the S3 client, has the size
 	 * and hash of the bytes read, and any other object is deleted.
@@ -269,6 +270,7 @@ class S3_Uploads_Handler extends Handler {
 
 		try {
 			$hash      = hash_init( 'sha256' );
+			$md5       = hash_init( 'md5' );
 			$remaining = $expected_size;
 
 			while ( $remaining > 0 ) {
@@ -279,6 +281,7 @@ class S3_Uploads_Handler extends Handler {
 				}
 
 				hash_update( $hash, $chunk );
+				hash_update( $md5, $chunk );
 				$remaining -= strlen( $chunk );
 			}
 
@@ -288,7 +291,7 @@ class S3_Uploads_Handler extends Handler {
 				return false;
 			}
 
-			if ( ! $this->put_object( $destination, \GuzzleHttp\Psr7\Utils::streamFor( $spool ), 'private', $expected_size ) ) {
+			if ( ! $this->put_object( $destination, \GuzzleHttp\Psr7\Utils::streamFor( $spool ), 'private', $expected_size, base64_encode( hash_final( $md5, true ) ) ) ) {
 				return false;
 			}
 
@@ -632,15 +635,19 @@ class S3_Uploads_Handler extends Handler {
 	 * every grant. If the bucket rejects the ACL parameters because it has ACLs
 	 * disabled, the PUT is sent once more without them.
 	 *
-	 * A body that is a stream is rewound before the retry, and the PUT fails when it can't be.
+	 * A string body is sent with its length as `ContentLength` and its MD5 as
+	 * `ContentMD5`, so S3 rejects a body that arrives incomplete. A body that is a
+	 * stream is sent with the `$length` and `$md5` given, and is rewound before the
+	 * retry; the PUT fails when it can't be.
 	 *
 	 * @param string                                       $path      `s3://bucket/key` URL.
 	 * @param string|\Psr\Http\Message\StreamInterface     $body      Complete object contents.
 	 * @param string|null                                  $fixed_acl Canned ACL for an object that doesn't exist yet. When null, the existing object's grants are kept.
-	 * @param int|null                                     $length    Size of the body in bytes, sent as its `ContentLength`. When null, the SDK works it out.
+	 * @param int|null                                     $length    Size of a stream body in bytes, sent as its `ContentLength`. When null, the SDK works it out.
+	 * @param string|null                                  $md5       Base64 MD5 of a stream body, sent as its `ContentMD5`.
 	 * @return bool Whether the PUT succeeded.
 	 */
-	private function put_object( string $path, string|\Psr\Http\Message\StreamInterface $body, ?string $fixed_acl = null, ?int $length = null ) : bool {
+	private function put_object( string $path, string|\Psr\Http\Message\StreamInterface $body, ?string $fixed_acl = null, ?int $length = null, ?string $md5 = null ) : bool {
 		$location = self::parse_path( $path );
 
 		if ( null === $location ) {
@@ -654,8 +661,17 @@ class S3_Uploads_Handler extends Handler {
 			'Body'   => $body,
 		];
 
+		if ( is_string( $body ) ) {
+			$length = strlen( $body );
+			$md5    = base64_encode( md5( $body, true ) );
+		}
+
 		if ( null !== $length ) {
 			$params['ContentLength'] = $length;
+		}
+
+		if ( null !== $md5 ) {
+			$params['ContentMD5'] = $md5;
 		}
 
 		try {

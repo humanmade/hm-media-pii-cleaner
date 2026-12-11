@@ -75,6 +75,8 @@ class StorageClientBackedTest extends TestCase {
 				'Bucket'             => 'bucket',
 				'Key'                => 'uploads/2026/01/file.pdf',
 				'Body'               => 'sanitized bytes',
+				'ContentLength'      => 15,
+				'ContentMD5'         => base64_encode( md5( 'sanitized bytes', true ) ),
 				'ContentType'        => 'application/pdf',
 				'CacheControl'       => 'max-age=3600',
 				'ContentDisposition' => 'inline',
@@ -94,6 +96,40 @@ class StorageClientBackedTest extends TestCase {
 		foreach ( $this->s3_calls( 'PutObject' ) as $put ) {
 			$this->assertNotSame( '', $put['Body'] );
 		}
+	}
+
+	public function test_a_put_carries_the_length_and_md5_of_its_body() : void {
+		$body = str_repeat( 'sanitized bytes ', 1000 );
+		$this->queue_replacement( $body );
+
+		$this->assertTrue( Storage\write( self::PATH, $body ) );
+
+		$put = $this->the_put();
+		$this->assertSame( strlen( $body ), $put['ContentLength'] );
+		$this->assertSame( base64_encode( md5( $body, true ) ), $put['ContentMD5'] );
+	}
+
+	public function test_an_empty_body_still_carries_its_md5() : void {
+		$this->queue_replacement( '' );
+
+		$this->assertTrue( Storage\write( self::PATH, '' ) );
+
+		$put = $this->the_put();
+		$this->assertSame( 0, $put['ContentLength'] );
+		$this->assertSame( base64_encode( md5( '', true ) ), $put['ContentMD5'] );
+	}
+
+	public function test_a_put_params_filter_that_removes_the_checksum_is_obeyed() : void {
+		$this->queue_replacement( 'sanitized bytes', [], 'private' );
+		Filters\expectApplied( 's3_uploads_putObject_params' )->once()->andReturnUsing(
+			static fn( array $params ) : array => array_diff_key( $params, array_flip( [ 'ContentMD5' ] ) )
+		);
+
+		$this->assertTrue( Storage\write( self::PATH, 'sanitized bytes' ) );
+
+		$put = $this->the_put();
+		$this->assertArrayNotHasKey( 'ContentMD5', $put );
+		$this->assertSame( 15, $put['ContentLength'] );
 	}
 
 	public function test_authenticated_read_is_preserved() : void {
@@ -155,7 +191,7 @@ class StorageClientBackedTest extends TestCase {
 		$this->assertSame( 'emailAddress="acl@example.com"', $put['GrantWriteACP'] );
 		$this->assertArrayNotHasKey( 'ACL', $put );
 		$this->assertSame(
-			[ 'Bucket', 'Key', 'Body', 'GrantFullControl', 'GrantRead', 'GrantReadACP', 'GrantWriteACP' ],
+			[ 'Bucket', 'Key', 'Body', 'ContentLength', 'ContentMD5', 'GrantFullControl', 'GrantRead', 'GrantReadACP', 'GrantWriteACP' ],
 			array_keys( $put ),
 			'The WRITE grant is left out.'
 		);
@@ -182,7 +218,7 @@ class StorageClientBackedTest extends TestCase {
 		$put = $this->the_put();
 		$this->assertSame( $headers, array_intersect_key( $put, $headers ) );
 		$this->assertArrayNotHasKey( 'VersionId', $put );
-		$this->assertArrayNotHasKey( 'ContentLength', $put );
+		$this->assertSame( 15, $put['ContentLength'], 'The length is the new body\'s, not the existing object\'s.' );
 	}
 
 	public function test_absent_headers_are_not_sent() : void {
@@ -191,7 +227,7 @@ class StorageClientBackedTest extends TestCase {
 		$this->assertTrue( Storage\write( self::PATH, 'sanitized bytes' ) );
 
 		$this->assertSame(
-			[ 'Bucket', 'Key', 'Body', 'ContentType', 'GrantFullControl' ],
+			[ 'Bucket', 'Key', 'Body', 'ContentLength', 'ContentMD5', 'ContentType', 'GrantFullControl' ],
 			array_keys( $this->the_put() )
 		);
 	}
@@ -208,7 +244,7 @@ class StorageClientBackedTest extends TestCase {
 		$this->assertTrue( Storage\write( self::PATH, 'sanitized bytes' ) );
 
 		$this->assertSame( self::WRITE_COMMANDS, $this->s3_command_names() );
-		$this->assertSame( [ 'Bucket', 'Key', 'Body' ], array_keys( $this->the_put() ) );
+		$this->assertSame( [ 'Bucket', 'Key', 'Body', 'ContentLength', 'ContentMD5' ], array_keys( $this->the_put() ) );
 	}
 
 	public static function acl_unsupported_errors() : array {
@@ -233,7 +269,7 @@ class StorageClientBackedTest extends TestCase {
 		$puts = $this->s3_calls( 'PutObject' );
 		$this->assertCount( 2, $puts );
 		$this->assertSame( 'id="owner"', $puts[0]['GrantFullControl'] );
-		$this->assertSame( [ 'Bucket', 'Key', 'Body' ], array_keys( $puts[1] ) );
+		$this->assertSame( [ 'Bucket', 'Key', 'Body', 'ContentLength', 'ContentMD5' ], array_keys( $puts[1] ) );
 		$this->assertSame( 'sanitized bytes', $puts[1]['Body'] );
 		$this->assertSame( [ self::PATH ], Files\take_replaced_paths() );
 	}
@@ -377,7 +413,7 @@ class StorageClientBackedTest extends TestCase {
 
 		$this->assertTrue( Storage\write( self::PATH, 'sanitized bytes' ) );
 
-		$this->assertSame( [ 'Bucket', 'Key', 'Body' ], array_keys( $this->the_put() ) );
+		$this->assertSame( [ 'Bucket', 'Key', 'Body', 'ContentLength', 'ContentMD5' ], array_keys( $this->the_put() ) );
 	}
 
 	public function test_acl_params_filter_cannot_change_other_parameters() : void {
@@ -419,6 +455,7 @@ class StorageClientBackedTest extends TestCase {
 		$put = $this->the_put();
 		$this->assertSame( 'private', $put['ACL'] );
 		$this->assertSame( 12, $put['ContentLength'] );
+		$this->assertSame( base64_encode( md5( 'unsafe bytes', true ) ), $put['ContentMD5'] );
 		$this->assertSame( [ 'unsafe bytes' ], $bodies );
 		$this->assertSame( [ 'PutObject', 'HeadObject', 'GetObject' ], $this->s3_command_names(), 'The destination is not looked up before the PUT, and is read back and hashed after it.' );
 		$this->assertSame( [], Files\take_replaced_paths() );
@@ -475,6 +512,7 @@ class StorageClientBackedTest extends TestCase {
 		$this->assertSame( [ 'PutObject', 'HeadObject', 'GetObject' ], $this->s3_command_names(), 'The PUT is read back and hashed.' );
 		$this->assertSame( 'private', $put['ACL'] );
 		$this->assertSame( 12, $put['ContentLength'] );
+		$this->assertSame( base64_encode( md5( 'unsafe bytes', true ) ), $put['ContentMD5'] );
 		$this->assertSame( [ 'unsafe bytes' ], $bodies, 'The one PUT carries the whole body.' );
 	}
 
@@ -960,7 +998,7 @@ class StorageClientBackedTest extends TestCase {
 
 		$put = $this->the_put();
 		$this->assertSame( 'private', $put['ACL'] );
-		$this->assertSame( [ 'Bucket', 'Key', 'Body', 'ACL' ], array_keys( $put ) );
+		$this->assertSame( [ 'Bucket', 'Key', 'Body', 'ContentLength', 'ContentMD5', 'ACL' ], array_keys( $put ) );
 	}
 
 	public function test_an_acl_and_grants_from_the_acl_params_filter_are_not_sent_together() : void {
