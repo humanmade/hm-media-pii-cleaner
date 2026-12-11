@@ -346,6 +346,10 @@ function no_quarantine_location_message() : string {
  * location, or one that can't be made private, never leads to a deletion. Every
  * file is left in place, no record is written, and the next run tries again.
  *
+ * A local quarantine directory that can't be created because the disk is full
+ * or a quota is used up never leads to a deletion either. Every file is left in
+ * place, no record is written, and the next run tries again.
+ *
  * @param int $attachment_id Attachment post ID.
  * @return array{ok: bool, detail: string}
  */
@@ -423,6 +427,13 @@ function quarantine_attachment( int $attachment_id ) : array {
 		return [
 			'ok'     => false,
 			'detail' => sprintf( 'Quarantine directory failed a safety check (%s); quarantine will be retried.', substr( $prepared, 7 ) ) . $notes,
+		];
+	}
+
+	if ( 'no_space' === $prepared ) {
+		return [
+			'ok'     => false,
+			'detail' => 'Not enough disk space to create the quarantine directory, so the files were left in place and their URLs stay hidden; quarantine will be retried.' . not_files_note( $skipped ),
 		];
 	}
 

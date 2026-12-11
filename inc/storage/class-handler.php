@@ -368,16 +368,21 @@ class Handler {
 	 * existing parent that is a link, belongs to someone else or can't be made
 	 * private is the likely reason, and that is a failed safety check. So is the
 	 * nearest existing parent when this process can't write to it, such as a
-	 * directory that another user owns.
+	 * directory that another user owns. When none of those apply, a local
+	 * directory that can't be created because the disk is full or a quota is
+	 * used up is `no_space`.
 	 *
 	 * @param string $dir    Directory path or stream URL.
 	 * @param bool   $strict Whether the strict rules apply to a local directory.
-	 * @return string `ok` when the directory exists and, for a local path, is private. `uncreatable` when it can't be created. `unsafe:` followed by a short reason, such as `its parent directory is a symbolic link`, when a local directory exists but fails a safety check.
+	 * @return string `ok` when the directory exists and, for a local path, is private. `no_space` when a local directory can't be created because the disk is full or a quota is used up. `uncreatable` when it can't be created for another reason. `unsafe:` followed by a short reason, such as `its parent directory is a symbolic link`, when a local directory exists but fails a safety check.
 	 */
 	public function prepare_directory( string $dir, bool $strict = true ) : string {
 		$local = is_local_path( $dir );
 
+		error_clear_last();
+
 		if ( ! wp_mkdir_p( $dir ) ) {
+			$error      = error_get_last();
 			$unwritable = $local ? $this->unwritable_parent_problem( $dir ) : '';
 			$problem    = $local ? $this->directory_problem( $dir, $strict, false ) : '';
 
@@ -385,7 +390,11 @@ class Handler {
 				$problem = $unwritable;
 			}
 
-			return '' === $problem ? 'uncreatable' : 'unsafe:' . $problem;
+			if ( '' !== $problem ) {
+				return 'unsafe:' . $problem;
+			}
+
+			return $local && $this->disk_is_full( $dir, $error ) ? 'no_space' : 'uncreatable';
 		}
 
 		if ( ! $local ) {
@@ -407,15 +416,48 @@ class Handler {
 	 * @return string The reason the nearest existing parent can't be written to, or an empty string when there is no such parent or it can be written to.
 	 */
 	private function unwritable_parent_problem( string $dir ) : string {
+		$parent = $this->nearest_existing_parent( $dir );
+
+		clearstatcache( true, $parent );
+
+		return is_dir( $parent ) && ! wp_is_writable( $parent ) ? 'an existing parent directory is not writable by this process' : '';
+	}
+
+	/**
+	 * Find the nearest parent of a local path that exists.
+	 *
+	 * @param string $dir Local directory path.
+	 * @return string The parent path, or the root of the path when none of its parents exists.
+	 */
+	private function nearest_existing_parent( string $dir ) : string {
 		$parent = dirname( rtrim( $dir, '/' ) );
 
 		while ( $parent !== dirname( $parent ) && ! is_dir( $parent ) ) {
 			$parent = dirname( $parent );
 		}
 
-		clearstatcache( true, $parent );
+		return $parent;
+	}
 
-		return is_dir( $parent ) && ! wp_is_writable( $parent ) ? 'an existing parent directory is not writable by this process' : '';
+	/**
+	 * Check whether a local directory couldn't be created because the disk is full or a quota is used up.
+	 *
+	 * @param string                                                          $dir   Local directory path that couldn't be created.
+	 * @param array{type: int, message: string, file: string, line: int}|null $error The last PHP error after the failed attempt, if any.
+	 * @return bool Whether the error says there is no space or the quota is exceeded, or the nearest existing parent has less than 1 MiB free. A free space that PHP can't report, or a `disk_free_space()` that is disabled, is ignored.
+	 */
+	private function disk_is_full( string $dir, ?array $error ) : bool {
+		if ( null !== $error && 1 === preg_match( '/No space left on device|Dis[ck] quota exceeded/i', $error['message'] ) ) {
+			return true;
+		}
+
+		if ( ! function_exists( 'disk_free_space' ) ) {
+			return false;
+		}
+
+		$free = @disk_free_space( $this->nearest_existing_parent( $dir ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a failure means the free space is unknown.
+
+		return false !== $free && $free < 1048576;
 	}
 
 	/**
