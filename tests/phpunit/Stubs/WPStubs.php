@@ -165,10 +165,19 @@ if ( ! function_exists( 'wp_is_stream' ) ) {
 }
 
 if ( ! function_exists( 'wp_tempnam' ) ) {
-	function wp_tempnam( string $filename = '' ) : string {
+	/**
+	 * Like core, the file name is joined straight onto the directory, which needs its trailing slash.
+	 */
+	function wp_tempnam( string $filename = '', string $dir = '' ) : string {
 		$GLOBALS['hm_test_tempnam_names'][] = $filename;
 
-		return tempnam( get_temp_dir(), '' === $filename ? 'wp-test-' : basename( $filename ) );
+		$dir  = '' === $dir ? get_temp_dir() : $dir;
+		$path = $dir . ( '' === $filename ? 'wp-test-' : basename( $filename ) ) . '-' . bin2hex( random_bytes( 4 ) ) . '.tmp';
+		touch( $path );
+		chmod( $path, 0600 );
+		$GLOBALS['hm_test_tempnam_paths'][] = $path;
+
+		return $path;
 	}
 }
 

@@ -65,7 +65,8 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
 	$rewritten = rewrite_source( $attachment_id, $path );
 
 	if ( isset( $rewritten['status'] ) ) {
-		return finish( $attachment_id, $dry_run, $rewritten['status'], $rewritten['detail'], false );
+		// A PDF that couldn't be copied for checking is recorded as failed without quarantine, so its file stays where it is for the next run to check.
+		return finish( $attachment_id, $dry_run, $rewritten['status'], $rewritten['detail'], false, HM_MEDIA_PII_CLEANER_STATUS_FAILED !== $rewritten['status'] );
 	}
 
 	[ 'output' => $output, 'source_pages' => $source_pages ] = $rewritten;
@@ -73,7 +74,7 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
 	try {
 		$verification = verify( $source_pages, $output );
 	} catch ( Rewrite\Exception $e ) {
-		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FAILED, TEMP_SPACE_CHECK_DETAIL, false );
+		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FAILED, TEMP_SPACE_CHECK_DETAIL, false, false );
 	}
 
 	if ( ! $verification['ok'] ) {
@@ -159,13 +160,6 @@ function rewrite_source( int $attachment_id, string $path ) : array {
 			'detail' => Status\too_large_detail( $attachment_id, $e ),
 		];
 	} catch ( Rewrite\Exception $e ) {
-		if ( Rewrite\Exception::TEMP_SPACE === $e->get_reason() ) {
-			return [
-				'status' => HM_MEDIA_PII_CLEANER_STATUS_FAILED,
-				'detail' => TEMP_SPACE_CHECK_DETAIL,
-			];
-		}
-
 		return [
 			'status' => HM_MEDIA_PII_CLEANER_STATUS_FLAGGED,
 			'detail' => refusal_detail( 'unreadable', $e ),
@@ -178,8 +172,8 @@ function rewrite_source( int $attachment_id, string $path ) : array {
 	} finally {
 		$document?->close();
 
-		if ( $local['temporary'] ?? false ) {
-			wp_delete_file( $local['path'] );
+		if ( null !== $local ) {
+			Storage\release_local_copy( $local );
 		}
 	}
 
@@ -246,9 +240,10 @@ function write_file( string $path, string $data ) : bool {
  * @param string $status        Status constant to record.
  * @param string $reason        Detail/reason text.
  * @param bool   $ok            Whether this counts as an overall success.
+ * @param bool   $quarantine    Whether a flagged or failed status may quarantine the attachment's files.
  * @return array{ok: bool, reason: string, status: string}
  */
-function finish( int $attachment_id, bool $dry_run, string $status, string $reason, bool $ok ) : array {
+function finish( int $attachment_id, bool $dry_run, string $status, string $reason, bool $ok, bool $quarantine = true ) : array {
 	if ( HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE === $status ) {
 		if ( ! Status\record_unavailable( $attachment_id, $reason, $dry_run ) ) {
 			$status = Status\get_status( $attachment_id ) ?: HM_MEDIA_PII_CLEANER_STATUS_FLAGGED;
@@ -260,7 +255,7 @@ function finish( int $attachment_id, bool $dry_run, string $status, string $reas
 			$reason .= sprintf( ' The attachment is already %s, so its status is left unchanged.', Files\is_quarantined( $attachment_id ) ? 'quarantined' : $status );
 		}
 	} elseif ( ! $dry_run ) {
-		Status\set_status( $attachment_id, $status, $reason );
+		Status\set_status( $attachment_id, $status, $reason, $quarantine );
 	}
 	return [
 		'ok' => $ok,

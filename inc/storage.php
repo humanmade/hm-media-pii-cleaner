@@ -169,12 +169,12 @@ function size( string $path ) : ?int {
  *
  * That is `get_temp_dir()`, unless it is inside a served directory, and then PHP's system temporary directory.
  *
- * @return string Directory path.
+ * @return string Directory path, with a trailing slash.
  */
 function temp_dir() : string {
 	$directory = get_temp_dir();
 
-	return Files\is_in_served_directory( $directory ) ? sys_get_temp_dir() : $directory;
+	return trailingslashit( Files\is_in_served_directory( $directory ) ? sys_get_temp_dir() : $directory );
 }
 
 /**
@@ -253,11 +253,22 @@ function local_copy( string $path ) : array {
 		}
 	} finally {
 		if ( '' === $result['path'] ) {
-			wp_delete_file( $file );
+			delete_temp_file( $file );
 		}
 	}
 
 	return [ 'reason' => 'download' ] + $result;
+}
+
+/**
+ * Access the per-request list of temporary files that are deleted when PHP shuts down if they are still there.
+ *
+ * @return true[] Reference to the list, keyed by file path.
+ */
+function &temp_files_to_delete() : array {
+	static $files = [];
+
+	return $files;
 }
 
 /**
@@ -266,13 +277,13 @@ function local_copy( string $path ) : array {
  * @param string $file File path.
  */
 function delete_at_shutdown( string $file ) : void {
-	static $files = null;
+	static $registered = false;
 
-	if ( null === $files ) {
-		$files = [];
+	if ( ! $registered ) {
+		$registered = true;
 		register_shutdown_function(
-			static function () use ( &$files ) : void {
-				foreach ( $files as $remaining ) {
+			static function () : void {
+				foreach ( array_keys( temp_files_to_delete() ) as $remaining ) {
 					if ( is_file( $remaining ) ) {
 						wp_delete_file( $remaining );
 					}
@@ -281,7 +292,31 @@ function delete_at_shutdown( string $file ) : void {
 		);
 	}
 
-	$files[] = $file;
+	$files          = &temp_files_to_delete();
+	$files[ $file ] = true;
+}
+
+/**
+ * Delete a temporary file and stop watching for it at shutdown.
+ *
+ * @param string $file File path.
+ */
+function delete_temp_file( string $file ) : void {
+	wp_delete_file( $file );
+
+	$files = &temp_files_to_delete();
+	unset( $files[ $file ] );
+}
+
+/**
+ * Delete a copy that `local_copy()` made. A local path that was returned as it is stays.
+ *
+ * @param array $copy Result of `local_copy()`.
+ */
+function release_local_copy( array $copy ) : void {
+	if ( $copy['temporary'] ?? false ) {
+		delete_temp_file( $copy['path'] );
+	}
 }
 
 /**

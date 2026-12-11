@@ -24,7 +24,7 @@ class TempFilesTest extends TestCase {
 	}
 
 	protected function tearDown() : void {
-		unset( $GLOBALS['hm_test_temp_dir'], $GLOBALS['hm_test_tempnam_names'] );
+		unset( $GLOBALS['hm_test_temp_dir'], $GLOBALS['hm_test_tempnam_names'], $GLOBALS['hm_test_tempnam_paths'], $GLOBALS['hm_test_upload_basedir'] );
 		$this->remove( $this->temp_dir );
 		parent::tearDown();
 	}
@@ -185,6 +185,29 @@ class TempFilesTest extends TestCase {
 
 		$this->assertCount( 1, $GLOBALS['hm_test_tempnam_names'] );
 		$this->assertStringStartsWith( HM_MEDIA_PII_CLEANER_TEMP_PREFIX, $GLOBALS['hm_test_tempnam_names'][0] );
+	}
+
+	public function test_the_ooxml_temp_file_goes_in_the_system_temp_dir_when_the_temp_dir_is_served() : void {
+		$GLOBALS['hm_test_upload_basedir'] = $this->temp_dir;
+
+		try {
+			Ooxml\strip_ooxml_metadata( "PK\x03\x04 not a package" );
+			$this->fail( 'The package was accepted.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertSame( [], $this->names() );
+		}
+
+		$this->assertCount( 1, $GLOBALS['hm_test_tempnam_paths'] );
+		$this->assertStringStartsWith( rtrim( sys_get_temp_dir(), '/' ) . '/' . HM_MEDIA_PII_CLEANER_TEMP_PREFIX, $GLOBALS['hm_test_tempnam_paths'][0] );
+		$this->assertFileDoesNotExist( $GLOBALS['hm_test_tempnam_paths'][0] );
+	}
+
+	public function test_the_temp_dir_ends_in_a_slash() : void {
+		$this->assertSame( $this->temp_dir . '/', Storage\temp_dir() );
+
+		$GLOBALS['hm_test_upload_basedir'] = $this->temp_dir;
+
+		$this->assertSame( rtrim( sys_get_temp_dir(), '/' ) . '/', Storage\temp_dir() );
 	}
 
 	public function test_the_ooxml_temp_file_is_deleted_after_a_successful_strip() : void {

@@ -54,6 +54,8 @@ class PdfLocalCopyTest extends PdfRewriteTestCase {
 		parent::setUp();
 		$this->set_up_s3();
 		FakeS3StreamWrapper::register();
+		$files = &Storage\temp_files_to_delete();
+		$files = [];
 
 		$this->meta     = [];
 		$this->saved    = [];
@@ -218,7 +220,7 @@ class PdfLocalCopyTest extends PdfRewriteTestCase {
 		$local = Storage\local_copy( self::PATH );
 
 		$this->assertTrue( $local['temporary'] );
-		wp_delete_file( $local['path'] );
+		Storage\release_local_copy( $local );
 	}
 
 	public function test_unknown_free_space_does_not_stop_the_copy() : void {
@@ -228,7 +230,7 @@ class PdfLocalCopyTest extends PdfRewriteTestCase {
 		$local = Storage\local_copy( self::PATH );
 
 		$this->assertTrue( $local['temporary'] );
-		wp_delete_file( $local['path'] );
+		Storage\release_local_copy( $local );
 	}
 
 	public function test_a_stream_wrapper_file_is_copied_through_its_stream() : void {
@@ -243,7 +245,7 @@ class PdfLocalCopyTest extends PdfRewriteTestCase {
 			$this->assertSame( 'remote bytes', file_get_contents( $local['path'] ) );
 			$this->assertStringStartsWith( HM_MEDIA_PII_CLEANER_TEMP_PREFIX, basename( $local['path'] ) );
 			$this->assertSame( 0600, fileperms( $local['path'] ) & 0777 );
-			wp_delete_file( $local['path'] );
+			Storage\release_local_copy( $local );
 		} finally {
 			DirectoryStreamWrapper::unregister( 'hmpcdir' );
 			@unlink( $this->temp_dir . '-remote/uploads/doc.pdf' );
@@ -362,13 +364,12 @@ class PdfLocalCopyTest extends PdfRewriteTestCase {
 		$this->assertSame( [], $this->leftovers() );
 	}
 
-	public function test_too_little_free_space_fails_the_attachment_and_hides_its_url() : void {
+	public function test_too_little_free_space_fails_the_attachment_without_quarantine_and_the_next_run_cleans_it() : void {
 		$source = $this->leaky_pdf();
-		\Patchwork\redefine( 'disk_free_space', fn() => 3 * 1024 * 1024.0 );
-		\Patchwork\redefine( 'HM\\MediaPiiCleaner\\Files\\quarantine_attachment', fn() => [
-			'ok'     => false,
-			'detail' => 'Quarantine stubbed.',
-		] );
+		$free   = 3 * 1024 * 1024.0;
+		\Patchwork\redefine( 'disk_free_space', static function () use ( &$free ) {
+			return $free;
+		} );
 		$this->quarantine = true;
 		$this->queue_s3( $this->s3_head( strlen( $source ) ) );
 
@@ -378,11 +379,37 @@ class PdfLocalCopyTest extends PdfRewriteTestCase {
 		$this->assertFalse( $outcome['ok'] );
 		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FAILED, $outcome['status'] );
 		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FAILED, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
-		$this->assertStringStartsWith( $expected, $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
+		$this->assertSame( $expected, $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
 		$this->assertSame( $expected, $outcome['reason'] );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta, 'Nothing is quarantined.' );
+		$this->assertSame( [ 'HeadObject' ], $this->s3_command_names(), 'The object is left where it is.' );
 		$this->assertSame( '', RenderGuard\filter_attachment_url( 'https://example.test/uploads/file.pdf', 1 ), 'The URL is hidden while quarantine is on.' );
-		$this->assertSame( [ 'HeadObject' ], $this->s3_command_names() );
 		$this->assertSame( [], $this->leftovers() );
+
+		// The next run has room, finds the file in place and cleans it.
+		$free   = 1.0e12;
+		$bodies = [];
+		Storage\flush_cache();
+		$this->queue_s3(
+			...$this->read_answers( $source ),
+			...[
+				$this->s3_acl( 'private' ),
+				$this->s3_put_recording( $bodies ),
+				function () use ( &$bodies ) : Result {
+					return $this->s3_head( strlen( $bodies[0] ) );
+				},
+				function () use ( &$bodies ) : Result {
+					return $this->s3_body( $bodies[0] );
+				},
+			]
+		);
+
+		$second = Pdf\sanitize_attachment( 1 );
+
+		$this->assertTrue( $second['ok'], $second['reason'] );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_SANITIZED, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertSame( [], $this->leftovers() );
+		$this->assertSame( [], Storage\temp_files_to_delete(), 'No copy is left on the shutdown list.' );
 	}
 
 	public function test_a_failed_download_fails_the_attachment() : void {
@@ -438,7 +465,7 @@ class PdfLocalCopyTest extends PdfRewriteTestCase {
 		$local = Storage\local_copy( self::PATH );
 
 		$this->assertTrue( $local['temporary'] );
-		wp_delete_file( $local['path'] );
+		Storage\release_local_copy( $local );
 	}
 
 	public function test_a_temp_dir_inside_a_served_directory_is_not_used() : void {
@@ -454,7 +481,7 @@ class PdfLocalCopyTest extends PdfRewriteTestCase {
 		$this->assertTrue( $local['temporary'] );
 		$this->assertSame( realpath( sys_get_temp_dir() ), realpath( dirname( $local['path'] ) ) );
 		$this->assertSame( [], $this->leftovers() );
-		wp_delete_file( $local['path'] );
+		Storage\release_local_copy( $local );
 	}
 
 	public function test_output_that_cannot_be_held_in_a_temporary_stream_fails_the_attachment() : void {
