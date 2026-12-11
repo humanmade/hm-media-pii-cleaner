@@ -145,6 +145,19 @@ function walk_attachments( array $args, array $assoc_args, $mime_types, callable
 }
 
 /**
+ * Is a flag switched on?
+ *
+ * WP-CLI passes `--flag` as true, and `--no-flag` and `--flag=false` as something else, so only true counts.
+ *
+ * @param array  $assoc_args Flags.
+ * @param string $name       Flag name.
+ * @return bool
+ */
+function flag_is_on( array $assoc_args, string $name ) : bool {
+	return true === ( $assoc_args[ $name ] ?? false );
+}
+
+/**
  * Walk the attachments that have a post meta record, in bounded batches that advance by ID.
  *
  * Every registered post status is included, trash too. Explicit IDs are passed to the callback
@@ -195,7 +208,7 @@ function walk_attachments_with_meta( array $args, array $assoc_args, string $met
 		return;
 	}
 
-	if ( ! isset( $assoc_args['all'] ) ) {
+	if ( ! flag_is_on( $assoc_args, 'all' ) ) {
 		\WP_CLI::error( 'Specify one or more attachment IDs, or pass --all.' );
 	}
 

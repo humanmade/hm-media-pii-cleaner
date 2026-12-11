@@ -5,6 +5,7 @@ namespace HM\MediaPiiCleaner\Tests;
 use Brain\Monkey\Functions;
 use HM\MediaPiiCleaner\Cli;
 use HM\MediaPiiCleaner\Tests\Stubs\FakeWpdb;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 require_once __DIR__ . '/RestoreTestCase.php';
 
@@ -149,5 +150,71 @@ class RestoreCommandTest extends RestoreTestCase {
 		$this->assertStringContainsString( "meta_key = '_hm_media_pii_cleaner_restore_backup'", $this->wpdb->sql[0] );
 		$this->assertContains( '#1: nothing_to_delete — The backup names no quarantine directory.', $this->lines );
 		$this->assertContains( 'Dry run, nothing changed. Use --apply to make the changes: 1 nothing_to_delete.', $this->lines );
+	}
+
+	/**
+	 * @return array<string, array{0: mixed}> What WP-CLI passes for `--no-flag` and `--flag=false`.
+	 */
+	public static function switched_off() : array {
+		return [
+			'--no-flag'    => [ false ],
+			'--flag=false' => [ 'false' ],
+			'--flag=0'     => [ '0' ],
+		];
+	}
+
+	#[DataProvider( 'switched_off' )]
+	public function test_restore_stays_a_dry_run_when_apply_is_switched_off( mixed $value ) : void {
+		$this->quarantined_attachment();
+		$this->wpdb->rows[ self::ID ] = [ 'ID' => self::ID, 'post_status' => 'inherit', 'post_mime_type' => 'image/jpeg', 'meta' => [] ];
+
+		( new Cli\Command() )->restore( [ (string) self::ID ], [ 'apply' => $value ] );
+
+		$this->assertFileDoesNotExist( $this->uploads( 'photo.jpg' ) );
+		$this->assertArrayHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta[ self::ID ] );
+		$this->assertContains( 'Dry run, nothing changed. Use --apply to make the changes: 1 would_restore.', $this->lines );
+	}
+
+	#[DataProvider( 'switched_off' )]
+	public function test_restore_still_guards_against_requarantine_when_force_is_switched_off( mixed $value ) : void {
+		$this->quarantined_attachment();
+		$this->quarantine_enabled( true );
+		$this->wpdb->rows[ self::ID ] = [ 'ID' => self::ID, 'post_status' => 'inherit', 'post_mime_type' => 'image/jpeg', 'meta' => [] ];
+
+		( new Cli\Command() )->restore( [ (string) self::ID ], [ 'apply' => true, 'force' => $value ] );
+
+		$this->assertFileDoesNotExist( $this->uploads( 'photo.jpg' ) );
+		$this->assertContains( 'Applied: 1 quarantine_enabled.', $this->lines );
+	}
+
+	public function test_force_restores_when_quarantine_is_enabled() : void {
+		$this->quarantined_attachment();
+		$this->quarantine_enabled( true );
+		$this->wpdb->rows[ self::ID ] = [ 'ID' => self::ID, 'post_status' => 'inherit', 'post_mime_type' => 'image/jpeg', 'meta' => [] ];
+
+		( new Cli\Command() )->restore( [ (string) self::ID ], [ 'apply' => true, 'force' => true ] );
+
+		$this->assertFileExists( $this->uploads( 'photo.jpg' ) );
+	}
+
+	#[DataProvider( 'switched_off' )]
+	public function test_all_switched_off_is_not_all( mixed $value ) : void {
+		$this->expectExceptionMessage( 'Specify one or more attachment IDs, or pass --all.' );
+
+		( new Cli\Command() )->restore( [], [ 'all' => $value ] );
+	}
+
+	#[DataProvider( 'switched_off' )]
+	public function test_delete_quarantine_copies_stays_a_dry_run_when_apply_is_switched_off( mixed $value ) : void {
+		$this->quarantined_attachment();
+		$this->put( $this->uploads( 'photo.jpg' ), self::MAIN );
+		$this->put( $this->uploads( 'photo-150x150.jpg' ), self::THUMB );
+		$this->meta[ self::ID ] = [ HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META => json_encode( [ 'quarantine' => $this->scratch . '/q/' . self::ID ] ) ];
+		$this->wpdb->rows[ self::ID ] = [ 'ID' => self::ID, 'post_status' => 'inherit', 'post_mime_type' => 'image/jpeg', 'meta' => [] ];
+
+		( new Cli\Command() )->delete_quarantine_copies( [ (string) self::ID ], [ 'apply' => $value ] );
+
+		$this->assertFileExists( $this->quarantine( 'photo.jpg' ) );
+		$this->assertContains( 'Dry run, nothing changed. Use --apply to make the changes: 1 would_delete.', $this->lines );
 	}
 }

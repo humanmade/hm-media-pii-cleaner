@@ -501,7 +501,7 @@ class Command extends \WP_CLI_Command {
 	 * @param array $assoc_args Flags.
 	 */
 	public function restore( $args, $assoc_args ) {
-		$apply = isset( $assoc_args['apply'] );
+		$apply = flag_is_on( $assoc_args, 'apply' );
 		$acl   = $assoc_args['acl'] ?? '';
 
 		if ( isset( $assoc_args['acl'] ) && ! in_array( $acl, self::RESTORE_ACLS, true ) ) {
@@ -518,7 +518,7 @@ class Command extends \WP_CLI_Command {
 			static function ( \WP_Post $attachment ) use ( $apply, $acl, $assoc_args, $results, &$counts ) : void {
 				$id      = $attachment->ID;
 				$status  = Status\get_status( $id );
-				$outcome = Files\restore_attachment( $id, $apply, $acl, isset( $assoc_args['force'] ) );
+				$outcome = Files\restore_attachment( $id, $apply, $acl, flag_is_on( $assoc_args, 'force' ) );
 
 				self::record_restore_outcome( $results, $counts, $id, $status, $outcome );
 			},
@@ -554,7 +554,7 @@ class Command extends \WP_CLI_Command {
 	 * @subcommand delete-quarantine-copies
 	 */
 	public function delete_quarantine_copies( $args, $assoc_args ) {
-		$apply   = isset( $assoc_args['apply'] );
+		$apply   = flag_is_on( $assoc_args, 'apply' );
 		$results = new Results( $assoc_args['report'] ?? '' );
 		$counts  = [];
 
