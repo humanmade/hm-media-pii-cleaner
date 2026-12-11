@@ -588,6 +588,7 @@ final class Document {
 
 		$kinds  = [];
 		$fields = [];
+		$zeroed = [];
 		$first  = $this->parser->token();
 		while ( 'trailer' !== $first ) {
 			$count = $this->parser->token();
@@ -602,9 +603,15 @@ final class Document {
 				if ( ! is_string( $entry_offset ) || ! ctype_digit( $entry_offset ) || ! is_string( $generation ) || ! ctype_digit( $generation ) || ( 'n' !== $status && 'f' !== $status ) ) {
 					throw new Exception( Exception::BAD_XREF, 'PDF cross-reference entry is malformed.' );
 				}
+				// An entry in use at offset 0 is stored as free, and a cross-reference stream can't fill it in.
 				$number            = $first + $i;
-				$kinds[ $number ]  = ( 'n' === $status ? 1 : 0 ) | ( (int) $generation << 2 );
+				$kinds[ $number ]  = ( 'n' === $status && (int) $entry_offset > 0 ? 1 : 0 ) | ( (int) $generation << 2 );
 				$fields[ $number ] = (int) $entry_offset;
+				if ( 'n' === $status && 0 === (int) $entry_offset ) {
+					$zeroed[ $number ] = true;
+				} else {
+					unset( $zeroed[ $number ] );
+				}
 			}
 			$first = $this->parser->token();
 		}
@@ -624,7 +631,7 @@ final class Document {
 
 			[ $stream_kinds, $stream_fields ] = $this->read_xref_stream( $stream_offset );
 			foreach ( $stream_kinds as $number => $kind ) {
-				if ( ! isset( $kinds[ $number ] ) || 0 === ( $kinds[ $number ] & 3 ) ) {
+				if ( ! isset( $kinds[ $number ] ) || ( 0 === ( $kinds[ $number ] & 3 ) && ! isset( $zeroed[ $number ] ) ) ) {
 					$kinds[ $number ]  = $kind;
 					$fields[ $number ] = $stream_fields[ $number ];
 				}
@@ -699,8 +706,8 @@ final class Document {
 				if ( $field3 > 0xFFFFFFFF ) {
 					throw new Exception( Exception::BAD_XREF, 'PDF cross-reference stream has an out-of-range field.' );
 				}
-				// Types above 2 are references to the null object.
-				$kinds[ $number ]  = ( $type <= 2 ? $type : 0 ) | ( $field3 << 2 );
+				// Types above 2, and objects in the file at offset 0, are references to the null object.
+				$kinds[ $number ]  = ( $type <= 2 && ( 1 !== $type || $field2 > 0 ) ? $type : 0 ) | ( $field3 << 2 );
 				$fields[ $number ] = $field2;
 			}
 		}
@@ -793,7 +800,11 @@ final class Document {
 		$start  = $members[ 2 * $index + 1 ];
 		$parser = Parser::from_string( substr( $data, $start, $members[ 2 * $index + 3 ] - $start ) );
 		$value  = $parser->readValue();
-		if ( ! $value instanceof PdfType || false !== $parser->token() ) {
+		$end    = $parser->token();
+		if ( 'endobj' === $end ) {
+			$end = $parser->token();
+		}
+		if ( ! $value instanceof PdfType || false !== $end ) {
 			throw new Exception( Exception::OBJECT_STREAM, 'PDF object stream member is malformed.' );
 		}
 

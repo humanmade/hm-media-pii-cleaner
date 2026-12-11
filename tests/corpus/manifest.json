@@ -490,6 +490,34 @@
         }
     },
     {
+        "file": "generated/objstm-endobj.pdf",
+        "features": [
+            "object_streams",
+            "objstm_endobj"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "title": true
+            }
+        }
+    },
+    {
         "file": "generated/office-metadata.pdf",
         "features": [],
         "markers": [
@@ -664,6 +692,60 @@
         "file": "generated/xmp-compressed.pdf",
         "features": [
             "compressed_xmp"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/xref-offset-zero-referenced.pdf",
+        "features": [
+            "xref_offset_zero"
+        ],
+        "markers": [
+            "PIIMARK-AUTHOR-Q7X",
+            "PIIMARK-CREATOR-Q7X",
+            "PIIMARK-PRODUCER-Q7X",
+            "PIIMARK-SUBJECT-Q7X",
+            "PIIMARK-KEYWORDS-Q7X",
+            "PIIMARK-MSIP-Q7X",
+            "PIIMARK-XMPCREATOR-Q7X",
+            "PIIMARK-XMPTOOL-Q7X",
+            "PIIMARK-XMPPRODUCER-Q7X",
+            "PIIMARK-XMPDOCID-Q7X"
+        ],
+        "text": [
+            "Test bed page 1 body text"
+        ],
+        "expect": {
+            "outcome": "sanitized",
+            "retains": {
+                "title": true
+            }
+        }
+    },
+    {
+        "file": "generated/xref-offset-zero.pdf",
+        "features": [
+            "xref_offset_zero"
         ],
         "markers": [
             "PIIMARK-AUTHOR-Q7X",

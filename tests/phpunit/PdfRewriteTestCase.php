@@ -80,7 +80,7 @@ abstract class PdfRewriteTestCase extends TestCase {
 	 *
 	 * @param array<int, string> $objects    Object bodies by number.
 	 * @param int[]              $compressed Numbers of the non-stream objects to put in an object stream.
-	 * @param array              $options    `predictor` (PNG Up predictor on the cross-reference stream), `hybrid` (write a classic table that points at the stream).
+	 * @param array              $options    `predictor` (PNG Up predictor on the cross-reference stream), `hybrid` (write a classic table that points at the stream), `zero_offset` (numbers of objects to record in use at offset 0).
 	 * @return string
 	 */
 	protected function xref_stream_pdf( array $objects, array $compressed = [], array $options = [] ) : string {
@@ -116,6 +116,9 @@ abstract class PdfRewriteTestCase extends TestCase {
 
 		$xref_offset         = strlen( $pdf );
 		$entries[ $xref_num ] = [ 1, $xref_offset, 0 ];
+		foreach ( $options['zero_offset'] ?? [] as $number ) {
+			$entries[ $number ][1] = 0;
+		}
 		ksort( $entries );
 
 		$rows = '';

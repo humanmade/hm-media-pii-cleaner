@@ -4,7 +4,7 @@ A test bed that runs the PDF sanitizer (`Pdf\sanitize_attachment()`) over many P
 
 ## What is here
 
-- `fixtures/generated/` holds small PDFs made by `generate/generate.py`. Each one carries fake personal metadata built from fixed `PIIMARK-...-Q7X` strings, plus an allowed title (`Test bed title`) that must survive. They cover xref variants, compressed and per-object XMP, outlines, links, forms, tagged structure, attachments, JavaScript, encryption, a signature, damaged files, page labels and PDF 2.0.
+- `fixtures/generated/` holds small PDFs made by `generate/generate.py`. Each one carries fake personal metadata built from fixed `PIIMARK-...-Q7X` strings, plus an allowed title (`Test bed title`) that must survive. They cover xref variants (including object streams whose members end with `endobj` and in-use entries at offset 0), compressed and per-object XMP, outlines, links, forms, tagged structure, attachments, JavaScript, encryption, a signature, damaged files, page labels and PDF 2.0.
 - `fixtures/third-party/verapdf/` holds a few files from the veraPDF corpus. See its `ATTRIBUTION.md`.
 - `manifest.json` has one entry per fixture:
   - `features` lists what the file contains.
