@@ -311,9 +311,32 @@ function no_quarantine_location_message() : string {
 }
 
 /**
+ * Get the directories that lead from the quarantine base to a new quarantine directory, outermost first.
+ *
+ * The last one holds the attachment's files: `<base>/<attachment id>`, or
+ * `<base>/sites/<blog id>/<attachment id>` on multisite.
+ *
+ * @param string $base          Quarantine base directory.
+ * @param int    $attachment_id Attachment post ID.
+ * @return string[]
+ */
+function quarantine_directory_chain( string $base, int $attachment_id ) : array {
+	$segments = is_multisite() ? [ 'sites', (string) get_current_blog_id(), (string) $attachment_id ] : [ (string) $attachment_id ];
+	$chain    = [];
+	$path     = rtrim( $base, '/' );
+
+	foreach ( $segments as $segment ) {
+		$path    .= '/' . $segment;
+		$chain[] = $path;
+	}
+
+	return $chain;
+}
+
+/**
  * Move public files for an unsafe attachment to the quarantine directory.
  *
- * The destination is set by `quarantine_base_dir()`. Each file is renamed into the quarantine when both paths are local. Otherwise
+ * The destination is set by `quarantine_base_dir()` and, on multisite, the current site. Each file is renamed into the quarantine when both paths are local. Otherwise
  * it is copied, and its public source is deleted only once the copy is verified.
  * The quarantine record is written only when every public file is confirmed gone.
  *
@@ -408,7 +431,8 @@ function quarantine_attachment( int $attachment_id ) : array {
 	}
 
 	$base      = quarantine_base_dir();
-	$directory = '' === $base ? '' : trailingslashit( $base ) . $attachment_id;
+	$chain     = '' === $base ? [] : quarantine_directory_chain( $base, $attachment_id );
+	$directory = [] === $chain ? '' : end( $chain );
 	$handler   = '' === $directory ? null : Storage\handler_for( $directory );
 
 	if ( null !== $handler ) {
@@ -422,7 +446,16 @@ function quarantine_attachment( int $attachment_id ) : array {
 		}
 	}
 
-	$prepared = null === $handler ? 'uncreatable' : $handler->prepare_directory( $directory, quarantine_dir_is_default_temp() );
+	$prepared = null === $handler ? 'uncreatable' : 'ok';
+	$strict   = null === $handler ? false : quarantine_dir_is_default_temp();
+
+	foreach ( null === $handler ? [] : $chain as $level ) {
+		$prepared = $handler->prepare_directory( $level, $strict );
+
+		if ( 'ok' !== $prepared ) {
+			break;
+		}
+	}
 
 	if ( str_starts_with( $prepared, 'unsafe:' ) ) {
 		return [

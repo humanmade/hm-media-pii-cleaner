@@ -87,6 +87,33 @@ class QuarantineTest extends IntegrationTestCase {
 		}
 	}
 
+	public function test_sites_with_the_same_attachment_id_and_file_name_keep_separate_copies() : void {
+		define( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIR', $this->url( 'quarantine' ) );
+		$GLOBALS['hm_test_multisite'] = true;
+		$bytes                        = [];
+
+		foreach ( [ 2, 3 ] as $blog_id ) {
+			$GLOBALS['hm_test_blog_id'] = $blog_id;
+			$this->meta                 = [];
+			$key                        = 'uploads/sites/' . $blog_id . '/photo.jpg';
+			$bytes[ $blog_id ]          = random_bytes( 512 );
+			$this->seed( $key, $bytes[ $blog_id ], [ 'ACL' => 'public-read' ] );
+			Functions\when( 'get_attached_file' )->justReturn( $this->url( $key ) );
+			Functions\when( 'wp_get_attachment_metadata' )->justReturn( [] );
+
+			$result = Files\quarantine_attachment( self::ATTACHMENT_ID );
+
+			$this->assertTrue( $result['ok'], $result['detail'] );
+			$this->assertSame( $this->url( 'quarantine/sites/' . $blog_id . '/' . self::ATTACHMENT_ID ), $this->meta[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
+		}
+
+		foreach ( [ 2, 3 ] as $blog_id ) {
+			$this->assertSame( $bytes[ $blog_id ], $this->body( 'quarantine/sites/' . $blog_id . '/' . self::ATTACHMENT_ID . '/photo.jpg' ) );
+		}
+
+		$this->assertSame( 404, $this->head_status( 'quarantine/' . self::ATTACHMENT_ID . '/photo.jpg' ) );
+	}
+
 	public function test_a_key_without_an_extension_is_quarantined_without_core_choosing_a_name() : void {
 		define( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIR', $this->url( 'quarantine' ) );
 		$key   = 'uploads/2026/01/photo';

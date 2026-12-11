@@ -49,7 +49,6 @@ class HookSequencingTest extends TestCase {
 	public function test_ewww_blanket_metadata_removal_is_forced_off() : void {
 		$GLOBALS['hm_test_registered_hooks'] = [];
 		Functions\when( 'get_option' )->justReturn( true );
-		Functions\when( 'is_multisite' )->justReturn( false );
 		Functions\expect( 'update_option' )
 			->once()
 			->with( 'ewww_image_optimizer_metadata_remove', false );

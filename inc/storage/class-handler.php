@@ -372,6 +372,9 @@ class Handler {
 	 * directory that can't be created because the disk is full or a quota is
 	 * used up is `no_space`.
 	 *
+	 * A directory that is there after `wp_mkdir_p()` reports a failure, such as one
+	 * another process made first, is treated like one it made, unless it is a link.
+	 *
 	 * @param string $dir    Directory path or stream URL.
 	 * @param bool   $strict Whether the strict rules apply to a local directory.
 	 * @return string `ok` when the directory exists and, for a local path, is private. `no_space` when a local directory can't be created because the disk is full or a quota is used up. `uncreatable` when it can't be created for another reason. `unsafe:` followed by a short reason, such as `its parent directory is a symbolic link`, when a local directory exists but fails a safety check.
@@ -381,8 +384,15 @@ class Handler {
 
 		error_clear_last();
 
-		if ( ! wp_mkdir_p( $dir ) ) {
-			$error      = error_get_last();
+		$created = wp_mkdir_p( $dir );
+		$error   = error_get_last();
+
+		if ( ! $created ) {
+			clearstatcache( true, $dir );
+			$created = ! is_link( $dir ) && is_dir( $dir );
+		}
+
+		if ( ! $created ) {
 			$unwritable = $local ? $this->unwritable_parent_problem( $dir ) : '';
 			$problem    = $local ? $this->directory_problem( $dir, $strict, false ) : '';
 
