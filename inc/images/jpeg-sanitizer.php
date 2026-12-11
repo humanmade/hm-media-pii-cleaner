@@ -350,7 +350,7 @@ function extract_allowed_exif_values( string $jpeg ) : array {
 		return [];
 	}
 
-	$tmp_path = tempnam( sys_get_temp_dir(), 'hmpc-exif-' );
+	$tmp_path = tempnam( sys_get_temp_dir(), HM_MEDIA_PII_CLEANER_TEMP_PREFIX );
 	if ( false === $tmp_path ) {
 		return [];
 	}
@@ -388,7 +388,7 @@ function extract_allowed_exif_payload_values( string $payload ) : array {
 		return [];
 	}
 
-	$tmp_path = tempnam( sys_get_temp_dir(), 'hmpc-exif-' );
+	$tmp_path = tempnam( sys_get_temp_dir(), HM_MEDIA_PII_CLEANER_TEMP_PREFIX );
 	if ( false === $tmp_path ) {
 		return [];
 	}

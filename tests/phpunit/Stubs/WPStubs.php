@@ -166,7 +166,9 @@ if ( ! function_exists( 'wp_is_stream' ) ) {
 
 if ( ! function_exists( 'wp_tempnam' ) ) {
 	function wp_tempnam( string $filename = '' ) : string {
-		return tempnam( sys_get_temp_dir(), 'wp-test-' );
+		$GLOBALS['hm_test_tempnam_names'][] = $filename;
+
+		return tempnam( get_temp_dir(), '' === $filename ? 'wp-test-' : basename( $filename ) );
 	}
 }
 

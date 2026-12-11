@@ -38,6 +38,9 @@ define( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIRNAME', 'hm-media-pii-cleaner-quarant
 // Name prefix of every temporary file the plugin makes in the temporary directory.
 define( 'HM_MEDIA_PII_CLEANER_TEMP_PREFIX', 'hm-media-pii-cleaner-tmp-' );
 
+// Seconds after which a temporary file of the plugin that is still there is swept away.
+define( 'HM_MEDIA_PII_CLEANER_TEMP_MAX_AGE', 3600 );
+
 // Free bytes the temporary directory needs on top of a remote file's size before the file is copied there.
 define( 'HM_MEDIA_PII_CLEANER_TEMP_HEADROOM_BYTES', 16 * 1024 * 1024 );
 

@@ -72,6 +72,7 @@ function walk_attachments( array $args, array $assoc_args, $mime_types, callable
 					$callback( $attachment );
 				} finally {
 					clean_attachment_cache( $attachment->ID );
+					gc_collect_cycles();
 				}
 			}
 			$wpdb->queries = [];
@@ -131,6 +132,7 @@ function walk_attachments( array $args, array $assoc_args, $mime_types, callable
 				}
 				Storage\flush_cache();
 				$callback( $attachment );
+				gc_collect_cycles();
 			}
 		} finally {
 			// Evict only this batch, leaving the site's shared cache intact.

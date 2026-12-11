@@ -273,6 +273,46 @@ function download_to_file( string $path, string $file ) : bool {
 }
 
 /**
+ * Delete the plugin's own temporary files that were left behind.
+ *
+ * Only regular files in the temporary directory are deleted: not links or
+ * directories, and nothing whose name doesn't start with
+ * `HM_MEDIA_PII_CLEANER_TEMP_PREFIX`. A file must belong to the user this
+ * process runs as, and be older than `HM_MEDIA_PII_CLEANER_TEMP_MAX_AGE`.
+ *
+ * @return int Number of files deleted.
+ */
+function sweep_temp_files() : int {
+	$directory = rtrim( get_temp_dir(), '/' );
+	$entries   = is_dir( $directory ) ? scandir( $directory ) : false;
+	$user      = function_exists( 'posix_geteuid' ) ? posix_geteuid() : getmyuid();
+	$oldest    = time() - HM_MEDIA_PII_CLEANER_TEMP_MAX_AGE;
+	$deleted   = 0;
+
+	foreach ( false === $entries ? [] : $entries as $name ) {
+		if ( ! str_starts_with( $name, HM_MEDIA_PII_CLEANER_TEMP_PREFIX ) ) {
+			continue;
+		}
+
+		$file = $directory . '/' . $name;
+		clearstatcache( true, $file );
+
+		if ( is_link( $file ) || ! is_file( $file ) || fileowner( $file ) !== $user || filemtime( $file ) > $oldest ) {
+			continue;
+		}
+
+		wp_delete_file( $file );
+		clearstatcache( true, $file );
+
+		if ( ! file_exists( $file ) ) {
+			++$deleted;
+		}
+	}
+
+	return $deleted;
+}
+
+/**
  * Drop cached `stat()` results for a path.
  *
  * @param string $path File path or stream URL.

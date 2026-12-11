@@ -67,6 +67,7 @@ class Command extends \WP_CLI_Command {
 	 */
 	public function sanitize_all( $args, $assoc_args ) {
 		Limits\raise_memory_limit();
+		Storage\sweep_temp_files();
 
 		$dry_run    = isset( $assoc_args['dry-run'] );
 		$results    = new Results( $assoc_args['report'] ?? '' );
@@ -129,6 +130,7 @@ class Command extends \WP_CLI_Command {
 	 */
 	public function sanitize_pdfs( $args, $assoc_args ) {
 		Limits\raise_memory_limit();
+		Storage\sweep_temp_files();
 
 		$dry_run = isset( $assoc_args['dry-run'] );
 		$results = new Results( $assoc_args['report'] ?? '' );
@@ -168,6 +170,7 @@ class Command extends \WP_CLI_Command {
 	 */
 	public function verify_images( $args, $assoc_args ) {
 		Limits\raise_memory_limit();
+		Storage\sweep_temp_files();
 
 		$dry_run = isset( $assoc_args['dry-run'] );
 		$results = new Results( $assoc_args['report'] ?? '' );
@@ -206,6 +209,7 @@ class Command extends \WP_CLI_Command {
 	 */
 	public function sanitize_gifs( $args, $assoc_args ) {
 		Limits\raise_memory_limit();
+		Storage\sweep_temp_files();
 
 		$dry_run = isset( $assoc_args['dry-run'] );
 		$results = new Results( $assoc_args['report'] ?? '' );
@@ -244,6 +248,7 @@ class Command extends \WP_CLI_Command {
 	 */
 	public function sanitize_svgs( $args, $assoc_args ) {
 		Limits\raise_memory_limit();
+		Storage\sweep_temp_files();
 
 		$dry_run = isset( $assoc_args['dry-run'] );
 		$results = new Results( $assoc_args['report'] ?? '' );
@@ -285,6 +290,7 @@ class Command extends \WP_CLI_Command {
 	 */
 	public function sanitize_videos( $args, $assoc_args ) {
 		Limits\raise_memory_limit();
+		Storage\sweep_temp_files();
 
 		$dry_run = isset( $assoc_args['dry-run'] );
 		$results = new Results( $assoc_args['report'] ?? '' );
@@ -324,6 +330,7 @@ class Command extends \WP_CLI_Command {
 	 */
 	public function sanitize_ooxml( $args, $assoc_args ) {
 		Limits\raise_memory_limit();
+		Storage\sweep_temp_files();
 
 		$dry_run = isset( $assoc_args['dry-run'] );
 		$results = new Results( $assoc_args['report'] ?? '' );

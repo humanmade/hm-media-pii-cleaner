@@ -65,7 +65,7 @@ function strip_ooxml_metadata( string $data ) : array {
 		throw new \RuntimeException( 'Not a ZIP/OOXML package (bad local file header signature).' );
 	}
 
-	$tmp_path = wp_tempnam( 'hm-media-pii-cleaner-ooxml' );
+	$tmp_path = wp_tempnam( HM_MEDIA_PII_CLEANER_TEMP_PREFIX . 'ooxml' );
 	if ( ! is_string( $tmp_path ) || '' === $tmp_path ) {
 		throw new \RuntimeException( 'Unable to allocate a temporary package file.' );
 	}
@@ -116,10 +116,15 @@ function strip_ooxml_metadata( string $data ) : array {
 
 		$result = Limits\read_file( $tmp_path, HM_MEDIA_PII_CLEANER_OOXML_MIMES[0] );
 	} finally {
-		if ( $zip instanceof \ZipArchive ) {
-			$zip->close();
+		try {
+			if ( $zip instanceof \ZipArchive ) {
+				$zip->close();
+			}
+		} catch ( \ValueError $error ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- an archive that failed to open has nothing to close.
+			unset( $error );
+		} finally {
+			wp_delete_file( $tmp_path );
 		}
-		wp_delete_file( $tmp_path );
 	}
 
 	return [
