@@ -108,6 +108,119 @@ class PdfRewriteDocumentTest extends PdfRewriteTestCase {
 		}
 	}
 
+	public function test_an_object_stream_member_may_end_with_endobj() : void {
+		$objects = $this->page_objects();
+		foreach ( [ 1, 2, 3, 5 ] as $number ) {
+			$objects[ $number ] .= "\nendobj";
+		}
+		$document = $this->open_bytes( $this->xref_stream_pdf( $objects, [ 1, 2, 3, 5 ] ) );
+
+		$this->assertSame( 'Catalog', $this->type_of( $document, 1 ) );
+		$this->assertSame( 'Pages', $this->type_of( $document, 2 ) );
+		$this->assertSame( 'Page', $this->type_of( $document, 3 ) );
+		$this->assertSame( 'Font', $this->type_of( $document, 5 ) );
+	}
+
+	/**
+	 * @return array<string, array{0: string}>
+	 */
+	public static function malformed_object_stream_endings() : array {
+		return [
+			'two endobj keywords'     => [ "\nendobj\nendobj" ],
+			'a value after endobj'    => [ "\nendobj\n42" ],
+			'a keyword other than endobj' => [ "\nendstream" ],
+			'a second value'          => [ "\n<< /Extra true >>" ],
+		];
+	}
+
+	#[DataProvider( 'malformed_object_stream_endings' )]
+	public function test_an_object_stream_member_with_anything_else_after_the_value_is_refused( string $ending ) : void {
+		$objects    = $this->page_objects();
+		$objects[5] .= $ending;
+		$document   = $this->open_bytes( $this->xref_stream_pdf( $objects, [ 1, 2, 3, 5 ] ) );
+
+		try {
+			$document->get( 5 );
+			$this->fail( 'The object stream member was accepted.' );
+		} catch ( Exception $e ) {
+			$this->assertSame( Exception::OBJECT_STREAM, $e->get_reason() );
+		}
+	}
+
+	public function test_a_table_entry_in_use_at_offset_zero_is_a_free_object() : void {
+		$objects    = $this->page_objects();
+		$objects[6] = '<< /Marker (unreferenced) >>';
+		$pdf        = preg_replace( '/\d{10} 00000 n \n(?=trailer)/', "0000000000 00000 n \n", $this->classic_pdf( $objects ) );
+		$document   = $this->open_bytes( $pdf );
+
+		$this->assertFalse( $document->has( 6 ) );
+		$this->assertSame( 0, $document->generation( 6 ) );
+		$this->assertSame( [ 1, 2, 3, 4, 5 ], $document->get_object_numbers() );
+		$this->assertInstanceOf( PdfNull::class, $document->get( 6 ) );
+		$this->assertSame( 'Catalog', $this->type_of( $document, 1 ) );
+	}
+
+	public function test_a_table_entry_at_offset_zero_is_free_whatever_precedes_the_header() : void {
+		$objects    = $this->page_objects();
+		$objects[6] = '<< /Marker (unreferenced) >>';
+		$pdf        = preg_replace( '/\d{10} 00000 n \n(?=trailer)/', "0000000000 00000 n \n", $this->classic_pdf( $objects, [ 'junk' => 'JUNK-BEFORE-HEADER' . "\n" ] ) );
+		$document   = $this->open_bytes( $pdf );
+
+		$this->assertFalse( $document->has( 6 ) );
+		$this->assertInstanceOf( PdfNull::class, $document->get( 6 ) );
+		$this->assertSame( 'Catalog', $this->type_of( $document, 1 ) );
+	}
+
+	public function test_a_table_entry_in_use_at_offset_zero_is_not_filled_in_by_the_hybrid_stream() : void {
+		$pdf    = $this->hybrid_pdf( $this->page_objects(), [ 2, 3, 5 ] );
+		$table  = strrpos( $pdf, "\nxref\n" );
+		$lines  = explode( "\n", substr( $pdf, $table ) );
+		$lines[ 3 + 5 ] = '0000000000 00000 n ';
+		$pdf    = substr( $pdf, 0, $table ) . implode( "\n", $lines );
+
+		$document = $this->open_bytes( $pdf );
+
+		$this->assertFalse( $document->has( 5 ) );
+		$this->assertInstanceOf( PdfNull::class, $document->get( 5 ) );
+		$this->assertSame( 'Page', $this->type_of( $document, 3 ) );
+		$this->assertNotContains( 5, $document->get_object_numbers() );
+	}
+
+	public function test_a_cross_reference_stream_entry_in_use_at_offset_zero_is_a_free_object() : void {
+		$objects    = $this->page_objects();
+		$objects[6] = '<< /Marker (unreferenced) >>';
+		$document   = $this->open_bytes( $this->xref_stream_pdf( $objects, [], [ 'zero_offset' => [ 6 ] ] ) );
+
+		$this->assertFalse( $document->has( 6 ) );
+		$this->assertInstanceOf( PdfNull::class, $document->get( 6 ) );
+		$this->assertSame( 'Catalog', $this->type_of( $document, 1 ) );
+	}
+
+	public function test_a_reference_to_an_object_at_offset_zero_resolves_to_null() : void {
+		$objects    = $this->page_objects();
+		$objects[1] = '<< /Type /Catalog /Pages 2 0 R /Names 6 0 R >>';
+		$objects[6] = '<< /Marker (referenced) >>';
+		$pdf        = preg_replace( '/\d{10} 00000 n \n(?=trailer)/', "0000000000 00000 n \n", $this->classic_pdf( $objects ) );
+		$document   = $this->open_bytes( $pdf );
+
+		$this->assertInstanceOf( PdfNull::class, $document->resolve( $document->get( 1 )->value['Names'] ) );
+	}
+
+	public function test_an_offset_that_is_not_zero_must_still_point_at_its_object() : void {
+		$objects    = $this->page_objects();
+		$objects[1] = '<< /Type /Catalog /Pages 2 0 R /Names 6 0 R >>';
+		$objects[6] = '<< /Marker (misplaced) >>';
+		$pdf        = preg_replace( '/\d{10} 00000 n \n(?=trailer)/', "0000000012 00000 n \n", $this->classic_pdf( $objects ) );
+		$document   = $this->open_bytes( $pdf );
+
+		try {
+			$document->get( 6 );
+			$this->fail( 'The misplaced object was read.' );
+		} catch ( Exception $e ) {
+			$this->assertSame( Exception::BAD_OFFSET, $e->get_reason() );
+		}
+	}
+
 	public function test_newest_revision_wins_and_freed_objects_are_hidden() : void {
 		$old = $this->classic_pdf( $this->page_objects( 'Old text' ) + [ 6 => '<< /Marker (older) >>' ] );
 		$new = $this->append_revision( $old, [ 5 => '<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>', 6 => null ], 7 );

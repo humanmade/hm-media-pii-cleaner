@@ -938,6 +938,51 @@ def make_annotations(path):
     save(pdf, path)
 
 
+def info_dictionary():
+    return '<< ' + ' '.join(f'/{key} ({value})' for key, value in info_entries()) + ' >>'
+
+
+def make_objstm_endobj(path):
+    """Object stream whose members each end with `endobj`, as some producers write them."""
+    raw = RawFile()
+    members = [
+        (1, '<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R >>'),
+        (2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'),
+        (3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>'),
+        (7, info_dictionary()),
+    ]
+    header, body = '', ''
+    for number, value in members:
+        header += f'{number} {len(body)} '
+        body += f'{value}\nendobj\n'
+    raw.add(4, '<< /Filter /FlateDecode /Length LEN >>', flate(page_text(body_text(1))))
+    raw.add(5, '<< /Type /Metadata /Subtype /XML /Length LEN >>', document_xmp())
+    raw.add(6, f'<< /Type /ObjStm /N {len(members)} /First {len(header)} /Filter /FlateDecode /Length LEN >>', flate((header + body).encode()))
+    table = raw.buffer.tell()
+    entries = [(0, 0, 255), (2, 6, 0), (2, 6, 1), (2, 6, 2)]
+    entries += [(1, raw.offsets[number], 0) for number in (4, 5, 6)]
+    entries += [(2, 6, 3), (1, table, 0)]
+    raw.xref_stream(8, entries, 9, [(0, 9)], '')
+    raw.write(path)
+
+
+def make_xref_offset_zero(path, referenced=False):
+    """Classic table with an object marked in use at offset 0, which is in the file nowhere.
+
+    The page lists the object under /Annots when `referenced` is set, and nothing refers to it otherwise.
+    """
+    raw = RawFile('1.4')
+    raw.add_page_tree(
+        catalog='<< /Type /Catalog /Pages 2 0 R /Metadata 6 0 R >>',
+        page_entries=' /Annots [7 0 R]' if referenced else '',
+    )
+    raw.add(5, info_dictionary())
+    raw.add(6, '<< /Type /Metadata /Subtype /XML /Length LEN >>', document_xmp())
+    raw.offsets[7] = 0
+    raw.xref_table(range(1, 8), 8)
+    raw.write(path)
+
+
 def make_pdf20(path):
     save(build_base(), path, force_version='2.0')
 
@@ -973,6 +1018,9 @@ CHECKS = {
     'damaged-xref.pdf': lambda raw, qdf: raw.startswith(b'%PDF-') and b'\nxref\n' in raw,
     'multipage-labels.pdf': lambda raw, qdf: has(qdf.encode('latin-1'), b'/PageLabels') and qdf.count('/Type /Page\n') == 20,
     'pdf20.pdf': lambda raw, qdf: raw.startswith(b'%PDF-2.0'),
+    'objstm-endobj.pdf': lambda raw, qdf: has(raw, b'/Type /ObjStm', b'/Type /XRef') and b'\nxref\n' not in raw and any(b'\nendobj\n' in body for body in inflated_streams(raw)),
+    'xref-offset-zero.pdf': lambda raw, qdf: has(raw, b'\n7 1\n0000000000 00000 n \n') and b'7 0 R' not in raw,
+    'xref-offset-zero-referenced.pdf': lambda raw, qdf: has(raw, b'\n7 1\n0000000000 00000 n \n', b'/Annots [7 0 R]'),
 }
 
 def metadata_dict(raw):
@@ -1007,6 +1055,9 @@ FEATURES = {
     'damaged-xref.pdf': ['damaged_xref'],
     'multipage-labels.pdf': ['page_labels'],
     'pdf20.pdf': ['pdf20'],
+    'objstm-endobj.pdf': ['object_streams', 'objstm_endobj'],
+    'xref-offset-zero.pdf': ['xref_offset_zero'],
+    'xref-offset-zero-referenced.pdf': ['xref_offset_zero'],
 }
 
 
@@ -1036,6 +1087,9 @@ def build_all(tmp):
         'damaged-xref.pdf': lambda p: make_damaged_xref(p),
         'multipage-labels.pdf': lambda p: make_multipage_labels(p),
         'pdf20.pdf': lambda p: make_pdf20(p),
+        'objstm-endobj.pdf': lambda p: make_objstm_endobj(p),
+        'xref-offset-zero.pdf': lambda p: make_xref_offset_zero(p),
+        'xref-offset-zero-referenced.pdf': lambda p: make_xref_offset_zero(p, referenced=True),
     }
     for name, build in builders.items():
         build(OUT / name)

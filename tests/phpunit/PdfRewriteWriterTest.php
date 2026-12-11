@@ -409,6 +409,19 @@ class PdfRewriteWriterTest extends PdfRewriteTestCase {
 		$this->assertSame( substr_count( $before, $needle ), substr_count( $after, $needle ) );
 	}
 
+	public function test_a_reference_to_an_object_recorded_at_offset_zero_is_written_as_null() : void {
+		$objects    = $this->page_objects();
+		$objects[3] = str_replace( '/Contents 4 0 R', '/Contents 4 0 R /Annots [6 0 R]', $objects[3] );
+		$objects[6] = '<< /Type /Annot /Subtype /Text /Contents (OFFSET-ZERO-NOTE) >>';
+		$source     = preg_replace( '/\d{10} 00000 n \n(?=trailer)/', "0000000000 00000 n \n", $this->classic_pdf( $objects ) );
+
+		$out = $this->rewrite( $source );
+
+		$this->assertStringContainsString( '/Annots [null]', $this->everything_in( $out ) );
+		$this->assertStringNotContainsString( 'OFFSET-ZERO-NOTE', $this->everything_in( $out ) );
+		$this->assertSame( 1, $this->page_count( $out ) );
+	}
+
 	public function test_overrides_replace_and_delete_objects() : void {
 		$source = $this->classic_pdf( $this->page_objects() );
 
