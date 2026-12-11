@@ -120,8 +120,9 @@ class S3_Uploads_Handler extends Handler {
 
 	/**
 	 * Check that an object has the given size and SHA-256 hash, reading it back
-	 * through the S3 client, with the body streamed from the connection. The size
-	 * comes from a new `headObject` request, not from the answers kept.
+	 * through the S3 client, with the body streamed from the connection when PHP's
+	 * stream handler is available. The size comes from a new `headObject` request,
+	 * not from the answers kept.
 	 *
 	 * @param string $path          `s3://bucket/key` URL.
 	 * @param int    $length        Expected size in bytes.
@@ -201,7 +202,7 @@ class S3_Uploads_Handler extends Handler {
 	 * Open an object for reading through the S3 client.
 	 *
 	 * The body is never read through the stream wrapper, and is read from the
-	 * connection as it arrives, without a temporary file.
+	 * connection as it arrives when PHP's stream handler is available.
 	 *
 	 * @param string $path `s3://bucket/key` URL.
 	 * @return resource|null A readable stream, or null when the object can't be fetched.
