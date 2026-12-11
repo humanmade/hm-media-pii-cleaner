@@ -372,8 +372,8 @@ class Handler {
 	 * directory that can't be created because the disk is full or a quota is
 	 * used up is `no_space`.
 	 *
-	 * A local directory that is there after `wp_mkdir_p()` reports a failure, such
-	 * as one another process made first, is checked like one it made.
+	 * A directory that is there after `wp_mkdir_p()` reports a failure, such as one
+	 * another process made first, is treated like one it made, unless it is a link.
 	 *
 	 * @param string $dir    Directory path or stream URL.
 	 * @param bool   $strict Whether the strict rules apply to a local directory.
@@ -387,7 +387,7 @@ class Handler {
 		$created = wp_mkdir_p( $dir );
 		$error   = error_get_last();
 
-		if ( ! $created && $local ) {
+		if ( ! $created ) {
 			clearstatcache( true, $dir );
 			$created = ! is_link( $dir ) && is_dir( $dir );
 		}

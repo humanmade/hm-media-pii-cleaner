@@ -4,9 +4,12 @@ namespace HM\MediaPiiCleaner\Tests;
 
 use Brain\Monkey\Functions;
 use HM\MediaPiiCleaner\Files;
+use HM\MediaPiiCleaner\Tests\Stubs\DirectoryStreamWrapper;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+
+require_once __DIR__ . '/Stubs/DirectoryStreamWrapper.php';
 
 /**
  * Where local quarantine copies go on multisite, where sites reuse attachment IDs.
@@ -288,6 +291,39 @@ class MultisiteQuarantineTest extends TestCase {
 		$this->assertTrue( $result['ok'], $result['detail'] );
 		$this->assertSame( 'unsafe bytes', file_get_contents( $base . '/sites/2/' . self::ATTACHMENT_ID . '/photo.jpg' ) );
 		$this->assertFileDoesNotExist( $this->root . '/public/site-2/photo.jpg' );
+	}
+
+	public function test_a_stream_level_another_process_created_first_is_not_treated_as_uncreatable() : void {
+		$remote = $this->root . '/remote';
+		mkdir( $remote, 0700 );
+		DirectoryStreamWrapper::register( 'hmpcdir', $remote );
+		define( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIR', 'hmpcdir://quarantine' );
+
+		// A stream wrapper's mkdir() fails when the directory is already there, so a lost race reports a failure.
+		Functions\when( 'wp_mkdir_p' )->alias(
+			static function ( string $directory ) : bool {
+				$mapped = DirectoryStreamWrapper::map( $directory );
+
+				if ( is_dir( $mapped ) ) {
+					return false;
+				}
+
+				mkdir( $mapped, 0777, true );
+
+				return false;
+			}
+		);
+
+		try {
+			$result = $this->quarantine_on_site( 2, 'unsafe bytes' );
+
+			$this->assertTrue( $result['ok'], $result['detail'] );
+			$this->assertSame( 'hmpcdir://quarantine/sites/2/' . self::ATTACHMENT_ID, $this->meta[2][ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
+			$this->assertSame( 'unsafe bytes', file_get_contents( $remote . '/quarantine/sites/2/' . self::ATTACHMENT_ID . '/photo.jpg' ) );
+			$this->assertFileDoesNotExist( $this->root . '/public/site-2/photo.jpg' );
+		} finally {
+			DirectoryStreamWrapper::unregister( 'hmpcdir' );
+		}
 	}
 
 	public function test_no_space_at_an_intermediate_level_keeps_the_files_and_writes_no_record() : void {
