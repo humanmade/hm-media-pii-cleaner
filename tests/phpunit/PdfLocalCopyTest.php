@@ -5,7 +5,9 @@ namespace HM\MediaPiiCleaner\Tests;
 use Aws\Result;
 use Brain\Monkey\Filters;
 use Brain\Monkey\Functions;
+use HM\MediaPiiCleaner\Files;
 use HM\MediaPiiCleaner\Pdf;
+use HM\MediaPiiCleaner\RenderGuard;
 use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Tests\Stubs\DirectoryStreamWrapper;
 use HM\MediaPiiCleaner\Tests\Stubs\FakeS3StreamWrapper;
@@ -35,6 +37,11 @@ class PdfLocalCopyTest extends PdfRewriteTestCase {
 	 * Directory standing in for the temporary directory.
 	 */
 	private string $temp_dir = '';
+
+	/**
+	 * Answer of the quarantine filter.
+	 */
+	private bool $quarantine = false;
 
 	/**
 	 * Names and modes of the files that the downloads were saved to.
@@ -72,7 +79,8 @@ class PdfLocalCopyTest extends PdfRewriteTestCase {
 			}
 		);
 		Functions\when( 'wp_basename' )->alias( 'basename' );
-		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine' )->zeroOrMoreTimes()->andReturn( false );
+		$this->quarantine = false;
+		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine' )->zeroOrMoreTimes()->andReturnUsing( fn() => $this->quarantine );
 	}
 
 	protected function tearDown() : void {
@@ -354,47 +362,117 @@ class PdfLocalCopyTest extends PdfRewriteTestCase {
 		$this->assertSame( [], $this->leftovers() );
 	}
 
-	public function test_too_little_free_space_makes_the_attachment_unavailable() : void {
+	public function test_too_little_free_space_fails_the_attachment_and_hides_its_url() : void {
 		$source = $this->leaky_pdf();
 		\Patchwork\redefine( 'disk_free_space', fn() => 3 * 1024 * 1024.0 );
+		\Patchwork\redefine( 'HM\\MediaPiiCleaner\\Files\\quarantine_attachment', fn() => [
+			'ok'     => false,
+			'detail' => 'Quarantine stubbed.',
+		] );
+		$this->quarantine = true;
 		$this->queue_s3( $this->s3_head( strlen( $source ) ) );
 
 		$outcome = Pdf\sanitize_attachment( 1 );
 
+		$expected = sprintf( 'Not enough free temporary disk space to read this PDF (needs %s, %s free).', size_format( strlen( $source ) + 16 * 1024 * 1024 ), size_format( 3 * 1024 * 1024 ) );
 		$this->assertFalse( $outcome['ok'] );
-		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE, $outcome['status'] );
-		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
-		$this->assertSame(
-			sprintf( 'Not enough free temporary disk space to read this PDF (needs %s, %s free).', size_format( strlen( $source ) + 16 * 1024 * 1024 ), size_format( 3 * 1024 * 1024 ) ),
-			$this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ]
-		);
-		$this->assertSame( $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ], $outcome['reason'] );
-		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FAILED, $outcome['status'] );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FAILED, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertStringStartsWith( $expected, $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
+		$this->assertSame( $expected, $outcome['reason'] );
+		$this->assertSame( '', RenderGuard\filter_attachment_url( 'https://example.test/uploads/file.pdf', 1 ), 'The URL is hidden while quarantine is on.' );
 		$this->assertSame( [ 'HeadObject' ], $this->s3_command_names() );
 		$this->assertSame( [], $this->leftovers() );
 	}
 
-	public function test_a_failed_download_makes_the_attachment_unavailable() : void {
+	public function test_a_failed_download_fails_the_attachment() : void {
 		$source = $this->leaky_pdf();
 		$this->queue_s3( $this->s3_head( strlen( $source ) ), $this->s3_error( 'GetObject', 'InternalError', 500 ) );
 
 		$outcome = Pdf\sanitize_attachment( 1 );
 
-		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE, $outcome['status'] );
-		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
-		$this->assertSame( 'The PDF could not be downloaded for checking.', $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
-		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FAILED, $outcome['status'] );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FAILED, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertStringStartsWith( 'The PDF could not be downloaded for checking.', $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
 		$this->assertSame( [], $this->leftovers() );
 	}
 
-	public function test_a_dry_run_reports_the_unavailable_outcome_without_recording_it() : void {
+	public function test_a_flagged_attachment_that_cannot_be_copied_shows_the_real_detail() : void {
+		$source = $this->leaky_pdf();
+		$this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] = HM_MEDIA_PII_CLEANER_STATUS_FLAGGED;
+		$this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] = 'An earlier reason.';
+		$this->queue_s3( $this->s3_head( strlen( $source ) ), $this->s3_error( 'GetObject', 'InternalError', 500 ) );
+
+		$outcome = Pdf\sanitize_attachment( 1 );
+
+		$this->assertSame( 'The PDF could not be downloaded for checking.', $outcome['reason'] );
+		$this->assertStringNotContainsString( 'not found', $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
+	}
+
+	public function test_a_dry_run_reports_the_failed_outcome_without_recording_it() : void {
 		$source = $this->leaky_pdf();
 		$this->queue_s3( $this->s3_head( strlen( $source ) ), $this->s3_error( 'GetObject', 'InternalError', 500 ) );
 
 		$outcome = Pdf\sanitize_attachment( 1, true );
 
-		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE, $outcome['status'] );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FAILED, $outcome['status'] );
 		$this->assertSame( [], $this->meta );
+	}
+
+	public function test_a_large_file_needs_room_in_the_system_temp_dir_for_the_output() : void {
+		$size = 9 * 1024 * 1024;
+		\Patchwork\redefine( 'disk_free_space', fn( string $directory ) => rtrim( $directory, '/' ) === rtrim( sys_get_temp_dir(), '/' ) ? 20.0 * 1024 * 1024 : 1.0e12 );
+		$this->queue_s3( $this->s3_head( $size ) );
+
+		$local = Storage\local_copy( self::PATH );
+
+		$this->assertSame( 'temp_space', $local['reason'] );
+		$this->assertSame( $size + 16 * 1024 * 1024, $local['needed'] );
+		$this->assertSame( 20 * 1024 * 1024, $local['free'] );
+	}
+
+	public function test_a_small_file_does_not_need_room_in_the_system_temp_dir() : void {
+		\Patchwork\redefine( 'disk_free_space', fn( string $directory ) => rtrim( $directory, '/' ) === rtrim( sys_get_temp_dir(), '/' ) ? 0.0 : 1.0e12 );
+		$this->queue_s3( $this->s3_head( 5 ), $this->download( 'bytes' ) );
+
+		$local = Storage\local_copy( self::PATH );
+
+		$this->assertTrue( $local['temporary'] );
+		wp_delete_file( $local['path'] );
+	}
+
+	public function test_a_temp_dir_inside_a_served_directory_is_not_used() : void {
+		$GLOBALS['hm_test_upload_basedir'] = $this->temp_dir;
+		$this->queue_s3( $this->s3_head( 5 ), $this->download( 'bytes' ) );
+
+		try {
+			$local = Storage\local_copy( self::PATH );
+		} finally {
+			unset( $GLOBALS['hm_test_upload_basedir'] );
+		}
+
+		$this->assertTrue( $local['temporary'] );
+		$this->assertSame( realpath( sys_get_temp_dir() ), realpath( dirname( $local['path'] ) ) );
+		$this->assertSame( [], $this->leftovers() );
+		wp_delete_file( $local['path'] );
+	}
+
+	public function test_output_that_cannot_be_held_in_a_temporary_stream_fails_the_attachment() : void {
+		$source = $this->leaky_pdf();
+		$this->queue_s3( ...$this->read_answers( $source ) );
+		\Patchwork\redefine(
+			'HM\\MediaPiiCleaner\\Pdf\\Rewrite\\Document::from_string',
+			static function () : never {
+				throw new Pdf\Rewrite\Exception( Pdf\Rewrite\Exception::TEMP_SPACE, 'No room.' );
+			}
+		);
+
+		$outcome = Pdf\sanitize_attachment( 1 );
+
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FAILED, $outcome['status'] );
+		$this->assertStringStartsWith( 'Not enough free temporary disk space to check this PDF.', $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
+		$this->assertNotContains( 'PutObject', $this->s3_command_names() );
+		$this->assertSame( [], $this->leftovers() );
 	}
 
 	public function test_a_local_pdf_is_never_deleted_as_a_copy() : void {

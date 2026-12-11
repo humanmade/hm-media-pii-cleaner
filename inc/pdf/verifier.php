@@ -39,6 +39,7 @@ const FORBIDDEN_SUBTYPES = [ 'FileAttachment', 'RichMedia', 'Screen', 'Movie' ];
  * @param int|null $source_pages Page count of the source, from count_pages(); null if its page tree loops.
  * @param string   $output       Bytes of the cleaned PDF.
  * @return array{ok: bool, reason: string}
+ * @throws Exception When the output can't be held in a temporary stream because there is no room for it.
  */
 function verify( ?int $source_pages, string $output ) : array {
 	$document = null;
@@ -56,6 +57,10 @@ function verify( ?int $source_pages, string $output ) : array {
 			}
 		}
 	} catch ( Exception $e ) {
+		if ( Exception::TEMP_SPACE === $e->get_reason() ) {
+			throw $e;
+		}
+
 		return fail( 'Cleaned output could not be read back (' . $e->get_reason() . ').' );
 	} finally {
 		$document?->close();

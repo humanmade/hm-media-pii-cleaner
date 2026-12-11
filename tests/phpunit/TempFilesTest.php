@@ -116,6 +116,20 @@ class TempFilesTest extends TestCase {
 		$this->assertFileExists( $file );
 	}
 
+	public function test_the_sweep_also_searches_the_system_temp_dir() : void {
+		$stale = sys_get_temp_dir() . '/' . HM_MEDIA_PII_CLEANER_TEMP_PREFIX . 'hmpc-sweep-' . bin2hex( random_bytes( 4 ) );
+		file_put_contents( $stale, 'bytes' );
+		touch( $stale, time() - 7200 );
+
+		try {
+			Storage\sweep_temp_files();
+
+			$this->assertFileDoesNotExist( $stale );
+		} finally {
+			@unlink( $stale );
+		}
+	}
+
 	public function test_the_sweep_copes_with_a_missing_directory() : void {
 		$GLOBALS['hm_test_temp_dir'] = $this->temp_dir . '/absent';
 
@@ -131,7 +145,7 @@ class TempFilesTest extends TestCase {
 		\Patchwork\redefine(
 			'exif_read_data',
 			static function ( $file ) use ( &$seen ) {
-				$seen[] = [ basename( $file ), is_file( $file ), dirname( $file ) ];
+				$seen[] = [ basename( $file ), is_file( $file ), realpath( dirname( $file ) ) ];
 
 				throw new \RuntimeException( 'read failed' );
 			}
@@ -141,7 +155,7 @@ class TempFilesTest extends TestCase {
 			static fn() => Images\extract_allowed_exif_values( "\xFF\xD8Exif\x00\x00junk" ),
 			static fn() => Images\extract_allowed_exif_payload_values( "II*\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00" ),
 		] as $call ) {
-			$before = glob( sys_get_temp_dir() . '/' . HM_MEDIA_PII_CLEANER_TEMP_PREFIX . '*' ) ?: [];
+			$before = glob( $this->temp_dir . '/' . HM_MEDIA_PII_CLEANER_TEMP_PREFIX . '*' ) ?: [];
 
 			try {
 				$call();
@@ -150,13 +164,14 @@ class TempFilesTest extends TestCase {
 				$this->assertSame( 'read failed', $e->getMessage() );
 			}
 
-			$this->assertSame( $before, glob( sys_get_temp_dir() . '/' . HM_MEDIA_PII_CLEANER_TEMP_PREFIX . '*' ) ?: [] );
+			$this->assertSame( $before, glob( $this->temp_dir . '/' . HM_MEDIA_PII_CLEANER_TEMP_PREFIX . '*' ) ?: [] );
 		}
 
 		$this->assertCount( 2, $seen );
-		foreach ( $seen as [ $name, $existed ] ) {
+		foreach ( $seen as [ $name, $existed, $directory ] ) {
 			$this->assertStringStartsWith( HM_MEDIA_PII_CLEANER_TEMP_PREFIX, $name );
 			$this->assertTrue( $existed );
+			$this->assertSame( $this->temp_dir, $directory );
 		}
 	}
 

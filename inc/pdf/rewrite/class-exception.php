@@ -31,6 +31,7 @@ class Exception extends \RuntimeException {
 	public const NO_ROOT         = 'no_root';
 	public const STRUCTURAL_LEAK = 'structural_leak';
 	public const PARSER_ERROR    = 'parser_error';
+	public const TEMP_SPACE      = 'temp_space';
 
 	/**
 	 * Machine-readable cause, one of the class constants.

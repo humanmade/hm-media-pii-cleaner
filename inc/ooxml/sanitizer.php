@@ -27,6 +27,7 @@ namespace HM\MediaPiiCleaner\Ooxml;
 
 use HM\MediaPiiCleaner\Fields;
 use HM\MediaPiiCleaner\Limits;
+use HM\MediaPiiCleaner\Storage;
 
 const CORE_PROPERTIES_ENTRY   = 'docProps/core.xml';
 const APP_PROPERTIES_ENTRY    = 'docProps/app.xml';
@@ -65,7 +66,7 @@ function strip_ooxml_metadata( string $data ) : array {
 		throw new \RuntimeException( 'Not a ZIP/OOXML package (bad local file header signature).' );
 	}
 
-	$tmp_path = wp_tempnam( HM_MEDIA_PII_CLEANER_TEMP_PREFIX . 'ooxml' );
+	$tmp_path = wp_tempnam( HM_MEDIA_PII_CLEANER_TEMP_PREFIX . 'ooxml', Storage\temp_dir() );
 	if ( ! is_string( $tmp_path ) || '' === $tmp_path ) {
 		throw new \RuntimeException( 'Unable to allocate a temporary package file.' );
 	}

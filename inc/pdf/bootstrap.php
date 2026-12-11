@@ -14,6 +14,8 @@ use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Images;
 use HM\MediaPiiCleaner\Limits;
 
+const TEMP_SPACE_CHECK_DETAIL = 'Not enough free temporary disk space to check this PDF.';
+
 /**
  * Bootstrap PDF-sanitization hooks. Currently a no-op — the dispatcher calls
  * sanitize_attachment() directly — reserved for future hook wiring.
@@ -68,7 +70,11 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
 
 	[ 'output' => $output, 'source_pages' => $source_pages ] = $rewritten;
 
-	$verification = verify( $source_pages, $output );
+	try {
+		$verification = verify( $source_pages, $output );
+	} catch ( Rewrite\Exception $e ) {
+		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FAILED, TEMP_SPACE_CHECK_DETAIL, false );
+	}
 
 	if ( ! $verification['ok'] ) {
 		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $verification['reason'], false );
@@ -124,7 +130,7 @@ function rewrite_source( int $attachment_id, string $path ) : array {
 
 		if ( '' === $local['path'] ) {
 			return [
-				'status' => HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE,
+				'status' => HM_MEDIA_PII_CLEANER_STATUS_FAILED,
 				'detail' => local_copy_detail( $local ),
 			];
 		}
@@ -153,6 +159,13 @@ function rewrite_source( int $attachment_id, string $path ) : array {
 			'detail' => Status\too_large_detail( $attachment_id, $e ),
 		];
 	} catch ( Rewrite\Exception $e ) {
+		if ( Rewrite\Exception::TEMP_SPACE === $e->get_reason() ) {
+			return [
+				'status' => HM_MEDIA_PII_CLEANER_STATUS_FAILED,
+				'detail' => TEMP_SPACE_CHECK_DETAIL,
+			];
+		}
+
 		return [
 			'status' => HM_MEDIA_PII_CLEANER_STATUS_FLAGGED,
 			'detail' => refusal_detail( 'unreadable', $e ),
@@ -177,7 +190,7 @@ function rewrite_source( int $attachment_id, string $path ) : array {
 }
 
 /**
- * Why a PDF couldn't be copied to a local file to be read, as the detail stored with its status.
+ * Why a PDF couldn't be copied to a local file to be read, as the detail stored with its failed status.
  *
  * @param array $local Failed result of Storage\local_copy().
  * @return string

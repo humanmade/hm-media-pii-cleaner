@@ -47,7 +47,7 @@ final class Document {
 	/**
 	 * Size an in-memory copy may reach before PHP moves it to a temporary file.
 	 */
-	private const MEMORY_COPY = 8388608;
+	private const MEMORY_COPY = HM_MEDIA_PII_CLEANER_PDF_MEMORY_COPY_BYTES;
 
 	/**
 	 * Trailer keys that belong to a cross-reference stream's own dictionary.
@@ -175,11 +175,17 @@ final class Document {
 	 *
 	 * @param string $bytes The whole file.
 	 * @return self
-	 * @throws Exception When the cross-reference data is unusable.
+	 * @throws Exception When the cross-reference data is unusable, or the bytes can't be held in a temporary stream.
 	 */
 	public static function from_string( string $bytes ) : self {
 		$handle = fopen( 'php://temp/maxmemory:' . self::MEMORY_COPY, 'r+b' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-		fwrite( $handle, $bytes ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+		$written = fwrite( $handle, $bytes ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+
+		if ( strlen( $bytes ) !== $written ) {
+			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+
+			throw new Exception( Exception::TEMP_SPACE, 'PDF could not be copied to a temporary stream.' );
+		}
 
 		return self::from_stream( $handle );
 	}

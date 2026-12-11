@@ -17,6 +17,8 @@
 
 namespace HM\MediaPiiCleaner\Storage;
 
+use HM\MediaPiiCleaner\Files;
+
 /**
  * Is this path on the local filesystem rather than a remote stream wrapper
  * such as `s3://`?
@@ -163,18 +165,33 @@ function size( string $path ) : ?int {
 }
 
 /**
+ * Get the directory the plugin keeps its temporary files in.
+ *
+ * That is `get_temp_dir()`, unless it is inside a served directory, and then PHP's system temporary directory.
+ *
+ * @return string Directory path.
+ */
+function temp_dir() : string {
+	$directory = get_temp_dir();
+
+	return Files\is_in_served_directory( $directory ) ? sys_get_temp_dir() : $directory;
+}
+
+/**
  * Get a local file to read a file from.
  *
  * A local path is returned as it is. Any other file is copied to a new file in
- * the temporary directory, named with `HM_MEDIA_PII_CLEANER_TEMP_PREFIX`, with
- * mode 0600, once the directory has room for it plus
- * `HM_MEDIA_PII_CLEANER_TEMP_HEADROOM_BYTES`. A copy that fails or has the
- * wrong size is deleted. The caller deletes a copy it is given, which is
- * marked `temporary`.
+ * `temp_dir()`, named with `HM_MEDIA_PII_CLEANER_TEMP_PREFIX`, with mode 0600,
+ * once that directory has room for it plus `HM_MEDIA_PII_CLEANER_TEMP_HEADROOM_BYTES`.
+ * PHP spills the output of a file over 8 MiB to its system temporary
+ * directory while it is checked, so that directory needs the same room for the
+ * file's size. A copy that fails or has the wrong size is deleted. The caller
+ * deletes a copy it is given, which is marked `temporary`, and a copy that is
+ * still there when PHP shuts down is deleted then.
  *
  * @param string $path File path or stream URL.
  * @return array{path: string, temporary: bool, reason: string, needed: int, free: int} The local path, or an empty path with a `reason` of
- *                                                                                      `temp_space`, with the bytes `needed` and `free`, or `download`.
+ *                                                                                      `temp_space`, with the bytes `needed` and `free` in the directory that is short, or `download`.
  */
 function local_copy( string $path ) : array {
 	$result = [
@@ -195,16 +212,24 @@ function local_copy( string $path ) : array {
 		return [ 'reason' => 'download' ] + $result;
 	}
 
-	$directory = get_temp_dir();
+	$directory = temp_dir();
 	$needed    = $size + HM_MEDIA_PII_CLEANER_TEMP_HEADROOM_BYTES;
-	$free      = @disk_free_space( $directory ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- an unknown amount of free space is not a reason to refuse.
+	$checks    = [ $directory => $needed ];
 
-	if ( false !== $free && $free < $needed ) {
-		return [
-			'reason' => 'temp_space',
-			'needed' => $needed,
-			'free'   => (int) $free,
-		] + $result;
+	if ( $size > HM_MEDIA_PII_CLEANER_PDF_MEMORY_COPY_BYTES ) {
+		$checks[ sys_get_temp_dir() ] = $needed;
+	}
+
+	foreach ( [ $directory, sys_get_temp_dir() ] as $checked ) {
+		$free = isset( $checks[ $checked ] ) ? @disk_free_space( $checked ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- an unknown amount of free space is not a reason to refuse.
+
+		if ( false !== $free && $free < $checks[ $checked ] ) {
+			return [
+				'reason' => 'temp_space',
+				'needed' => $checks[ $checked ],
+				'free'   => (int) $free,
+			] + $result;
+		}
 	}
 
 	$file = @tempnam( $directory, HM_MEDIA_PII_CLEANER_TEMP_PREFIX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a file made in another directory is refused below.
@@ -212,6 +237,8 @@ function local_copy( string $path ) : array {
 	if ( false === $file ) {
 		return [ 'reason' => 'download' ] + $result;
 	}
+
+	delete_at_shutdown( $file );
 
 	try {
 		if ( realpath( dirname( $file ) ) === realpath( $directory ) && download_to_file( $path, $file ) ) {
@@ -231,6 +258,30 @@ function local_copy( string $path ) : array {
 	}
 
 	return [ 'reason' => 'download' ] + $result;
+}
+
+/**
+ * Delete a file when PHP shuts down, if it is still there.
+ *
+ * @param string $file File path.
+ */
+function delete_at_shutdown( string $file ) : void {
+	static $files = null;
+
+	if ( null === $files ) {
+		$files = [];
+		register_shutdown_function(
+			static function () use ( &$files ) : void {
+				foreach ( $files as $remaining ) {
+					if ( is_file( $remaining ) ) {
+						wp_delete_file( $remaining );
+					}
+				}
+			}
+		);
+	}
+
+	$files[] = $file;
 }
 
 /**
@@ -275,37 +326,53 @@ function download_to_file( string $path, string $file ) : bool {
 /**
  * Delete the plugin's own temporary files that were left behind.
  *
- * Only regular files in the temporary directory are deleted: not links or
- * directories, and nothing whose name doesn't start with
- * `HM_MEDIA_PII_CLEANER_TEMP_PREFIX`. A file must belong to the user this
- * process runs as, and be older than `HM_MEDIA_PII_CLEANER_TEMP_MAX_AGE`.
+ * `get_temp_dir()` and PHP's system temporary directory are both searched.
+ * Only regular files are deleted: not links or directories, and nothing whose
+ * name doesn't start with `HM_MEDIA_PII_CLEANER_TEMP_PREFIX`. A file must belong to
+ * the user this process runs as, and be older than `HM_MEDIA_PII_CLEANER_TEMP_MAX_AGE`.
+ * Nothing is deleted when PHP can't tell which user that is.
  *
  * @return int Number of files deleted.
  */
 function sweep_temp_files() : int {
-	$directory = rtrim( get_temp_dir(), '/' );
-	$entries   = is_dir( $directory ) ? scandir( $directory ) : false;
-	$user      = function_exists( 'posix_geteuid' ) ? posix_geteuid() : getmyuid();
-	$oldest    = time() - HM_MEDIA_PII_CLEANER_TEMP_MAX_AGE;
-	$deleted   = 0;
+	if ( ! function_exists( 'posix_geteuid' ) ) {
+		return 0;
+	}
 
-	foreach ( false === $entries ? [] : $entries as $name ) {
-		if ( ! str_starts_with( $name, HM_MEDIA_PII_CLEANER_TEMP_PREFIX ) ) {
+	$user    = posix_geteuid();
+	$oldest  = time() - HM_MEDIA_PII_CLEANER_TEMP_MAX_AGE;
+	$deleted = 0;
+	$seen    = [];
+
+	foreach ( [ get_temp_dir(), sys_get_temp_dir() ] as $temp_dir ) {
+		$directory = rtrim( $temp_dir, '/' );
+		$real      = is_dir( $directory ) ? realpath( $directory ) : false;
+
+		if ( false === $real || isset( $seen[ $real ] ) ) {
 			continue;
 		}
 
-		$file = $directory . '/' . $name;
-		clearstatcache( true, $file );
+		$seen[ $real ] = true;
+		$entries       = scandir( $directory );
 
-		if ( is_link( $file ) || ! is_file( $file ) || fileowner( $file ) !== $user || filemtime( $file ) > $oldest ) {
-			continue;
-		}
+		foreach ( false === $entries ? [] : $entries as $name ) {
+			if ( ! str_starts_with( $name, HM_MEDIA_PII_CLEANER_TEMP_PREFIX ) ) {
+				continue;
+			}
 
-		wp_delete_file( $file );
-		clearstatcache( true, $file );
+			$file = $directory . '/' . $name;
+			clearstatcache( true, $file );
 
-		if ( ! file_exists( $file ) ) {
-			++$deleted;
+			if ( is_link( $file ) || ! is_file( $file ) || fileowner( $file ) !== $user || filemtime( $file ) > $oldest ) {
+				continue;
+			}
+
+			wp_delete_file( $file );
+			clearstatcache( true, $file );
+
+			if ( ! file_exists( $file ) ) {
+				++$deleted;
+			}
 		}
 	}
 

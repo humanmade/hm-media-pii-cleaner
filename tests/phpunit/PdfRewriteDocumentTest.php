@@ -305,6 +305,17 @@ class PdfRewriteDocumentTest extends PdfRewriteTestCase {
 		$document->get( 1 );
 	}
 
+	public function test_bytes_that_cannot_be_written_to_the_temporary_stream_are_a_temp_space_error() : void {
+		\Patchwork\redefine( 'fwrite', fn() => 0 );
+
+		try {
+			Document::from_string( $this->classic_pdf( $this->page_objects() ) );
+			$this->fail( 'The short write was ignored.' );
+		} catch ( Exception $e ) {
+			$this->assertSame( Exception::TEMP_SPACE, $e->get_reason() );
+		}
+	}
+
 	public function test_wraps_an_error_that_is_not_an_exception_as_a_parser_error() : void {
 		$error   = new \InvalidArgumentException( 'Read failed.' );
 		$wrapped = Exception::wrap( $error );

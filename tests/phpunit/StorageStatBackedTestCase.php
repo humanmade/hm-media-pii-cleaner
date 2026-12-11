@@ -50,11 +50,11 @@ abstract class StorageStatBackedTestCase extends StorageBackendTestCase {
 			restore_error_handler();
 		}
 
-		// A local file is read where it is and refused as unreadable. Any other file can't be copied, so it is unavailable and retried.
+		// A local file is read where it is and flagged as unreadable. Any other file can't be copied, so it fails, which hides it like a flag and is retried.
 		if ( Storage\is_local_path( $main ) ) {
 			$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $outcome['status'] );
 		} else {
-			$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE, $outcome['status'] );
+			$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FAILED, $outcome['status'] );
 			$this->assertSame( 'The PDF could not be downloaded for checking.', $outcome['reason'] );
 		}
 		$this->assertFalse( $outcome['ok'] );
