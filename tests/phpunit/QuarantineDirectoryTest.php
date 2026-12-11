@@ -218,6 +218,106 @@ class QuarantineDirectoryTest extends TestCase {
 		}
 	}
 
+	public function test_files_stay_in_place_when_the_disk_is_full() : void {
+		$path = $this->attachment_to_quarantine( '' );
+		$this->disk_free_space_is( 0.0 );
+		Functions\when( 'wp_mkdir_p' )->justReturn( false );
+		$meta = &$this->record_meta();
+
+		try {
+			$result = Files\quarantine_attachment( 36 );
+
+			$this->assertFalse( $result['ok'] );
+			$this->assertSame( 'Not enough disk space to create the quarantine directory, so the files were left in place and their URLs stay hidden; quarantine will be retried.', $result['detail'] );
+			$this->assertFileExists( $path );
+			$this->assertSame( 'unsafe bytes', file_get_contents( $path ) );
+			$this->assertSame( [], $meta, 'No quarantine record is written.' );
+		} finally {
+			@unlink( $path );
+		}
+	}
+
+	public function test_files_stay_in_place_when_the_directory_error_says_there_is_no_space() : void {
+		$path = $this->attachment_to_quarantine( '' );
+		$this->disk_free_space_is( 10.0 * 1024 * 1024 * 1024 );
+		$this->last_error_is( 'mkdir(): No space left on device' );
+		Functions\when( 'wp_mkdir_p' )->justReturn( false );
+		$meta = &$this->record_meta();
+
+		try {
+			$result = Files\quarantine_attachment( 37 );
+
+			$this->assertFalse( $result['ok'] );
+			$this->assertStringContainsString( 'Not enough disk space', $result['detail'] );
+			$this->assertFileExists( $path );
+			$this->assertSame( [], $meta );
+		} finally {
+			@unlink( $path );
+		}
+	}
+
+	public function test_a_local_file_is_still_deleted_when_the_directory_cannot_be_created_and_there_is_space() : void {
+		$path = $this->attachment_to_quarantine( '' );
+		$this->disk_free_space_is( 10.0 * 1024 * 1024 * 1024 );
+		$this->last_error_is( null );
+		Functions\when( 'wp_mkdir_p' )->justReturn( false );
+		$meta = &$this->record_meta();
+
+		try {
+			$result = Files\quarantine_attachment( 38 );
+
+			$this->assertTrue( $result['ok'] );
+			$this->assertFileDoesNotExist( $path );
+			$this->assertSame( 'deleted', $meta[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
+		} finally {
+			@unlink( $path );
+		}
+	}
+
+	public function test_a_quarantine_that_found_no_disk_space_is_retried_by_a_later_run() : void {
+		$this->enable_quarantine();
+		$path  = $this->attachment_to_quarantine( '' );
+		$store = [
+			HM_MEDIA_PII_CLEANER_STATUS_META => HM_MEDIA_PII_CLEANER_STATUS_FLAGGED,
+			HM_MEDIA_PII_CLEANER_DETAIL_META => 'Metadata found.',
+		];
+		Functions\when( 'get_post_mime_type' )->justReturn( 'image/jpeg' );
+		Functions\when( 'get_post_meta' )->alias( static fn( int $id, string $key ) : string => $store[ $key ] ?? '' );
+		Functions\when( 'update_post_meta' )->alias(
+			static function ( int $id, string $key, string $value ) use ( &$store ) : void {
+				$store[ $key ] = $value;
+			}
+		);
+		Functions\when( 'delete_post_meta' )->alias(
+			static function ( int $id, string $key ) use ( &$store ) : void {
+				unset( $store[ $key ] );
+			}
+		);
+		$this->disk_free_space_is( 0.0 );
+		Functions\when( 'wp_mkdir_p' )->justReturn( false );
+		$no_space = 'Not enough disk space to create the quarantine directory, so the files were left in place and their URLs stay hidden; quarantine will be retried.';
+
+		try {
+			Status\resume_quarantine( 39, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED );
+			Status\resume_quarantine( 39, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED );
+
+			$this->assertFileExists( $path );
+			$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $store );
+			$this->assertSame( 'Metadata found. ' . $no_space, $store[ HM_MEDIA_PII_CLEANER_DETAIL_META ], 'The detail is added once.' );
+
+			$this->disk_free_space_is( 10.0 * 1024 * 1024 * 1024 );
+			$this->mkdir_p_stand_in();
+			Status\resume_quarantine( 39, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED );
+
+			$this->assertFileDoesNotExist( $path );
+			$this->assertSame( $this->temp_default . '/39', $store[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
+			$this->assertFileExists( $this->temp_default . '/39/' . basename( $path ) );
+			$this->assertStringEndsWith( 'Public attachment files were quarantined.', $store[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
+		} finally {
+			@unlink( $path );
+		}
+	}
+
 	public function test_a_local_file_is_deleted_when_there_is_no_default() : void {
 		define( 'WP_CONTENT_DIR', sys_get_temp_dir() );
 		$GLOBALS['hm_test_temp_dir'] = sys_get_temp_dir() . '/hmpc-served';
@@ -459,6 +559,54 @@ class QuarantineDirectoryTest extends TestCase {
 		Functions\when( 'wp_mkdir_p' )->justReturn( false );
 
 		$this->assertSame( 'uncreatable', Storage\default_handler()->prepare_directory( $this->scratch_directory() . '/56' ) );
+	}
+
+	public function test_a_directory_that_cannot_be_created_on_a_full_disk_is_no_space() : void {
+		$this->disk_free_space_is( 0.0 );
+		Functions\when( 'wp_mkdir_p' )->justReturn( false );
+
+		$this->assertSame( 'no_space', Storage\default_handler()->prepare_directory( $this->scratch_directory() . '/80' ) );
+		$this->assertSame( 'no_space', Storage\default_handler()->prepare_directory( $this->scratch_directory() . '/80', false ) );
+	}
+
+	public function test_a_directory_that_cannot_be_created_is_no_space_when_the_error_says_so() : void {
+		$this->disk_free_space_is( 10.0 * 1024 * 1024 * 1024 );
+		$this->last_error_is( 'mkdir(): No space left on device' );
+		Functions\when( 'wp_mkdir_p' )->justReturn( false );
+
+		$this->assertSame( 'no_space', Storage\default_handler()->prepare_directory( $this->scratch_directory() . '/81' ) );
+	}
+
+	public function test_a_directory_that_cannot_be_created_with_space_left_is_uncreatable() : void {
+		$this->disk_free_space_is( 10.0 * 1024 * 1024 * 1024 );
+		$this->last_error_is( 'mkdir(): Permission denied' );
+		Functions\when( 'wp_mkdir_p' )->justReturn( false );
+
+		$this->assertSame( 'uncreatable', Storage\default_handler()->prepare_directory( $this->scratch_directory() . '/82' ) );
+	}
+
+	public function test_a_free_space_that_cannot_be_read_is_ignored() : void {
+		\Patchwork\redefine( 'disk_free_space', static fn() => false );
+		$this->last_error_is( null );
+		Functions\when( 'wp_mkdir_p' )->justReturn( false );
+
+		$this->assertSame( 'uncreatable', Storage\default_handler()->prepare_directory( $this->scratch_directory() . '/83' ) );
+	}
+
+	public function test_a_directory_that_cannot_be_created_under_a_link_is_unsafe_on_a_full_disk() : void {
+		$real = $this->scratch_directory();
+		$link = $real . '-link';
+		mkdir( $real, 0700 );
+		symlink( $real, $link );
+		$this->disk_free_space_is( 0.0 );
+		Functions\when( 'wp_mkdir_p' )->justReturn( false );
+
+		try {
+			$this->assertSame( 'unsafe:its parent directory is a symbolic link', Storage\default_handler()->prepare_directory( $link . '/84' ) );
+		} finally {
+			unlink( $link );
+			$this->remove_directory( $real );
+		}
 	}
 
 	public function test_a_directory_that_cannot_be_created_in_a_parent_that_cannot_be_written_to_is_unsafe_in_both_modes() : void {
@@ -996,6 +1144,25 @@ class QuarantineDirectoryTest extends TestCase {
 		);
 
 		return $meta;
+	}
+
+	private function disk_free_space_is( float $bytes ) : void {
+		\Patchwork\redefine( 'disk_free_space', static fn() => $bytes );
+	}
+
+	/**
+	 * Make `error_get_last()` report the given message, or no error when null.
+	 */
+	private function last_error_is( ?string $message ) : void {
+		\Patchwork\redefine(
+			'error_get_last',
+			static fn() => null === $message ? null : [
+				'type'    => E_WARNING,
+				'message' => $message,
+				'file'    => __FILE__,
+				'line'    => __LINE__,
+			]
+		);
 	}
 
 	private function mkdir_p_stand_in() : void {

@@ -426,6 +426,13 @@ function quarantine_attachment( int $attachment_id ) : array {
 		];
 	}
 
+	if ( 'no_space' === $prepared ) {
+		return [
+			'ok'     => false,
+			'detail' => 'Not enough disk space to create the quarantine directory, so the files were left in place and their URLs stay hidden; quarantine will be retried.' . not_files_note( $skipped ),
+		];
+	}
+
 	if ( null === $handler || 'ok' !== $prepared ) {
 		foreach ( $paths as $path ) {
 			if ( ! Storage\handler_for( $path )->can_delete_without_copy( $path ) ) {

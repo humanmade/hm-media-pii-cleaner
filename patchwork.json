@@ -5,7 +5,8 @@
 		"memory_get_usage",
 		"disk_free_space",
 		"exif_read_data",
-		"fwrite"
+		"fwrite",
+		"error_get_last"
 	],
 	"blacklist": [
 		"vendor/aws",
