@@ -203,6 +203,10 @@ Types the plugin has no sanitizer for are ignored, and a filter that doesn't ret
 
 From this version, quarantine is off unless `HM_MEDIA_PII_CLEANER_QUARANTINE` is `true`. Flagged and failed attachments keep their files and URLs and are listed for review. Attachments that were quarantined earlier stay quarantined and keep their URLs hidden. Define the constant as `true` in `wp-config.php` to keep moving flagged files into quarantine.
 
+A flagged or failed attachment whose move into quarantine hadn't finished has no quarantine record, so its URL comes back after the upgrade. If part of it was already moved, its main file stays in quarantine and the files left behind, such as image sizes, stay public. Before you upgrade, run `wp hm-media-pii-cleaner status-report` and look for flagged or failed rows whose detail says the quarantine will be retried or that URLs stay hidden. Finish those with the constant set to `true`, or handle them by hand.
+
+Copies that were quarantined in the default temporary directory stay there, and that directory may not persist. Move them to a private, persistent location if you still need them (see [Quarantine location](#quarantine-location)).
+
 ## Remote storage
 
 Attachment paths can be stream-wrapper URLs such as `s3://bucket/uploads/file.pdf`, as on a site using [S3 Uploads](https://github.com/humanmade/S3-Uploads). S3 support needs S3 Uploads 3.0 or later. The plugin handles a path in one of two ways:
