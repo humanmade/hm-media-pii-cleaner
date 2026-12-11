@@ -14,13 +14,16 @@ use setasign\Fpdi\PdfParser\Type\PdfDictionary;
 /**
  * Say whether a PDF file can be cleaned.
  *
- * @param string $path Path of the PDF.
+ * @param string         $path  Path of the PDF.
+ * @param Exception|null $error Set to the exception that made the file unreadable.
  * @return string `ok`, `encrypted`, `signed`, `dynamic_xfa`, or `unreadable` when its structure can't be read.
  */
-function classify( string $path ) : string {
+function classify( string $path, ?Exception &$error = null ) : string {
 	try {
-		return classify_document( Document::open( $path ) );
-	} catch ( Exception $error ) {
+		return classify_document( Document::open( $path ), $error );
+	} catch ( Exception $caught ) {
+		$error = $caught;
+
 		return 'unreadable';
 	}
 }
@@ -28,10 +31,11 @@ function classify( string $path ) : string {
 /**
  * Say whether an open PDF can be cleaned.
  *
- * @param Document $document Open document.
+ * @param Document       $document Open document.
+ * @param Exception|null $error    Set to the exception that made the file unreadable.
  * @return string `ok`, `encrypted`, `signed`, `dynamic_xfa`, or `unreadable` when its objects can't be read.
  */
-function classify_document( Document $document ) : string {
+function classify_document( Document $document, ?Exception &$error = null ) : string {
 	if ( $document->is_encrypted() ) {
 		return 'encrypted';
 	}
@@ -42,7 +46,9 @@ function classify_document( Document $document ) : string {
 		}
 
 		return $document->is_signed() ? 'signed' : 'ok';
-	} catch ( Exception $error ) {
+	} catch ( Exception $caught ) {
+		$error = $caught;
+
 		return 'unreadable';
 	}
 }

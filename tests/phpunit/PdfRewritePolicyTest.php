@@ -434,6 +434,28 @@ class PdfRewritePolicyTest extends PdfRewriteTestCase {
 		$this->assertSame( 'unreadable', Rewrite\classify( sys_get_temp_dir() . '/hmpc-no-such-file.pdf' ) );
 	}
 
+	public function test_classify_gives_the_reason_a_file_is_unreadable() : void {
+		$error = null;
+		$this->assertSame( 'unreadable', Rewrite\classify( $this->fixture_dir() . '/damaged-xref.pdf', $error ) );
+		$this->assertInstanceOf( Rewrite\Exception::class, $error );
+		$this->assertSame( Rewrite\Exception::BAD_OFFSET, $error->get_reason() );
+
+		$error = null;
+		$this->assertSame( 'ok', Rewrite\classify( $this->fixture_dir() . '/classic-xref.pdf', $error ) );
+		$this->assertNull( $error );
+	}
+
+	public function test_classify_document_gives_the_reason_an_object_is_unreadable() : void {
+		$objects    = $this->page_objects();
+		$objects[1] = '<< /Type /Catalog /Pages 2 0 R /AcroForm 6 0 R >>';
+		$objects[6] = '<< /XFA [] >>';
+		$pdf        = preg_replace( '/\d{10} 00000 n \n(?=trailer)/', "0000000012 00000 n \n", $this->classic_pdf( $objects ) );
+
+		$error = null;
+		$this->assertSame( 'unreadable', Rewrite\classify_document( Document::open( $this->temp_file( $pdf ) ), $error ) );
+		$this->assertSame( Rewrite\Exception::BAD_OFFSET, $error->get_reason() );
+	}
+
 	/**
 	 * @return array<string, array{0: string, 1: string}>
 	 */

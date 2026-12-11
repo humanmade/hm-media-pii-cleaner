@@ -168,6 +168,20 @@ class PdfSanitizeAttachmentTest extends PdfRewriteTestCase {
 		$this->assertSame( $source, file_get_contents( $path ) );
 	}
 
+	public function test_the_reason_an_object_cannot_be_read_is_in_the_detail_of_a_flagged_file() : void {
+		$objects    = $this->page_objects();
+		$objects[1] = '<< /Type /Catalog /Pages 2 0 R /AcroForm 6 0 R >>';
+		$objects[6] = '<< /Fields [] >>';
+		$source     = preg_replace( '/\d{10} 00000 n \n(?=trailer)/', "0000000012 00000 n \n", $this->classic_pdf( $objects ) );
+		$path       = $this->attach( $source );
+
+		$outcome = Pdf\sanitize_attachment( 1 );
+
+		$this->assertFalse( $outcome['ok'] );
+		$this->assertSame( "Couldn't read the PDF structure (bad_offset).", $outcome['reason'] );
+		$this->assertSame( $source, file_get_contents( $path ) );
+	}
+
 	public function test_a_dynamic_xfa_form_is_flagged_and_left_alone() : void {
 		$objects    = $this->page_objects();
 		$objects[1] = '<< /Type /Catalog /Pages 2 0 R /NeedsRendering true /AcroForm << /XFA [] >> >>';

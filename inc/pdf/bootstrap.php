@@ -139,7 +139,8 @@ function rewrite_source( int $attachment_id, string $path ) : array {
 		$document = Rewrite\Document::open( $local['path'] );
 		Limits\assert_pdf_objects_processable( $document->get_object_count(), $size, null, $memory_usage );
 
-		$refusal = refusal_detail( Rewrite\classify_document( $document ) );
+		$result  = Rewrite\classify_document( $document, $classify_error );
+		$refusal = refusal_detail( $result, $classify_error );
 		if ( '' !== $refusal ) {
 			return [
 				'status' => HM_MEDIA_PII_CLEANER_STATUS_FLAGGED,
