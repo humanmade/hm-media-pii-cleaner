@@ -282,7 +282,7 @@ abstract class StorageBackendTestCase extends TestCase {
 		$result = Files\quarantine_attachment( $this->attachment_id );
 
 		$this->assertFalse( $result['ok'] );
-		$this->assertStringContainsString( 'The file is empty, but its recorded size is 1400000 bytes. Restore it from a backup.', $result['detail'] );
+		$this->assertStringContainsString( 'The file doc.pdf is empty, but its recorded size is 1400000 bytes. Restore it from a backup.', $result['detail'] );
 		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta );
 		$this->assertSame( '', $this->body( $main ), 'The empty file is left in place.' );
 		$this->assertNull( $this->body( $thumb ), 'The other file is quarantined.' );
@@ -307,7 +307,7 @@ abstract class StorageBackendTestCase extends TestCase {
 		$result = Files\quarantine_attachment( $this->attachment_id );
 
 		$this->assertFalse( $result['ok'] );
-		$this->assertStringContainsString( 'The file is empty, but its recorded size is 5000 bytes. Restore it from a backup.', $result['detail'] );
+		$this->assertStringContainsString( 'The file doc-150x150.jpg is empty, but its recorded size is 5000 bytes. Restore it from a backup.', $result['detail'] );
 		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta );
 		$this->assertNull( $this->body( $main ), 'The non-empty main file is quarantined.' );
 		$this->assertSame( '', $this->body( $thumb ), 'The empty file is left in place.' );
@@ -333,7 +333,7 @@ abstract class StorageBackendTestCase extends TestCase {
 		$result = Files\quarantine_attachment( $this->attachment_id );
 
 		$this->assertFalse( $result['ok'] );
-		$this->assertStringContainsString( 'recorded size is 1400000 bytes', $result['detail'] );
+		$this->assertStringContainsString( 'doc.pdf is empty, but its recorded size is 1400000 bytes', $result['detail'] );
 		$this->assertStringNotContainsString( '5000', $result['detail'] );
 		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta );
 		$this->assertSame( '', $this->body( $main ) );

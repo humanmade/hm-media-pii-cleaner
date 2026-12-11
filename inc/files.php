@@ -450,7 +450,7 @@ function quarantine_attachment( int $attachment_id ) : array {
 		if ( ! Storage\move_private( $path, $destination ) ) {
 			return [
 				'ok'     => false,
-				'detail' => sprintf( 'Could not move %s to quarantine; quarantine will be retried.', $path ),
+				'detail' => sprintf( 'Could not move %s to quarantine; quarantine will be retried.', $path ) . $notes,
 			];
 		}
 	}
@@ -504,7 +504,7 @@ function hold_back_empty_files( int $attachment_id, array $paths ) : array {
 		if ( $recorded <= 0 ) {
 			$kept[] = $path;
 		} elseif ( '' === $detail ) {
-			$detail = sprintf( 'The file is empty, but its recorded size is %d bytes. Restore it from a backup.', $recorded );
+			$detail = sprintf( 'The file %s is empty, but its recorded size is %d bytes. Restore it from a backup.', wp_basename( $path ), $recorded );
 		}
 	}
 
