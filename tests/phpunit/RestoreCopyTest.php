@@ -204,6 +204,18 @@ class RestoreCopyTest extends TestCase {
 		$this->assertSame( hash( 'sha256', $body ), Storage\sha256( self::SOURCE_KEY ) );
 	}
 
+	public function test_a_request_sent_again_is_hashed_from_its_start() : void {
+		$this->queue_s3( $this->s3_attempts( [ [ 'pdf ', 'by' ], [ 'pdf bytes' ] ], 9 ) );
+
+		$this->assertSame( hash( 'sha256', 'pdf bytes' ), Storage\sha256( self::SOURCE_KEY ) );
+	}
+
+	public function test_an_attempt_that_ends_short_is_not_hashed_as_whole() : void {
+		$this->queue_s3( $this->s3_attempts( [ [ 'pdf ' ] ], 9 ) );
+
+		$this->assertNull( Storage\sha256( self::SOURCE_KEY ) );
+	}
+
 	public function test_a_hash_is_not_given_for_an_object_read_short_of_its_length() : void {
 		$this->queue_s3( $this->s3_streamed( 'abc', 10 ) );
 

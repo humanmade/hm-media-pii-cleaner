@@ -229,6 +229,28 @@ trait S3Mock {
 	}
 
 	/**
+	 * A `getObject` answer for a command that the HTTP layer tries more than once: for each attempt `on_headers` fires, then its pieces are written to the sink.
+	 *
+	 * @param string[][] $attempts Bytes written to the sink in each attempt, in order.
+	 * @param int        $length   `ContentLength` of the answer.
+	 */
+	protected function s3_attempts( array $attempts, int $length ) : callable {
+		return static function ( $command ) use ( $attempts, $length ) {
+			$http = $command['@http'];
+
+			foreach ( $attempts as $pieces ) {
+				$http['on_headers']( new Response( 200 ), new \GuzzleHttp\Psr7\Request( 'GET', 'http://example.test/' ) );
+
+				foreach ( $pieces as $piece ) {
+					$http['sink']->write( $piece );
+				}
+			}
+
+			return new Result( [ 'ContentLength' => $length ] );
+		};
+	}
+
+	/**
 	 * The two answers that read an object back: `headObject`, then `getObject`.
 	 *
 	 * @return Result[]

@@ -336,7 +336,8 @@ class S3_Uploads_Handler extends Handler {
 	 * Get an object's SHA-256 hash, hashing the body as it arrives.
 	 *
 	 * The body goes to a write-only stream that feeds the hash and keeps nothing, so it is never held in
-	 * memory or written to a temporary file, whatever HTTP handler the client uses. The stream isn't
+	 * memory or written to a temporary file, whatever HTTP handler the client uses. The hash starts again
+	 * whenever response headers arrive, so a request that the SDK sends again is hashed from its start. The stream isn't
 	 * seekable, so the SDK checks a response checksum only if the body is read, which it isn't.
 	 *
 	 * @param string $path `s3://bucket/key` URL.
@@ -356,7 +357,7 @@ class S3_Uploads_Handler extends Handler {
 			[
 				'isReadable' => static fn() : bool => false,
 				'isSeekable' => static fn() : bool => false,
-				'write'      => static function ( string $chunk ) use ( $context, &$read ) : int {
+				'write'      => static function ( string $chunk ) use ( &$context, &$read ) : int {
 					hash_update( $context, $chunk );
 					$read += strlen( $chunk );
 
@@ -373,6 +374,10 @@ class S3_Uploads_Handler extends Handler {
 					'@http'  => [
 						'sink'           => $sink,
 						'decode_content' => false,
+						'on_headers'     => static function () use ( &$context, &$read ) : void {
+							$context = hash_init( 'sha256' );
+							$read    = 0;
+						},
 					],
 				]
 			);
