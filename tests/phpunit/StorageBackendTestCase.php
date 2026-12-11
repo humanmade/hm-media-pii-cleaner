@@ -58,6 +58,7 @@ abstract class StorageBackendTestCase extends TestCase {
 	protected function setUp() : void {
 		parent::setUp();
 
+		$this->enable_quarantine();
 		$this->meta          = [];
 		$this->attachment_id = ++self::$next_attachment_id;
 		$this->scratch       = sys_get_temp_dir() . '/hmpc-backend-' . bin2hex( random_bytes( 6 ) );

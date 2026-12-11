@@ -31,7 +31,7 @@ function should_quarantine( int $attachment_id, string $status ) : bool {
 	/**
 	 * Filter whether a flagged or failed attachment is quarantined.
 	 *
-	 * The default is the HM_MEDIA_PII_CLEANER_QUARANTINE constant, true when it
+	 * The default is the HM_MEDIA_PII_CLEANER_QUARANTINE constant, false when it
 	 * is not defined. When false, the status is recorded and the files stay where
 	 * they are, so the attachment keeps its URL and still shows up for review.
 	 *

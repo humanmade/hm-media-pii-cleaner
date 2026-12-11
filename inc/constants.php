@@ -39,8 +39,8 @@ define( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIRNAME', 'hm-media-pii-cleaner-quarant
 define( 'HM_MEDIA_PII_CLEANER_QUARANTINE_SUFFIX_OPTION', 'hm_media_pii_cleaner_quarantine_suffix' );
 
 // Whether flagged and failed attachments have their files moved out of the document root.
-// Hosts may define this as false in wp-config.php before WordPress loads the plugin.
-defined( 'HM_MEDIA_PII_CLEANER_QUARANTINE' ) || define( 'HM_MEDIA_PII_CLEANER_QUARANTINE', true );
+// Hosts may define this as true in wp-config.php before WordPress loads the plugin.
+defined( 'HM_MEDIA_PII_CLEANER_QUARANTINE' ) || define( 'HM_MEDIA_PII_CLEANER_QUARANTINE', false );
 
 // Attachments the WP-CLI commands process between object cache cleanups.
 define( 'HM_MEDIA_PII_CLEANER_CLI_BATCH_SIZE', 100 );
