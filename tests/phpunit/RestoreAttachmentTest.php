@@ -63,6 +63,23 @@ class RestoreAttachmentTest extends RestoreTestCase {
 		$this->assertSame( [ self::ID ], $this->cleaned );
 	}
 
+	public function test_a_multisite_record_path_is_restored_from() : void {
+		$this->quarantined_attachment();
+		$directory = $this->scratch . '/q/sites/3/' . self::ID;
+		$this->put( $directory . '/photo.jpg', self::MAIN );
+		$this->put( $directory . '/photo-150x150-1.jpg', self::THUMB );
+		$this->remove_tree( $this->scratch . '/q/' . self::ID );
+		$this->meta[ self::ID ][ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] = $directory;
+
+		$outcome = Files\restore_attachment( self::ID, true );
+
+		$this->assertSame( 'restored', $outcome['result'] );
+		$this->assertSame( self::MAIN, file_get_contents( $this->uploads( 'photo.jpg' ) ) );
+		$this->assertSame( self::THUMB, file_get_contents( $this->uploads( 'photo-150x150.jpg' ) ) );
+		$this->assertSame( $directory, $this->backup()['quarantine'] );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta[ self::ID ] );
+	}
+
 	public function test_a_record_of_none_has_nothing_to_copy_and_is_cleared_on_apply() : void {
 		$this->quarantined_attachment();
 		$this->meta[ self::ID ][ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] = 'none';

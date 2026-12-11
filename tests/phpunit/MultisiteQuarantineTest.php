@@ -4,6 +4,7 @@ namespace HM\MediaPiiCleaner\Tests;
 
 use Brain\Monkey\Functions;
 use HM\MediaPiiCleaner\Files;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
@@ -45,7 +46,7 @@ class MultisiteQuarantineTest extends TestCase {
 		);
 		Functions\when( 'wp_basename' )->alias( 'basename' );
 		Functions\when( 'trailingslashit' )->alias( static fn( string $path ) : string => rtrim( $path, '/' ) . '/' );
-		Functions\when( 'wp_mkdir_p' )->alias( static fn( string $directory ) : bool => is_dir( $directory ) || mkdir( $directory, 0777, true ) );
+		Functions\when( 'wp_mkdir_p' )->alias( static fn( string $directory ) : bool => is_dir( $directory ) || @mkdir( $directory, 0777, true ) );
 		Functions\when( 'wp_unique_filename' )->alias(
 			static fn( string $directory, string $name ) : string => file_exists( $directory . '/' . $name ) ? bin2hex( random_bytes( 3 ) ) . '-' . $name : $name
 		);
@@ -203,5 +204,115 @@ class MultisiteQuarantineTest extends TestCase {
 		$this->assertFileExists( $public );
 		$this->assertSame( [], $this->meta );
 		$this->assertFileDoesNotExist( $real . '/sites/2/' . self::ATTACHMENT_ID . '/photo.jpg' );
+	}
+
+	/**
+	 * Point the default location at a base in the test's temporary directory and create it, private.
+	 */
+	private function default_base() : string {
+		$temp = $this->root . '/scratch-temp';
+		$base = $temp . '/hm-media-pii-cleaner-quarantine-' . self::SUFFIX;
+		mkdir( $temp, 0700 );
+		mkdir( $base, 0700 );
+
+		$GLOBALS['hm_test_temp_dir']     = $temp;
+		$GLOBALS['hm_test_site_options'] = [ HM_MEDIA_PII_CLEANER_QUARANTINE_SUFFIX_OPTION => self::SUFFIX ];
+
+		return $base;
+	}
+
+	/**
+	 * @return array<string, array{bool, string, string}>
+	 */
+	public static function unsafe_levels() : array {
+		$cases = [];
+
+		foreach ( [ 'default' => true, 'configured' => false ] as $location => $default ) {
+			foreach ( [ 'sites', 'sites/2' ] as $level ) {
+				foreach ( [ 'link', 'file' ] as $kind ) {
+					$cases[ "{$kind} at {$level} in the {$location} location" ] = [ $default, $level, $kind ];
+				}
+			}
+		}
+
+		return $cases;
+	}
+
+	#[DataProvider( 'unsafe_levels' )]
+	public function test_a_link_or_file_at_a_shared_level_stops_the_quarantine_and_deletes_nothing( bool $default, string $level, string $kind ) : void {
+		$base = $default ? $this->default_base() : $this->configure_base();
+
+		if ( ! $default ) {
+			mkdir( $base, 0700 );
+		}
+
+		$elsewhere = $this->root . '/elsewhere';
+		mkdir( $elsewhere, 0700 );
+
+		if ( 'sites/2' === $level ) {
+			mkdir( $base . '/sites', 0700 );
+		}
+
+		'link' === $kind ? symlink( $elsewhere, $base . '/' . $level ) : file_put_contents( $base . '/' . $level, 'not a directory' );
+
+		$GLOBALS['hm_test_blog_id'] = 2;
+		$public                     = $this->seed_public_file( 'unsafe bytes' );
+
+		$result = Files\quarantine_attachment( self::ATTACHMENT_ID );
+
+		$this->assertFalse( $result['ok'] );
+		$this->assertStringContainsString( 'safety check', $result['detail'] );
+		$this->assertFileExists( $public );
+		$this->assertSame( [], $this->meta );
+		$this->assertSame( [ '.', '..' ], scandir( $elsewhere ) );
+	}
+
+	public function test_a_level_another_process_created_first_is_checked_not_treated_as_uncreatable() : void {
+		$base = $this->configure_base();
+
+		// Core up to 6.9 returns false when another process makes the directory between its check and its mkdir().
+		Functions\when( 'wp_mkdir_p' )->alias(
+			static function ( string $directory ) : bool {
+				if ( is_dir( $directory ) ) {
+					return true;
+				}
+
+				mkdir( $directory, 0777, true );
+
+				return str_ends_with( $directory, '/sites/2' ) || str_ends_with( $directory, '/sites' ) ? false : true;
+			}
+		);
+
+		$result = $this->quarantine_on_site( 2, 'unsafe bytes' );
+
+		$this->assertTrue( $result['ok'], $result['detail'] );
+		$this->assertSame( 'unsafe bytes', file_get_contents( $base . '/sites/2/' . self::ATTACHMENT_ID . '/photo.jpg' ) );
+		$this->assertFileDoesNotExist( $this->root . '/public/site-2/photo.jpg' );
+	}
+
+	public function test_no_space_at_an_intermediate_level_keeps_the_files_and_writes_no_record() : void {
+		$base = $this->configure_base();
+		\Patchwork\redefine( 'disk_free_space', static fn() => 10.0 * 1024 * 1024 * 1024 );
+		\Patchwork\redefine(
+			'error_get_last',
+			static fn() => [
+				'type'    => E_WARNING,
+				'message' => 'mkdir(): No space left on device',
+				'file'    => __FILE__,
+				'line'    => __LINE__,
+			]
+		);
+		Functions\when( 'wp_mkdir_p' )->alias( static fn( string $directory ) : bool => ! str_ends_with( $directory, '/sites/2' ) && ( is_dir( $directory ) || mkdir( $directory, 0777, true ) ) );
+
+		$GLOBALS['hm_test_blog_id'] = 2;
+		$public                     = $this->seed_public_file( 'unsafe bytes' );
+
+		$result = Files\quarantine_attachment( self::ATTACHMENT_ID );
+
+		$this->assertFalse( $result['ok'] );
+		$this->assertStringContainsString( 'Not enough disk space', $result['detail'] );
+		$this->assertFileExists( $public );
+		$this->assertSame( [], $this->meta );
+		$this->assertDirectoryDoesNotExist( $base . '/sites/2' );
 	}
 }
