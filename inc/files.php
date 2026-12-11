@@ -325,8 +325,9 @@ function no_quarantine_location_message() : string {
  * earlier run already moved.
  *
  * A file that is empty although the metadata records a size for it is a lost
- * file, not an unsafe one, so no file is copied or deleted and no record is
- * written. The result says to restore it from a backup.
+ * file, not an unsafe one, so it is never copied or deleted. The other files
+ * are quarantined, no record is written, and the detail says to restore the
+ * empty file from a backup. A later run tries again.
  *
  * The quarantine directory's storage handler prepares the directory and names
  * each destination file. An S3 Uploads quarantine directory is a key prefix, so
@@ -389,12 +390,15 @@ function quarantine_attachment( int $attachment_id ) : array {
 		];
 	}
 
-	$empty_detail = empty_file_detail( $attachment_id, $paths );
+	$held   = hold_back_empty_files( $attachment_id, $paths );
+	$paths  = $held['paths'];
+	$notes  = ( '' === $held['detail'] ? '' : ' ' . $held['detail'] ) . not_files_note( $skipped );
+	$record = '' === $held['detail'];
 
-	if ( '' !== $empty_detail ) {
+	if ( empty( $paths ) ) {
 		return [
 			'ok'     => false,
-			'detail' => $empty_detail . not_files_note( $skipped ),
+			'detail' => ltrim( $notes ),
 		];
 	}
 
@@ -408,7 +412,7 @@ function quarantine_attachment( int $attachment_id ) : array {
 		if ( '' !== $unsupported ) {
 			return [
 				'ok'     => false,
-				'detail' => $unsupported . ' Quarantine will be retried.' . not_files_note( $skipped ),
+				'detail' => $unsupported . ' Quarantine will be retried.' . $notes,
 			];
 		}
 	}
@@ -418,7 +422,7 @@ function quarantine_attachment( int $attachment_id ) : array {
 	if ( str_starts_with( $prepared, 'unsafe:' ) ) {
 		return [
 			'ok'     => false,
-			'detail' => sprintf( 'Quarantine directory failed a safety check (%s); quarantine will be retried.', substr( $prepared, 7 ) ) . not_files_note( $skipped ),
+			'detail' => sprintf( 'Quarantine directory failed a safety check (%s); quarantine will be retried.', substr( $prepared, 7 ) ) . $notes,
 		];
 	}
 
@@ -427,14 +431,15 @@ function quarantine_attachment( int $attachment_id ) : array {
 			if ( ! Storage\handler_for( $path )->can_delete_without_copy( $path ) ) {
 				return [
 					'ok'     => false,
-					'detail' => 'Could not create the quarantine directory, so the files were left in place and their URLs stay hidden. Set the hm_media_pii_cleaner_quarantine_dir filter or HM_MEDIA_PII_CLEANER_QUARANTINE_DIR to a private s3:// location, or disable quarantine.' . not_files_note( $skipped ),
+					'detail' => 'Could not create the quarantine directory, so the files were left in place and their URLs stay hidden. Set the hm_media_pii_cleaner_quarantine_dir filter or HM_MEDIA_PII_CLEANER_QUARANTINE_DIR to a private s3:// location, or disable quarantine.' . $notes,
 				];
 			}
 		}
 
-		$result = delete_unquarantinable_files( $paths, $attachment_id );
+		$result = delete_unquarantinable_files( $paths, $record ? $attachment_id : 0 );
 
-		$result['detail'] .= not_files_note( $skipped );
+		$result['ok']      = $result['ok'] && $record;
+		$result['detail'] .= $notes;
 
 		return $result;
 	}
@@ -450,55 +455,63 @@ function quarantine_attachment( int $attachment_id ) : array {
 		}
 	}
 
-	update_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_QUARANTINE_META, $directory );
+	if ( $record ) {
+		update_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_QUARANTINE_META, $directory );
+	}
 
 	return [
-		'ok'     => true,
-		'detail' => 'Public attachment files were quarantined.' . not_files_note( $skipped ),
+		'ok'     => $record,
+		'detail' => 'Public attachment files were quarantined.' . $notes,
 	];
 }
 
 /**
- * Find an attachment file that is empty although its metadata records a size.
+ * Split off the files that are empty although the attachment's metadata records a size.
  *
  * The main file's recorded size is the metadata `filesize`, and a generated
  * size file's is the `filesize` of the size whose file has the same name. Files
- * with no recorded size are never reported.
+ * with no recorded size are never held back.
  *
  * @param int      $attachment_id Attachment post ID.
  * @param string[] $paths         Paths of files that exist, the main file first.
- * @return string Description of the first such file, or an empty string when there is none.
+ * @return array{paths: string[], detail: string} The paths that are not held back, and a description of the first file that is, or an empty string when none is.
  */
-function empty_file_detail( int $attachment_id, array $paths ) : string {
+function hold_back_empty_files( int $attachment_id, array $paths ) : array {
 	$metadata = null;
 	$main     = null;
+	$detail   = '';
+	$kept     = [];
 
 	foreach ( $paths as $path ) {
-		if ( 0 !== Storage\size( $path ) ) {
-			continue;
-		}
+		$recorded = 0;
 
-		$metadata ??= wp_get_attachment_metadata( $attachment_id );
-		$main     ??= get_attached_file( $attachment_id );
-		$recorded   = 0;
+		if ( 0 === Storage\size( $path ) ) {
+			$metadata ??= wp_get_attachment_metadata( $attachment_id );
+			$main     ??= get_attached_file( $attachment_id );
 
-		if ( $path === $main ) {
-			$recorded = (int) ( $metadata['filesize'] ?? 0 );
-		} elseif ( ! empty( $metadata['sizes'] ) && is_array( $metadata['sizes'] ) ) {
-			foreach ( $metadata['sizes'] as $size ) {
-				if ( ! empty( $size['file'] ) && wp_basename( $size['file'] ) === wp_basename( $path ) ) {
-					$recorded = (int) ( $size['filesize'] ?? 0 );
-					break;
+			if ( $path === $main ) {
+				$recorded = (int) ( $metadata['filesize'] ?? 0 );
+			} elseif ( ! empty( $metadata['sizes'] ) && is_array( $metadata['sizes'] ) ) {
+				foreach ( $metadata['sizes'] as $size ) {
+					if ( ! empty( $size['file'] ) && wp_basename( $size['file'] ) === wp_basename( $path ) ) {
+						$recorded = (int) ( $size['filesize'] ?? 0 );
+						break;
+					}
 				}
 			}
 		}
 
-		if ( $recorded > 0 ) {
-			return sprintf( 'The file is empty, but its recorded size is %d bytes. Restore it from a backup.', $recorded );
+		if ( $recorded <= 0 ) {
+			$kept[] = $path;
+		} elseif ( '' === $detail ) {
+			$detail = sprintf( 'The file is empty, but its recorded size is %d bytes. Restore it from a backup.', $recorded );
 		}
 	}
 
-	return '';
+	return [
+		'paths'  => $kept,
+		'detail' => $detail,
+	];
 }
 
 /**
