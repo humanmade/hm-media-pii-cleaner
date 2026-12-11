@@ -6,6 +6,8 @@ use Aws\Result;
 use Brain\Monkey\Functions;
 use HM\MediaPiiCleaner\Storage;
 use HM\MediaPiiCleaner\Tests\Stubs\S3Mock;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 
 require_once __DIR__ . '/Stubs/S3Mock.php';
 
@@ -137,11 +139,11 @@ class RestoreCopyTest extends TestCase {
 		$body = 'pdf bytes';
 		$this->queue_s3(
 			$this->s3_head( 9 ),
-			$this->s3_body( $body ),
+			$this->s3_streamed( $body ),
 			$this->not_found(),
 			new Result( [] ),
 			$this->s3_head( 9 ),
-			$this->s3_body( $body )
+			$this->s3_streamed( $body )
 		);
 
 		$this->assertTrue( Storage\restore_copy( self::SOURCE_KEY, self::TARGET_KEY, [ 'ACL' => 'public-read' ] ) );
@@ -163,12 +165,12 @@ class RestoreCopyTest extends TestCase {
 		$body = 'pdf bytes';
 		$this->queue_s3(
 			$this->s3_head( 9 ),
-			$this->s3_body( $body ),
+			$this->s3_streamed( $body ),
 			$this->not_found(),
 			$this->s3_error( 'CopyObject', 'AccessControlListNotSupported', 400 ),
 			new Result( [] ),
 			$this->s3_head( 9 ),
-			$this->s3_body( $body )
+			$this->s3_streamed( $body )
 		);
 
 		$this->assertTrue( Storage\restore_copy( self::SOURCE_KEY, self::TARGET_KEY, [ 'ACL' => 'public-read' ] ) );
@@ -178,20 +180,32 @@ class RestoreCopyTest extends TestCase {
 		$this->assertArrayNotHasKey( 'ACL', $copies[1] );
 	}
 
-	public function test_object_hashes_are_read_as_a_stream() : void {
+	public function test_object_hashes_are_taken_from_a_write_only_sink() : void {
 		$body = 'pdf bytes';
-		$this->queue_s3( $this->s3_head( 9 ), $this->s3_body( $body ), $this->not_found(), new Result( [] ), $this->s3_head( 9 ), $this->s3_body( $body ) );
+		$this->queue_s3( $this->s3_head( 9 ), $this->s3_streamed( $body ), $this->not_found(), new Result( [] ), $this->s3_head( 9 ), $this->s3_streamed( $body ) );
 
 		Storage\restore_copy( self::SOURCE_KEY, self::TARGET_KEY, [ 'ACL' => 'private' ] );
 
 		$options = $this->get_object_options();
 		$this->assertCount( 2, $options );
-		$this->assertTrue( $options[0]['stream'] );
-		$this->assertTrue( $options[1]['stream'] );
+
+		foreach ( $options as $option ) {
+			$this->assertFalse( $option['decode_content'] );
+			$this->assertFalse( $option['sink']->isReadable() );
+			$this->assertFalse( $option['sink']->isSeekable() );
+			$this->assertArrayNotHasKey( 'stream', $option );
+		}
+	}
+
+	public function test_a_large_object_is_hashed_in_pieces_without_being_kept() : void {
+		$body = str_repeat( 'abcdefghij', 300000 );
+		$this->queue_s3( $this->s3_streamed( $body ) );
+
+		$this->assertSame( hash( 'sha256', $body ), Storage\sha256( self::SOURCE_KEY ) );
 	}
 
 	public function test_a_hash_is_not_given_for_an_object_read_short_of_its_length() : void {
-		$this->queue_s3( $this->s3_body( 'abc', 10 ) );
+		$this->queue_s3( $this->s3_streamed( 'abc', 10 ) );
 
 		$this->assertNull( Storage\sha256( self::SOURCE_KEY ) );
 	}
@@ -206,11 +220,11 @@ class RestoreCopyTest extends TestCase {
 		$body = 'pdf bytes';
 		$this->queue_s3(
 			$this->s3_head( 9 ),
-			$this->s3_body( $body ),
+			$this->s3_streamed( $body ),
 			$this->not_found(),
 			new Result( [] ),
 			$this->s3_head( 9 ),
-			$this->s3_body( str_repeat( "\0", 9 ) ),
+			$this->s3_streamed( str_repeat( "\0", 9 ) ),
 			new Result( [] ),
 			$this->not_found()
 		);
@@ -223,7 +237,7 @@ class RestoreCopyTest extends TestCase {
 	public function test_copy_of_another_size_is_deleted_and_reported() : void {
 		$this->queue_s3(
 			$this->s3_head( 9 ),
-			$this->s3_body( 'pdf bytes' ),
+			$this->s3_streamed( 'pdf bytes' ),
 			$this->not_found(),
 			new Result( [] ),
 			$this->s3_head( 3 ),
@@ -238,11 +252,11 @@ class RestoreCopyTest extends TestCase {
 	public function test_a_bad_copy_over_an_empty_object_is_deleted() : void {
 		$this->queue_s3(
 			$this->s3_head( 9 ),
-			$this->s3_body( 'pdf bytes' ),
+			$this->s3_streamed( 'pdf bytes' ),
 			$this->s3_head( 0 ),
 			new Result( [] ),
 			$this->s3_head( 9 ),
-			$this->s3_body( str_repeat( "\0", 9 ) ),
+			$this->s3_streamed( str_repeat( "\0", 9 ) ),
 			new Result( [] ),
 			$this->not_found()
 		);
@@ -254,11 +268,11 @@ class RestoreCopyTest extends TestCase {
 	public function test_a_bad_copy_over_an_object_with_content_is_not_deleted() : void {
 		$this->queue_s3(
 			$this->s3_head( 9 ),
-			$this->s3_body( 'pdf bytes' ),
+			$this->s3_streamed( 'pdf bytes' ),
 			$this->s3_head( 5 ),
 			new Result( [] ),
 			$this->s3_head( 9 ),
-			$this->s3_body( str_repeat( "\0", 9 ) )
+			$this->s3_streamed( str_repeat( "\0", 9 ) )
 		);
 
 		$this->assertFalse( Storage\restore_copy( self::SOURCE_KEY, self::TARGET_KEY, [ 'ACL' => 'private' ] ) );
@@ -277,7 +291,7 @@ class RestoreCopyTest extends TestCase {
 				return new Result( [] );
 			},
 			$this->s3_head( strlen( $body ) ),
-			$this->s3_body( $body )
+			$this->s3_streamed( $body )
 		);
 
 		$this->assertTrue( Storage\restore_copy( $source, self::TARGET_KEY, [ 'ACL' => 'public-read' ] ) );
@@ -297,7 +311,7 @@ class RestoreCopyTest extends TestCase {
 			$this->s3_error( 'PutObject', 'AccessControlListNotSupported', 400 ),
 			new Result( [] ),
 			$this->s3_head( 7 ),
-			$this->s3_body( 'content' )
+			$this->s3_streamed( 'content' )
 		);
 
 		$this->assertTrue( Storage\restore_copy( $source, self::TARGET_KEY, [ 'ACL' => 'public-read' ] ) );
@@ -306,6 +320,35 @@ class RestoreCopyTest extends TestCase {
 		$this->assertCount( 2, $puts );
 		$this->assertArrayNotHasKey( 'ACL', $puts[1] );
 		$this->assertArrayHasKey( 'ContentMD5', $puts[1] );
+	}
+
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState( false )]
+	public function test_file_to_object_gets_the_cache_headers_s3_uploads_adds() : void {
+		define( 'S3_UPLOADS_HTTP_CACHE_CONTROL', 3600 );
+		define( 'S3_UPLOADS_HTTP_EXPIRES', 'Fri, 01 Jan 2100 00:00:00 GMT' );
+		$source = $this->local( 'source.pdf', 'content' );
+		$this->queue_s3( $this->not_found(), new Result( [] ), $this->s3_head( 7 ), $this->s3_streamed( 'content' ) );
+
+		$this->assertTrue( Storage\restore_copy( $source, self::TARGET_KEY, [ 'ACL' => 'public-read' ] ) );
+
+		$put = $this->s3_calls( 'PutObject' )[0];
+		$this->assertSame( 'max-age=3600', $put['CacheControl'] );
+		$this->assertSame( 'Fri, 01 Jan 2100 00:00:00 GMT', $put['Expires'] );
+	}
+
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState( false )]
+	public function test_a_text_cache_control_is_sent_as_it_is() : void {
+		define( 'S3_UPLOADS_HTTP_CACHE_CONTROL', 'public, max-age=60' );
+		$source = $this->local( 'source.pdf', 'content' );
+		$this->queue_s3( $this->not_found(), new Result( [] ), $this->s3_head( 7 ), $this->s3_streamed( 'content' ) );
+
+		Storage\restore_copy( $source, self::TARGET_KEY, [ 'ACL' => 'public-read' ] );
+
+		$put = $this->s3_calls( 'PutObject' )[0];
+		$this->assertSame( 'public, max-age=60', $put['CacheControl'] );
+		$this->assertArrayNotHasKey( 'Expires', $put );
 	}
 
 	public function test_file_to_object_keeps_the_acl_and_checksum_whatever_the_put_filter_returns() : void {
@@ -318,7 +361,7 @@ class RestoreCopyTest extends TestCase {
 			] + $params
 		);
 		\Brain\Monkey\Filters\expectApplied( 'hm_media_pii_cleaner_s3_acl_params' )->once()->andReturnUsing( static fn( array $params ) : array => $params );
-		$this->queue_s3( $this->not_found(), new Result( [] ), $this->s3_head( 7 ), $this->s3_body( 'content' ) );
+		$this->queue_s3( $this->not_found(), new Result( [] ), $this->s3_head( 7 ), $this->s3_streamed( 'content' ) );
 
 		$this->assertTrue( Storage\restore_copy( $source, self::TARGET_KEY, [ 'ACL' => 'private' ] ) );
 
@@ -334,7 +377,7 @@ class RestoreCopyTest extends TestCase {
 		$sinks       = [];
 		$this->queue_s3(
 			$this->s3_head( 9 ),
-			$this->s3_body( $body ),
+			$this->s3_streamed( $body ),
 			static function ( $command ) use ( $body, &$sinks ) {
 				$sinks[] = $command['@http']['sink'];
 				file_put_contents( $command['@http']['sink'], $body );
@@ -356,7 +399,7 @@ class RestoreCopyTest extends TestCase {
 		$destination = $this->local( 'dest.pdf' );
 		$this->queue_s3(
 			$this->s3_head( 9 ),
-			$this->s3_body( 'pdf bytes' ),
+			$this->s3_streamed( 'pdf bytes' ),
 			static function ( $command ) {
 				file_put_contents( $command['@http']['sink'], str_repeat( "\0", 9 ) );
 

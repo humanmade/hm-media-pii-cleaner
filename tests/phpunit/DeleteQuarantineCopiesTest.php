@@ -159,7 +159,7 @@ class DeleteQuarantineCopiesTest extends RestoreTestCase {
 
 	public function test_a_bucket_copy_is_deleted_and_the_delete_is_confirmed() : void {
 		$this->bucket_copy();
-		$this->queue_s3( $this->s3_head( 11 ), $this->s3_body( self::MAIN ), new Result( [] ), $this->s3_error( 'HeadObject', 'NotFound', 404 ) );
+		$this->queue_s3( $this->s3_head( 11 ), $this->s3_streamed( self::MAIN ), new Result( [] ), $this->s3_error( 'HeadObject', 'NotFound', 404 ) );
 
 		$outcome = Files\delete_quarantine_copies( self::ID, true );
 
@@ -169,7 +169,7 @@ class DeleteQuarantineCopiesTest extends RestoreTestCase {
 
 	public function test_a_bucket_copy_that_is_still_there_after_the_delete_is_kept() : void {
 		$this->bucket_copy();
-		$this->queue_s3( $this->s3_head( 11 ), $this->s3_body( self::MAIN ), new Result( [] ), $this->s3_head( 11 ) );
+		$this->queue_s3( $this->s3_head( 11 ), $this->s3_streamed( self::MAIN ), new Result( [] ), $this->s3_head( 11 ) );
 
 		$outcome = Files\delete_quarantine_copies( self::ID, true );
 
@@ -179,7 +179,7 @@ class DeleteQuarantineCopiesTest extends RestoreTestCase {
 
 	public function test_a_dry_run_sends_no_delete_to_the_bucket() : void {
 		$this->bucket_copy();
-		$this->queue_s3( $this->s3_head( 11 ), $this->s3_body( self::MAIN ) );
+		$this->queue_s3( $this->s3_head( 11 ), $this->s3_streamed( self::MAIN ) );
 
 		$this->assertSame( 'would_delete', Files\delete_quarantine_copies( self::ID )['result'] );
 		$this->assertSame( [], $this->s3_calls( 'DeleteObject' ) );

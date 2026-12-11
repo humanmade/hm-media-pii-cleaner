@@ -333,7 +333,11 @@ class S3_Uploads_Handler extends Handler {
 	}
 
 	/**
-	 * Get an object's SHA-256 hash, streaming the body from S3.
+	 * Get an object's SHA-256 hash, hashing the body as it arrives.
+	 *
+	 * The body goes to a write-only stream that feeds the hash and keeps nothing, so it is never held in
+	 * memory or written to a temporary file, whatever HTTP handler the client uses. The stream isn't
+	 * seekable, so the SDK checks a response checksum only if the body is read, which it isn't.
 	 *
 	 * @param string $path `s3://bucket/key` URL.
 	 * @return string|null The hash, or null when the object can't be read in full.
@@ -345,38 +349,36 @@ class S3_Uploads_Handler extends Handler {
 			return null;
 		}
 
+		$context = hash_init( 'sha256' );
+		$read    = 0;
+		$sink    = \GuzzleHttp\Psr7\FnStream::decorate(
+			\GuzzleHttp\Psr7\Utils::streamFor( '' ),
+			[
+				'isReadable' => static fn() : bool => false,
+				'isSeekable' => static fn() : bool => false,
+				'write'      => static function ( string $chunk ) use ( $context, &$read ) : int {
+					hash_update( $context, $chunk );
+					$read += strlen( $chunk );
+
+					return strlen( $chunk );
+				},
+			]
+		);
+
 		try {
 			$result = self::client()->getObject(
 				[
 					'Bucket' => $location[0],
 					'Key'    => $location[1],
-					'@http'  => [ 'stream' => true ],
+					'@http'  => [
+						'sink'           => $sink,
+						'decode_content' => false,
+					],
 				]
 			);
-			$body   = $result['Body'] ?? null;
 			$length = $result['ContentLength'] ?? null;
 
-			if ( ! $body instanceof \Psr\Http\Message\StreamInterface || ! is_numeric( $length ) ) {
-				return null;
-			}
-
-			$context = hash_init( 'sha256' );
-			$read    = 0;
-
-			while ( ! $body->eof() ) {
-				$chunk = $body->read( 1024 * 1024 );
-
-				if ( '' === $chunk ) {
-					break;
-				}
-
-				hash_update( $context, $chunk );
-				$read += strlen( $chunk );
-			}
-
-			$body->close();
-
-			return $read === (int) $length ? hash_final( $context ) : null;
+			return is_numeric( $length ) && $read === (int) $length ? hash_final( $context ) : null;
 		} catch ( \Throwable $error ) {
 			return null;
 		}
@@ -386,7 +388,8 @@ class S3_Uploads_Handler extends Handler {
 	 * Write a local file to an object with one PUT request, streaming the body from the file.
 	 *
 	 * The request carries the file's size and MD5 hash, so S3 refuses a body that
-	 * doesn't match. The ACL parameters go through the `hm_media_pii_cleaner_s3_acl_params`
+	 * doesn't match. It also carries the content type, and the expiry and cache control
+	 * that `S3_UPLOADS_HTTP_EXPIRES` and `S3_UPLOADS_HTTP_CACHE_CONTROL` give S3 Uploads' uploads. The ACL parameters go through the `hm_media_pii_cleaner_s3_acl_params`
 	 * filter, and the PUT is sent once more without them when the bucket has ACLs
 	 * disabled. The write is not checked here.
 	 *
@@ -415,7 +418,16 @@ class S3_Uploads_Handler extends Handler {
 			];
 			$type     = wp_check_filetype( $destination )['type'] ?? false;
 			$params   = $required + ( $type ? [ 'ContentType' => $type ] : [] );
-			$acl      = self::filter_acl_params( $acl_params ?? [], $destination );
+
+			if ( defined( 'S3_UPLOADS_HTTP_EXPIRES' ) ) {
+				$params['Expires'] = S3_UPLOADS_HTTP_EXPIRES;
+			}
+
+			if ( defined( 'S3_UPLOADS_HTTP_CACHE_CONTROL' ) ) {
+				$params['CacheControl'] = is_numeric( S3_UPLOADS_HTTP_CACHE_CONTROL ) ? 'max-age=' . S3_UPLOADS_HTTP_CACHE_CONTROL : S3_UPLOADS_HTTP_CACHE_CONTROL;
+			}
+
+			$acl = self::filter_acl_params( $acl_params ?? [], $destination );
 
 			$filtered   = apply_filters( 's3_uploads_putObject_params', array_merge( $params, $acl ) ); // phpcs:ignore WordPress.NamingConventions.ValidHookName.NotLowercase -- the hook is S3 Uploads', so its name can't change.
 			$put_params = $required + array_merge( array_diff_key( is_array( $filtered ) ? $filtered : $params, array_flip( [ 'ContentLength', 'ContentMD5', ...self::acl_param_keys() ] ) ), $acl );
@@ -839,6 +851,9 @@ class S3_Uploads_Handler extends Handler {
 		 * rejects it. The returned array replaces these parameters. Keys other than `ACL`
 		 * and the `Grant*` keys are ignored, and an empty array sends no ACL. S3 rejects a
 		 * request that has both, so the `Grant*` keys are dropped when `ACL` is set.
+		 *
+		 * It also applies to the ACL of a restored file, which is `array( 'ACL' => <restore ACL> )`,
+		 * and a callback that returns a fixed value replaces `private` there too.
 		 *
 		 * @param array  $acl_params ACL-related `putObject` and `copyObject` parameters.
 		 * @param string $path       `s3://bucket/key` URL being written.

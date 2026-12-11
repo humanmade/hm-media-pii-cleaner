@@ -380,7 +380,7 @@ class RestoreAttachmentTest extends RestoreTestCase {
 		$this->quarantined_attachment();
 		$this->attached[ self::ID ] = 's3://bucket/uploads/photo.jpg';
 		unset( $this->attachment_metadata[ self::ID ]['sizes'] );
-		$this->queue_s3( $this->not_found(), new Result( [] ), $this->s3_head( strlen( self::MAIN ) ), $this->s3_body( self::MAIN ) );
+		$this->queue_s3( $this->not_found(), new Result( [] ), $this->s3_head( strlen( self::MAIN ) ), $this->s3_streamed( self::MAIN ) );
 	}
 
 	public function test_bucket_files_get_the_default_acl() : void {
