@@ -295,6 +295,16 @@ class PdfRewriteDocumentTest extends PdfRewriteTestCase {
 		Document::open( sys_get_temp_dir() . '/hmpc-rewrite-does-not-exist.pdf' );
 	}
 
+	public function test_close_releases_the_file_and_can_be_repeated() : void {
+		$document = $this->open_bytes( $this->classic_pdf( $this->page_objects() ) );
+
+		$document->close();
+		$document->close();
+
+		$this->expectException( Exception::class );
+		$document->get( 1 );
+	}
+
 	public function test_wraps_an_error_that_is_not_an_exception_as_a_parser_error() : void {
 		$error   = new \InvalidArgumentException( 'Read failed.' );
 		$wrapped = Exception::wrap( $error );

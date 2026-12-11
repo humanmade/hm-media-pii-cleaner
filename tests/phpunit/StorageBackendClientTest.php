@@ -87,6 +87,10 @@ class StorageBackendClientTest extends StorageBackendTestCase {
 			case 'HeadObject':
 				return null === $body ? $this->s3_error( $name, 'NotFound', 404 ) : $this->s3_head( strlen( $body ) );
 			case 'GetObject':
+				if ( null !== $body && is_string( $command['@http']['sink'] ?? null ) ) {
+					file_put_contents( $command['@http']['sink'], $body );
+				}
+
 				return null === $body ? $this->s3_error( $name, 'NoSuchKey', 404 ) : $this->s3_body( $body );
 			case 'GetObjectAcl':
 				return $this->s3_acl( 'private' );

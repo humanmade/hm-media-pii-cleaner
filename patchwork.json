@@ -2,7 +2,9 @@
 	"redefinable-internals": [
 		"posix_geteuid",
 		"ini_get",
-		"memory_get_usage"
+		"memory_get_usage",
+		"disk_free_space",
+		"exif_read_data"
 	],
 	"blacklist": [
 		"vendor/aws",

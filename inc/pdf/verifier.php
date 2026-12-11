@@ -41,6 +41,8 @@ const FORBIDDEN_SUBTYPES = [ 'FileAttachment', 'RichMedia', 'Screen', 'Movie' ];
  * @return array{ok: bool, reason: string}
  */
 function verify( ?int $source_pages, string $output ) : array {
+	$document = null;
+
 	try {
 		$document = Document::from_string( $output );
 		$problem  = verify_document( $document );
@@ -55,6 +57,8 @@ function verify( ?int $source_pages, string $output ) : array {
 		}
 	} catch ( Exception $e ) {
 		return fail( 'Cleaned output could not be read back (' . $e->get_reason() . ').' );
+	} finally {
+		$document?->close();
 	}
 
 	return null === $problem ? [

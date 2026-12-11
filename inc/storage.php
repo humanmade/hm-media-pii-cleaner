@@ -163,6 +163,116 @@ function size( string $path ) : ?int {
 }
 
 /**
+ * Get a local file to read a file from.
+ *
+ * A local path is returned as it is. Any other file is copied to a new file in
+ * the temporary directory, named with `HM_MEDIA_PII_CLEANER_TEMP_PREFIX`, with
+ * mode 0600, once the directory has room for it plus
+ * `HM_MEDIA_PII_CLEANER_TEMP_HEADROOM_BYTES`. A copy that fails or has the
+ * wrong size is deleted. The caller deletes a copy it is given, which is
+ * marked `temporary`.
+ *
+ * @param string $path File path or stream URL.
+ * @return array{path: string, temporary: bool, reason: string, needed: int, free: int} The local path, or an empty path with a `reason` of
+ *                                                                                      `temp_space`, with the bytes `needed` and `free`, or `download`.
+ */
+function local_copy( string $path ) : array {
+	$result = [
+		'path'      => '',
+		'temporary' => false,
+		'reason'    => '',
+		'needed'    => 0,
+		'free'      => 0,
+	];
+
+	if ( is_local_path( $path ) ) {
+		return [ 'path' => $path ] + $result;
+	}
+
+	$size = size( $path );
+
+	if ( null === $size ) {
+		return [ 'reason' => 'download' ] + $result;
+	}
+
+	$directory = get_temp_dir();
+	$needed    = $size + HM_MEDIA_PII_CLEANER_TEMP_HEADROOM_BYTES;
+	$free      = @disk_free_space( $directory ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- an unknown amount of free space is not a reason to refuse.
+
+	if ( false !== $free && $free < $needed ) {
+		return [
+			'reason' => 'temp_space',
+			'needed' => $needed,
+			'free'   => (int) $free,
+		] + $result;
+	}
+
+	$file = @tempnam( $directory, HM_MEDIA_PII_CLEANER_TEMP_PREFIX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a file made in another directory is refused below.
+
+	if ( false === $file ) {
+		return [ 'reason' => 'download' ] + $result;
+	}
+
+	try {
+		if ( realpath( dirname( $file ) ) === realpath( $directory ) && download_to_file( $path, $file ) ) {
+			clearstatcache( true, $file );
+
+			if ( filesize( $file ) === $size ) {
+				$result['path']      = $file;
+				$result['temporary'] = true;
+
+				return $result;
+			}
+		}
+	} finally {
+		if ( '' === $result['path'] ) {
+			wp_delete_file( $file );
+		}
+	}
+
+	return [ 'reason' => 'download' ] + $result;
+}
+
+/**
+ * Write a file's contents to a local file.
+ *
+ * An S3 Uploads object is downloaded through its S3 client straight to the
+ * file. Any other file is streamed from its handler's `open_read()`.
+ *
+ * @param string $path File path or stream URL.
+ * @param string $file Local file to write.
+ * @return bool Whether the contents were written.
+ */
+function download_to_file( string $path, string $file ) : bool {
+	$handler = handler_for( $path );
+
+	if ( $handler instanceof S3_Uploads_Handler ) {
+		return $handler->download_to( $path, $file );
+	}
+
+	$source = $handler->open_read( $path );
+
+	if ( null === $source ) {
+		return false;
+	}
+
+	$destination = @fopen( $file, 'wb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- a file that can't be opened is reported as false.
+
+	if ( false === $destination ) {
+		fclose( $source ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+
+		return false;
+	}
+
+	try {
+		return false !== stream_copy_to_stream( $source, $destination );
+	} finally {
+		fclose( $source ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		fclose( $destination ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+	}
+}
+
+/**
  * Drop cached `stat()` results for a path.
  *
  * @param string $path File path or stream URL.

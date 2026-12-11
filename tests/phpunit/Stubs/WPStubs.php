@@ -176,6 +176,12 @@ if ( ! function_exists( 'get_temp_dir' ) ) {
 	}
 }
 
+if ( ! function_exists( 'size_format' ) ) {
+	function size_format( int|string $bytes, int $decimals = 0 ) : string|false {
+		return number_format( (float) $bytes / 1048576, 1 ) . ' MB';
+	}
+}
+
 if ( ! function_exists( 'wp_is_writable' ) ) {
 	function wp_is_writable( string $path ) : bool {
 		return is_writable( $path );

@@ -203,6 +203,15 @@ final class Document {
 	}
 
 	/**
+	 * Close the file the document reads from.
+	 *
+	 * The document can't be read afterwards.
+	 */
+	public function close() : void {
+		$this->parser->getStreamReader()->cleanUp();
+	}
+
+	/**
 	 * Version from the file header.
 	 *
 	 * @return string Such as `1.7`.

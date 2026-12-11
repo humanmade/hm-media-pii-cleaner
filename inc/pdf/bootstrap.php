@@ -60,32 +60,13 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
 		Status\mark_in_progress( $attachment_id );
 	}
 
-	try {
-		// One budget, worked out before the file is read, covers the source and the output. The output is checked against it too, so a file that passed is never refused after the rewrite.
-		$memory_usage = memory_get_usage( true );
-		$budget       = Limits\processing_limit_for_mime( HM_MEDIA_PII_CLEANER_PDF_MIME, null, $memory_usage );
-		$size         = Limits\assert_file_processable( $path, HM_MEDIA_PII_CLEANER_PDF_MIME, $budget );
-		$document     = Rewrite\Document::open( $path );
-		Limits\assert_pdf_objects_processable( $document->get_object_count(), $size, null, $memory_usage );
+	$rewritten = rewrite_source( $attachment_id, $path );
 
-		$refusal = refusal_detail( Rewrite\classify_document( $document ) );
-		if ( '' !== $refusal ) {
-			return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $refusal, false );
-		}
-
-		$overrides = Rewrite\Policy::overrides( $document, $largest_image );
-		Limits\assert_pdf_images_processable( $largest_image, $size, null, $memory_usage );
-		$output       = Rewrite\Writer::write( $document, $overrides );
-		$source_pages = count_pages( $document );
-		$document     = null;
-		Limits\assert_data_processable( $output, HM_MEDIA_PII_CLEANER_PDF_MIME, $budget );
-	} catch ( Limits\Too_Large_Exception $e ) {
-		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_TOO_LARGE, Status\too_large_detail( $attachment_id, $e ), false );
-	} catch ( Rewrite\Exception $e ) {
-		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, refusal_detail( 'unreadable', $e ), false );
-	} catch ( \RuntimeException $e ) {
-		return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, 'PDF rewrite failed: ' . $e->getMessage(), false );
+	if ( isset( $rewritten['status'] ) ) {
+		return finish( $attachment_id, $dry_run, $rewritten['status'], $rewritten['detail'], false );
 	}
+
+	[ 'output' => $output, 'source_pages' => $source_pages ] = $rewritten;
 
 	$verification = verify( $source_pages, $output );
 
@@ -118,6 +99,99 @@ function sanitize_attachment( int $attachment_id, bool $dry_run = false, ?array 
 	$detail .= ' ' . $preview_result['detail'];
 
 	return finish( $attachment_id, $dry_run, HM_MEDIA_PII_CLEANER_STATUS_SANITIZED, $detail, true );
+}
+
+/**
+ * Read a PDF from a local copy and rewrite it without metadata, scripts and attachments.
+ *
+ * The local copy of a file on remote storage is deleted before this returns.
+ *
+ * @param int    $attachment_id Attachment post ID.
+ * @param string $path          Path of the PDF.
+ * @return array{status: string, detail: string}|array{output: string, source_pages: int|null} The status and detail to record when the
+ *                                                                                              file isn't rewritten, otherwise the new bytes and the source's page count.
+ */
+function rewrite_source( int $attachment_id, string $path ) : array {
+	$local    = null;
+	$document = null;
+
+	try {
+		// One budget, worked out before the file is read, covers the source and the output. The output is checked against it too, so a file that passed is never refused after the rewrite.
+		$memory_usage = memory_get_usage( true );
+		$budget       = Limits\processing_limit_for_mime( HM_MEDIA_PII_CLEANER_PDF_MIME, null, $memory_usage );
+		$size         = Limits\assert_file_processable( $path, HM_MEDIA_PII_CLEANER_PDF_MIME, $budget );
+		$local        = Storage\local_copy( $path );
+
+		if ( '' === $local['path'] ) {
+			return [
+				'status' => HM_MEDIA_PII_CLEANER_STATUS_UNAVAILABLE,
+				'detail' => local_copy_detail( $local ),
+			];
+		}
+
+		$document = Rewrite\Document::open( $local['path'] );
+		Limits\assert_pdf_objects_processable( $document->get_object_count(), $size, null, $memory_usage );
+
+		$refusal = refusal_detail( Rewrite\classify_document( $document ) );
+		if ( '' !== $refusal ) {
+			return [
+				'status' => HM_MEDIA_PII_CLEANER_STATUS_FLAGGED,
+				'detail' => $refusal,
+			];
+		}
+
+		$overrides = Rewrite\Policy::overrides( $document, $largest_image );
+		Limits\assert_pdf_images_processable( $largest_image, $size, null, $memory_usage );
+		$output       = Rewrite\Writer::write( $document, $overrides );
+		$source_pages = count_pages( $document );
+		$document->close();
+		$document = null;
+		Limits\assert_data_processable( $output, HM_MEDIA_PII_CLEANER_PDF_MIME, $budget );
+	} catch ( Limits\Too_Large_Exception $e ) {
+		return [
+			'status' => HM_MEDIA_PII_CLEANER_STATUS_TOO_LARGE,
+			'detail' => Status\too_large_detail( $attachment_id, $e ),
+		];
+	} catch ( Rewrite\Exception $e ) {
+		return [
+			'status' => HM_MEDIA_PII_CLEANER_STATUS_FLAGGED,
+			'detail' => refusal_detail( 'unreadable', $e ),
+		];
+	} catch ( \RuntimeException $e ) {
+		return [
+			'status' => HM_MEDIA_PII_CLEANER_STATUS_FLAGGED,
+			'detail' => 'PDF rewrite failed: ' . $e->getMessage(),
+		];
+	} finally {
+		$document?->close();
+
+		if ( $local['temporary'] ?? false ) {
+			wp_delete_file( $local['path'] );
+		}
+	}
+
+	return [
+		'output'       => $output,
+		'source_pages' => $source_pages,
+	];
+}
+
+/**
+ * Why a PDF couldn't be copied to a local file to be read, as the detail stored with its status.
+ *
+ * @param array $local Failed result of Storage\local_copy().
+ * @return string
+ */
+function local_copy_detail( array $local ) : string {
+	if ( 'temp_space' === $local['reason'] ) {
+		return sprintf(
+			'Not enough free temporary disk space to read this PDF (needs %s, %s free).',
+			size_format( $local['needed'] ),
+			size_format( $local['free'] )
+		);
+	}
+
+	return 'The PDF could not be downloaded for checking.';
 }
 
 /**
