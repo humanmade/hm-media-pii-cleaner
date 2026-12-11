@@ -369,11 +369,12 @@ class Handler {
 	 * private is the likely reason, and that is a failed safety check. So is the
 	 * nearest existing parent when this process can't write to it, such as a
 	 * directory that another user owns. When none of those apply, a local
-	 * directory that can't be created because the disk is full is `no_space`.
+	 * directory that can't be created because the disk is full or a quota is
+	 * used up is `no_space`.
 	 *
 	 * @param string $dir    Directory path or stream URL.
 	 * @param bool   $strict Whether the strict rules apply to a local directory.
-	 * @return string `ok` when the directory exists and, for a local path, is private. `no_space` when a local directory can't be created because the disk is full. `uncreatable` when it can't be created for another reason. `unsafe:` followed by a short reason, such as `its parent directory is a symbolic link`, when a local directory exists but fails a safety check.
+	 * @return string `ok` when the directory exists and, for a local path, is private. `no_space` when a local directory can't be created because the disk is full or a quota is used up. `uncreatable` when it can't be created for another reason. `unsafe:` followed by a short reason, such as `its parent directory is a symbolic link`, when a local directory exists but fails a safety check.
 	 */
 	public function prepare_directory( string $dir, bool $strict = true ) : string {
 		$local = is_local_path( $dir );
@@ -439,15 +440,19 @@ class Handler {
 	}
 
 	/**
-	 * Check whether a local directory couldn't be created because the disk is full.
+	 * Check whether a local directory couldn't be created because the disk is full or a quota is used up.
 	 *
 	 * @param string                                                          $dir   Local directory path that couldn't be created.
 	 * @param array{type: int, message: string, file: string, line: int}|null $error The last PHP error after the failed attempt, if any.
-	 * @return bool Whether the error says there is no space left, or the nearest existing parent has less than 1 MiB free. A free space that PHP can't report is ignored.
+	 * @return bool Whether the error says there is no space or the quota is exceeded, or the nearest existing parent has less than 1 MiB free. A free space that PHP can't report, or a `disk_free_space()` that is disabled, is ignored.
 	 */
 	private function disk_is_full( string $dir, ?array $error ) : bool {
-		if ( null !== $error && str_contains( $error['message'], 'No space left on device' ) ) {
+		if ( null !== $error && 1 === preg_match( '/No space left on device|Dis[ck] quota exceeded/i', $error['message'] ) ) {
 			return true;
+		}
+
+		if ( ! function_exists( 'disk_free_space' ) ) {
+			return false;
 		}
 
 		$free = @disk_free_space( $this->nearest_existing_parent( $dir ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a failure means the free space is unknown.

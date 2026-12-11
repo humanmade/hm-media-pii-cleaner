@@ -346,6 +346,10 @@ function no_quarantine_location_message() : string {
  * location, or one that can't be made private, never leads to a deletion. Every
  * file is left in place, no record is written, and the next run tries again.
  *
+ * A local quarantine directory that can't be created because the disk is full
+ * or a quota is used up never leads to a deletion either. Every file is left in
+ * place, no record is written, and the next run tries again.
+ *
  * @param int $attachment_id Attachment post ID.
  * @return array{ok: bool, detail: string}
  */
