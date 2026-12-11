@@ -73,6 +73,8 @@ function strip_ooxml_metadata( string $data ) : array {
 
 	$zip = null;
 	try {
+		chmod( $tmp_path, 0600 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- the file holds the unsanitized document.
+
 		$written = file_put_contents( $tmp_path, $data, LOCK_EX ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
 		if ( strlen( $data ) !== $written ) {
 			throw new \RuntimeException( 'Unable to write a complete temporary copy of the package.' );

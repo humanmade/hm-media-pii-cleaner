@@ -268,7 +268,8 @@ function too_large_detail( int $attachment_id, Limits\Too_Large_Exception $error
  *
  * The file isn't known to be unsafe, so it is neither flagged nor quarantined,
  * and it stays unsanitized so a bulk run processes it again. A flagged or failed
- * attachment, and one with a quarantine record, keeps its status and detail.
+ * attachment, and one with a quarantine record, keeps its status and detail. A
+ * failed attachment with no quarantine record keeps its status and gets the new detail.
  *
  * @param int    $attachment_id Attachment post ID.
  * @param string $detail        Free-text explanation, from too_large_detail().
@@ -277,6 +278,14 @@ function too_large_detail( int $attachment_id, Limits\Too_Large_Exception $error
  */
 function record_too_large( int $attachment_id, string $detail, bool $dry_run = false ) : bool {
 	$status = get_status( $attachment_id );
+
+	if ( HM_MEDIA_PII_CLEANER_STATUS_FAILED === $status && ! Files\is_quarantined( $attachment_id ) ) {
+		if ( ! $dry_run ) {
+			store_detail( $attachment_id, $detail );
+		}
+
+		return false;
+	}
 
 	if ( in_array( $status, [ HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, HM_MEDIA_PII_CLEANER_STATUS_FAILED ], true ) || Files\is_quarantined( $attachment_id ) ) {
 		return false;

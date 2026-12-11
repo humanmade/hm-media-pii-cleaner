@@ -424,7 +424,7 @@ class PdfLocalCopyTest extends PdfRewriteTestCase {
 		$this->assertSame( [], $this->leftovers() );
 	}
 
-	public function test_a_flagged_attachment_that_cannot_be_copied_shows_the_real_detail() : void {
+	public function test_a_flagged_attachment_that_cannot_be_copied_keeps_its_status_and_detail() : void {
 		$source = $this->leaky_pdf();
 		$this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] = HM_MEDIA_PII_CLEANER_STATUS_FLAGGED;
 		$this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] = 'An earlier reason.';
@@ -432,8 +432,10 @@ class PdfLocalCopyTest extends PdfRewriteTestCase {
 
 		$outcome = Pdf\sanitize_attachment( 1 );
 
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $outcome['status'] );
 		$this->assertSame( 'The PDF could not be downloaded for checking.', $outcome['reason'] );
-		$this->assertStringNotContainsString( 'not found', $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertSame( 'An earlier reason.', $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] );
 	}
 
 	public function test_a_dry_run_reports_the_failed_outcome_without_recording_it() : void {

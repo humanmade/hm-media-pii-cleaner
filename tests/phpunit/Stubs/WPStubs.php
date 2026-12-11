@@ -174,7 +174,6 @@ if ( ! function_exists( 'wp_tempnam' ) ) {
 		$dir  = '' === $dir ? get_temp_dir() : $dir;
 		$path = $dir . ( '' === $filename ? 'wp-test-' : basename( $filename ) ) . '-' . bin2hex( random_bytes( 4 ) ) . '.tmp';
 		touch( $path );
-		chmod( $path, 0600 );
 		$GLOBALS['hm_test_tempnam_paths'][] = $path;
 
 		return $path;

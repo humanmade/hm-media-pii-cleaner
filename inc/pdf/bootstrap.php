@@ -233,7 +233,7 @@ function write_file( string $path, string $data ) : bool {
  *
  * An unavailable or too-large outcome for an attachment that is already
  * flagged, failed or quarantined leaves its status alone, and the outcome
- * reports that status. A dry run reports the same outcome without writing it.
+ * reports that status. A failed outcome recorded without quarantine leaves an attachment that is already flagged alone, and its outcome reports flagged. A dry run reports the same outcome without writing it.
  *
  * @param int    $attachment_id Attachment post ID.
  * @param bool   $dry_run       Whether to skip persisting status meta.
@@ -254,6 +254,8 @@ function finish( int $attachment_id, bool $dry_run, string $status, string $reas
 			$status  = Status\get_status( $attachment_id ) ?: HM_MEDIA_PII_CLEANER_STATUS_FLAGGED;
 			$reason .= sprintf( ' The attachment is already %s, so its status is left unchanged.', Files\is_quarantined( $attachment_id ) ? 'quarantined' : $status );
 		}
+	} elseif ( ! $quarantine && HM_MEDIA_PII_CLEANER_STATUS_FAILED === $status && HM_MEDIA_PII_CLEANER_STATUS_FLAGGED === Status\get_status( $attachment_id ) ) {
+		$status = HM_MEDIA_PII_CLEANER_STATUS_FLAGGED;
 	} elseif ( ! $dry_run ) {
 		Status\set_status( $attachment_id, $status, $reason, $quarantine );
 	}

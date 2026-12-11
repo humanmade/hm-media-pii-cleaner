@@ -210,6 +210,28 @@ class TempFilesTest extends TestCase {
 		$this->assertSame( rtrim( sys_get_temp_dir(), '/' ) . '/', Storage\temp_dir() );
 	}
 
+	public function test_the_ooxml_temp_file_is_private_while_it_is_used() : void {
+		$zip  = new \ZipArchive();
+		$path = $this->temp_dir . '/in.zip';
+		$zip->open( $path, \ZipArchive::CREATE );
+		$zip->addFromString( 'word/document.xml', '<doc/>' );
+		$zip->close();
+		$bytes = (string) file_get_contents( $path );
+		unlink( $path );
+		$mode = null;
+		\Patchwork\redefine(
+			'HM\\MediaPiiCleaner\\Ooxml\\validate_archive',
+			static function () use ( &$mode ) : void {
+				clearstatcache();
+				$mode = fileperms( end( $GLOBALS['hm_test_tempnam_paths'] ) ) & 0777;
+			}
+		);
+
+		Ooxml\strip_ooxml_metadata( $bytes );
+
+		$this->assertSame( 0600, $mode );
+	}
+
 	public function test_the_ooxml_temp_file_is_deleted_after_a_successful_strip() : void {
 		$zip  = new \ZipArchive();
 		$path = $this->temp_dir . '/in.zip';

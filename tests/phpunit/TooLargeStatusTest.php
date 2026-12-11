@@ -157,7 +157,7 @@ class TooLargeStatusTest extends TestCase {
 	public static function protected_statuses() : array {
 		return [
 			'flagged' => [ HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, '' ],
-			'failed'  => [ HM_MEDIA_PII_CLEANER_STATUS_FAILED, '' ],
+			'failed and quarantined' => [ HM_MEDIA_PII_CLEANER_STATUS_FAILED, '/quarantine/1' ],
 			'sanitized but quarantined' => [ HM_MEDIA_PII_CLEANER_STATUS_SANITIZED, '/quarantine/1' ],
 		];
 	}
@@ -178,6 +178,29 @@ class TooLargeStatusTest extends TestCase {
 		$this->assertSame( 'Earlier detail.', $this->detail() );
 		$this->assertStringContainsString( 'status is left unchanged', $outcome['reason'] );
 		$this->assertFalse( Status\record_too_large( 1, 'Too large.' ) );
+	}
+
+	public function test_a_failed_attachment_keeps_its_status_and_takes_the_too_large_detail() : void {
+		$this->big_file( 'application/pdf', 'pdf' );
+		$this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] = HM_MEDIA_PII_CLEANER_STATUS_FAILED;
+		$this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] = 'Not enough free temporary disk space to read this PDF (needs 20 MB, 1 MB free).';
+
+		$outcome = Pdf\sanitize_attachment( 1 );
+
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FAILED, $this->recorded_status() );
+		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FAILED, $outcome['status'] );
+		$this->assertStringStartsWith( 'Too large to check', $this->detail() );
+		$this->assertStringStartsWith( $this->detail(), $outcome['reason'] );
+	}
+
+	public function test_a_dry_run_leaves_the_detail_of_a_failed_attachment_alone() : void {
+		$this->big_file( 'application/pdf', 'pdf' );
+		$this->meta[ HM_MEDIA_PII_CLEANER_STATUS_META ] = HM_MEDIA_PII_CLEANER_STATUS_FAILED;
+		$this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] = 'Earlier detail.';
+
+		Pdf\sanitize_attachment( 1, true );
+
+		$this->assertSame( 'Earlier detail.', $this->detail() );
 	}
 
 	public function test_too_large_replaces_a_sanitized_or_missing_status() : void {
