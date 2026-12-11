@@ -12,6 +12,7 @@
  *   wp hm-media-pii-cleaner set-status <id> <status> [--detail=<text>]
  *   wp hm-media-pii-cleaner status-report [--format=<all|pdf|image|video|ooxml>] [--output=<path>]
  *   wp hm-media-pii-cleaner restore [<id>...] [--all] [--apply] [--force] [--acl=<acl>] [--report=<path>]
+ *   wp hm-media-pii-cleaner delete-quarantine-copies [<id>...] [--all] [--apply] [--report=<path>]
  *
  * @package HM\MediaPiiCleaner
  */
@@ -525,6 +526,54 @@ class Command extends \WP_CLI_Command {
 		);
 
 		summarize_counts( $results, $counts, $apply, 'No quarantined attachments found.' );
+	}
+
+	/**
+	 * Delete the quarantine copies of attachments that restore has put back.
+	 *
+	 * Runs as a dry run unless --apply is given. Only an attachment with a restore backup and no quarantine record is
+	 * handled. A copy is deleted only when the file it came from exists and has the same SHA-256 hash. Any other copy is
+	 * kept, and the report says why.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [<id>...]
+	 * : One or more specific attachment IDs.
+	 *
+	 * [--all]
+	 * : Process every attachment with a restore backup.
+	 *
+	 * [--apply]
+	 * : Delete the copies. Without it, report what would happen.
+	 *
+	 * [--report=<path>]
+	 * : Write a CSV with one row for each attachment to this path.
+	 *
+	 * @param array $args       Positional args.
+	 * @param array $assoc_args Flags.
+	 * @subcommand delete-quarantine-copies
+	 */
+	public function delete_quarantine_copies( $args, $assoc_args ) {
+		$apply   = isset( $assoc_args['apply'] );
+		$results = new Results( $assoc_args['report'] ?? '' );
+		$counts  = [];
+
+		walk_attachments_with_meta(
+			$args,
+			$assoc_args,
+			HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META,
+			static function ( \WP_Post $attachment ) use ( $apply, $results, &$counts ) : void {
+				$id      = $attachment->ID;
+				$backup  = json_decode( (string) get_post_meta( $id, HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META, true ), true );
+				$status  = is_array( $backup ) ? (string) ( $backup['status'] ?? '' ) : '';
+				$outcome = Files\delete_quarantine_copies( $id, $apply );
+
+				self::record_restore_outcome( $results, $counts, $id, $status, $outcome );
+			},
+			$results
+		);
+
+		summarize_counts( $results, $counts, $apply, 'No attachments with a restore backup found.' );
 	}
 
 	/**

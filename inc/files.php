@@ -898,3 +898,93 @@ function clear_quarantine_records( int $attachment_id, string $record, array $pa
 
 	return null;
 }
+
+/**
+ * Delete the quarantine copies of an attachment that has been restored.
+ *
+ * Only an attachment with a restore backup and no quarantine record is handled. A copy is deleted only
+ * when the file it came from exists and has the same SHA-256 hash. Any other copy is kept, and the
+ * detail says why. A dry run deletes nothing.
+ *
+ * @param int  $attachment_id Attachment post ID.
+ * @param bool $apply         Whether to delete the copies.
+ * @return array{result: string, detail: string, acl: string, files: int, sha256: string, paths: string[]}
+ */
+function delete_quarantine_copies( int $attachment_id, bool $apply = false ) : array {
+	$backup = json_decode( (string) get_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META, true ), true );
+
+	if ( ! is_array( $backup ) ) {
+		return restore_outcome( 'not_restored', 'The attachment has no restore backup.' );
+	}
+
+	if ( is_quarantined( $attachment_id ) ) {
+		return restore_outcome( 'not_restored', 'The attachment is quarantined again, so its copies are in use.' );
+	}
+
+	$directory = quarantine_record_directory( (string) ( $backup['quarantine'] ?? '' ) );
+
+	if ( '' === $directory ) {
+		return restore_outcome( 'nothing_to_delete', 'The backup names no quarantine directory.' );
+	}
+
+	$deleted = 0;
+	$kept    = [];
+	$sha256  = '';
+	$main    = (string) get_attached_file( $attachment_id );
+
+	foreach ( attachment_file_paths( $attachment_id ) as $path ) {
+		$copy  = quarantine_copy_path( $directory, $path );
+		$state = Storage\state( $copy );
+
+		if ( 'missing' === $state ) {
+			continue;
+		}
+
+		if ( 'present' !== $state ) {
+			$kept[] = sprintf( '%s could not be checked.', $copy );
+			continue;
+		}
+
+		$original = Storage\state( $path );
+
+		if ( 'present' !== $original ) {
+			$kept[] = sprintf( 'The original of %s %s.', $copy, 'missing' === $original ? 'is missing' : 'could not be checked' );
+			continue;
+		}
+
+		$copy_hash     = Storage\sha256( $copy );
+		$original_hash = Storage\sha256( $path );
+
+		if ( null === $copy_hash || null === $original_hash || ! hash_equals( $copy_hash, $original_hash ) ) {
+			$kept[] = sprintf( '%s does not match its original.', $copy );
+			continue;
+		}
+
+		if ( $apply && ! Storage\delete( $copy ) ) {
+			$kept[] = sprintf( '%s could not be deleted.', $copy );
+			continue;
+		}
+
+		++$deleted;
+
+		if ( $path === $main ) {
+			$sha256 = $copy_hash;
+		}
+	}
+
+	$detail = sprintf( $apply ? '%d copy(ies) deleted.' : '%d copy(ies) would be deleted.', $deleted ) . ( [] === $kept ? '' : ' Kept: ' . implode( ' ', $kept ) );
+	$extra  = [
+		'files'  => $deleted,
+		'sha256' => $sha256,
+	];
+
+	if ( [] !== $kept ) {
+		return restore_outcome( 'kept', $detail, $extra );
+	}
+
+	if ( 0 === $deleted ) {
+		return restore_outcome( 'nothing_to_delete', 'No quarantine copies are left.', $extra );
+	}
+
+	return restore_outcome( $apply ? 'deleted' : 'would_delete', $detail, $extra );
+}

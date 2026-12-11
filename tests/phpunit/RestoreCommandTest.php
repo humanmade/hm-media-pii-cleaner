@@ -139,4 +139,15 @@ class RestoreCommandTest extends RestoreTestCase {
 
 		( new Cli\Command() )->restore( [ '55' ], [ 'acl' => 'everyone' ] );
 	}
+
+	public function test_delete_quarantine_copies_walks_attachments_with_a_restore_backup() : void {
+		$this->row( 1, 'archived', [ HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META => '{"quarantine":"none","status":"flagged"}' ] );
+		$this->row( 2, 'publish', [ HM_MEDIA_PII_CLEANER_QUARANTINE_META => 'none' ] );
+
+		( new Cli\Command() )->delete_quarantine_copies( [], [ 'all' => true ] );
+
+		$this->assertStringContainsString( "meta_key = '_hm_media_pii_cleaner_restore_backup'", $this->wpdb->sql[0] );
+		$this->assertContains( '#1: nothing_to_delete — The backup names no quarantine directory.', $this->lines );
+		$this->assertContains( 'Dry run, nothing changed. Use --apply to make the changes: 1 nothing_to_delete.', $this->lines );
+	}
 }
