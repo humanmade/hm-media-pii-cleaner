@@ -10,6 +10,8 @@ class FakeWpdb {
 
 	public string $posts = 'wp_posts';
 
+	public string $postmeta = 'wp_postmeta';
+
 	public array $queries = [];
 
 	/**
@@ -20,7 +22,7 @@ class FakeWpdb {
 	public array $sql = [];
 
 	/**
-	 * Rows keyed by ID: [ 'ID' => int, 'post_status' => string, 'post_mime_type' => string ].
+	 * Rows keyed by ID: [ 'ID' => int, 'post_status' => string, 'post_mime_type' => string, 'meta' => array<string, string> ].
 	 *
 	 * @var array<int, array>
 	 */
@@ -46,14 +48,17 @@ class FakeWpdb {
 		preg_match( '/post_status IN \( ([^)]*) \)/', $sql, $statuses );
 		preg_match( '/LIMIT (\d+)/', $sql, $limit );
 
-		$mime_list   = $this->quoted_values( $mimes[1] ?? '' );
+		preg_match( "/meta_key = '((?:[^'\\\\]|\\\\.)*)'/", $sql, $meta_key );
+
+		$mime_list   = isset( $mimes[1] ) ? $this->quoted_values( $mimes[1] ) : null;
 		$status_list = isset( $statuses[1] ) ? $this->quoted_values( $statuses[1] ) : null;
 
 		$ids = [];
 		foreach ( $this->rows as $row ) {
 			if (
 				$row['ID'] > (int) $after[1]
-				&& in_array( $row['post_mime_type'], $mime_list, true )
+				&& ( null === $mime_list || in_array( $row['post_mime_type'], $mime_list, true ) )
+				&& ( ! isset( $meta_key[1] ) || '' !== (string) ( $row['meta'][ stripslashes( $meta_key[1] ) ] ?? '' ) )
 				&& ( null === $status_list || in_array( $row['post_status'], $status_list, true ) )
 			) {
 				$ids[] = $row['ID'];

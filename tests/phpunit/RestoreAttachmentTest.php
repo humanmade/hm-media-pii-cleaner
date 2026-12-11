@@ -1,0 +1,323 @@
+<?php
+
+namespace HM\MediaPiiCleaner\Tests;
+
+use Aws\Result;
+use Brain\Monkey\Actions;
+use Brain\Monkey\Filters;
+use HM\MediaPiiCleaner\Files;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
+
+require_once __DIR__ . '/RestoreTestCase.php';
+
+/**
+ * `Files\restore_attachment()`: what is checked, copied and cleared for one quarantined attachment.
+ */
+class RestoreAttachmentTest extends RestoreTestCase {
+
+	private function not_found() : \Exception {
+		return $this->s3_error( 'HeadObject', 'NotFound', 404 );
+	}
+
+	private function assert_records_kept() : void {
+		$this->assertSame( 'flagged', $this->meta[ self::ID ][ HM_MEDIA_PII_CLEANER_STATUS_META ] );
+		$this->assertArrayHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta[ self::ID ] );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META, $this->meta[ self::ID ] );
+	}
+
+	public function test_dry_run_changes_nothing_and_fires_nothing() : void {
+		$this->quarantined_attachment();
+		Actions\expectDone( 'hm_media_pii_cleaner_restored' )->never();
+		$before = $this->meta;
+
+		$outcome = Files\restore_attachment( self::ID );
+
+		$this->assertSame( 'would_restore', $outcome['result'] );
+		$this->assertSame( 2, $outcome['files'] );
+		$this->assertSame( hash( 'sha256', self::MAIN ), $outcome['sha256'] );
+		$this->assertSame( $before, $this->meta );
+		$this->assertFileDoesNotExist( $this->uploads( 'photo.jpg' ) );
+		$this->assertFileDoesNotExist( $this->uploads( 'photo-150x150.jpg' ) );
+	}
+
+	public function test_apply_copies_every_file_backs_up_the_records_and_fires_the_action() : void {
+		$this->quarantined_attachment();
+		Actions\expectDone( 'hm_media_pii_cleaner_restored' )->once()->with( self::ID, [ $this->uploads( 'photo.jpg' ), $this->uploads( 'photo-150x150.jpg' ) ] );
+
+		$outcome = Files\restore_attachment( self::ID, true );
+
+		$this->assertSame( 'restored', $outcome['result'] );
+		$this->assertSame( self::MAIN, file_get_contents( $this->uploads( 'photo.jpg' ) ) );
+		$this->assertSame( self::THUMB, file_get_contents( $this->uploads( 'photo-150x150.jpg' ) ) );
+		$this->assertSame( self::MAIN, file_get_contents( $this->quarantine( 'photo.jpg' ) ) );
+
+		$backup = $this->backup();
+		$this->assertSame( 'flagged', $backup['status'] );
+		$this->assertSame( 'Flagged: tag "x" in C:\\path', $backup['detail'] );
+		$this->assertSame( $this->scratch . '/q/' . self::ID, $backup['quarantine'] );
+		$this->assertMatchesRegularExpression( '/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$/', $backup['restored_at'] );
+		$this->assertSame( [ HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META ], array_keys( $this->meta[ self::ID ] ) );
+	}
+
+	public function test_a_record_of_none_has_nothing_to_copy_and_is_cleared_on_apply() : void {
+		$this->quarantined_attachment();
+		$this->meta[ self::ID ][ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] = 'none';
+		Actions\expectDone( 'hm_media_pii_cleaner_restored' )->once()->with( self::ID, [] );
+
+		$dry = Files\restore_attachment( self::ID );
+		$this->assertSame( 'nothing_to_copy', $dry['result'] );
+		$this->assertArrayHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta[ self::ID ] );
+
+		$applied = Files\restore_attachment( self::ID, true );
+		$this->assertSame( 'nothing_to_copy', $applied['result'] );
+		$this->assertSame( 'none', $this->backup()['quarantine'] );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta[ self::ID ] );
+	}
+
+	/**
+	 * @return array<string, array{0: string}>
+	 */
+	public static function records_without_a_copy() : array {
+		return [
+			'deleted'       => [ 'deleted' ],
+			'not a path'    => [ 'quarantined somewhere' ],
+			'relative path' => [ 'q/55' ],
+		];
+	}
+
+	#[DataProvider( 'records_without_a_copy' )]
+	public function test_a_record_that_is_not_a_directory_changes_nothing( string $record ) : void {
+		$this->quarantined_attachment();
+		$this->meta[ self::ID ][ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] = $record;
+		Actions\expectDone( 'hm_media_pii_cleaner_restored' )->never();
+
+		$outcome = Files\restore_attachment( self::ID, true );
+
+		$this->assertSame( 'no_copy', $outcome['result'] );
+		$this->assertStringContainsString( 'backup or an S3 version', $outcome['detail'] );
+		$this->assertArrayHasKey( HM_MEDIA_PII_CLEANER_STATUS_META, $this->meta[ self::ID ] );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META, $this->meta[ self::ID ] );
+		$this->assertFileDoesNotExist( $this->uploads( 'photo.jpg' ) );
+	}
+
+	public function test_a_missing_copy_of_the_main_file_is_a_problem() : void {
+		$this->quarantined_attachment();
+		unlink( $this->quarantine( 'photo.jpg' ) );
+
+		$outcome = Files\restore_attachment( self::ID, true );
+
+		$this->assertSame( 'source_missing', $outcome['result'] );
+		$this->assertFileDoesNotExist( $this->uploads( 'photo-150x150.jpg' ) );
+		$this->assert_records_kept();
+	}
+
+	public function test_a_missing_copy_of_another_file_is_skipped() : void {
+		$this->quarantined_attachment();
+		unlink( $this->quarantine( 'photo-150x150.jpg' ) );
+
+		$outcome = Files\restore_attachment( self::ID, true );
+
+		$this->assertSame( 'restored', $outcome['result'] );
+		$this->assertFileExists( $this->uploads( 'photo.jpg' ) );
+		$this->assertFileDoesNotExist( $this->uploads( 'photo-150x150.jpg' ) );
+	}
+
+	public function test_an_empty_copy_of_a_file_that_had_content_stops_the_whole_attachment() : void {
+		$this->quarantined_attachment();
+		$this->put( $this->quarantine( 'photo-150x150.jpg' ), '' );
+
+		$outcome = Files\restore_attachment( self::ID, true );
+
+		$this->assertSame( 'empty_copy', $outcome['result'] );
+		$this->assertFileDoesNotExist( $this->uploads( 'photo.jpg' ) );
+		$this->assertFileDoesNotExist( $this->uploads( 'photo-150x150.jpg' ) );
+		$this->assert_records_kept();
+	}
+
+	public function test_an_empty_copy_is_fine_when_no_size_is_recorded() : void {
+		$this->quarantined_attachment();
+		$this->put( $this->quarantine( 'photo-150x150.jpg' ), '' );
+		unset( $this->attachment_metadata[ self::ID ]['sizes']['thumbnail']['filesize'] );
+
+		$this->assertSame( 'restored', Files\restore_attachment( self::ID, true )['result'] );
+	}
+
+	public function test_a_file_already_back_with_the_same_hash_is_left_alone() : void {
+		$this->quarantined_attachment();
+		$this->put( $this->uploads( 'photo.jpg' ), self::MAIN );
+		touch( $this->uploads( 'photo.jpg' ), 1000000000 );
+		clearstatcache();
+		$mtime = filemtime( $this->uploads( 'photo.jpg' ) );
+		Actions\expectDone( 'hm_media_pii_cleaner_restored' )->once()->with( self::ID, [ $this->uploads( 'photo.jpg' ), $this->uploads( 'photo-150x150.jpg' ) ] );
+
+		$outcome = Files\restore_attachment( self::ID, true );
+
+		$this->assertSame( 'restored', $outcome['result'] );
+		$this->assertSame( 1, $outcome['files'] );
+		clearstatcache();
+		$this->assertSame( $mtime, filemtime( $this->uploads( 'photo.jpg' ) ) );
+		$this->assertSame( self::THUMB, file_get_contents( $this->uploads( 'photo-150x150.jpg' ) ) );
+	}
+
+	public function test_an_empty_original_is_overwritten() : void {
+		$this->quarantined_attachment();
+		$this->put( $this->uploads( 'photo.jpg' ), '' );
+
+		$this->assertSame( 'restored', Files\restore_attachment( self::ID, true )['result'] );
+		$this->assertSame( self::MAIN, file_get_contents( $this->uploads( 'photo.jpg' ) ) );
+	}
+
+	public function test_an_original_with_other_content_stops_the_whole_attachment() : void {
+		$this->quarantined_attachment();
+		$this->put( $this->uploads( 'photo.jpg' ), 'main bytes?' );
+
+		$outcome = Files\restore_attachment( self::ID, true );
+
+		$this->assertSame( 'original_differs', $outcome['result'] );
+		$this->assertSame( 'main bytes?', file_get_contents( $this->uploads( 'photo.jpg' ) ) );
+		$this->assertFileDoesNotExist( $this->uploads( 'photo-150x150.jpg' ) );
+		$this->assert_records_kept();
+	}
+
+	public function test_an_original_of_another_size_stops_the_whole_attachment() : void {
+		$this->quarantined_attachment();
+		$this->put( $this->uploads( 'photo-150x150.jpg' ), 'a longer thumbnail' );
+
+		$this->assertSame( 'original_differs', Files\restore_attachment( self::ID, true )['result'] );
+		$this->assertFileDoesNotExist( $this->uploads( 'photo.jpg' ) );
+	}
+
+	public function test_a_copy_that_does_not_verify_is_reported_and_the_records_stay() : void {
+		$directory = $this->scratch . '/hmpc-corrupt';
+		mkdir( $directory );
+		$this->quarantined_attachment( self::ID, $directory );
+		Filters\expectApplied( 'hm_media_pii_cleaner_storage_handlers' )->zeroOrMoreTimes()->andReturn( [ new CorruptingHandler() ] );
+		Actions\expectDone( 'hm_media_pii_cleaner_restored' )->never();
+
+		$outcome = Files\restore_attachment( self::ID, true );
+
+		$this->assertSame( 'copy_failed', $outcome['result'] );
+		$this->assertFileDoesNotExist( $directory . '/photo.jpg' );
+		$this->assert_records_kept();
+	}
+
+	public function test_records_stay_when_the_backup_can_not_be_saved() : void {
+		$this->quarantined_attachment();
+		$this->meta_saves_fail = true;
+		Actions\expectDone( 'hm_media_pii_cleaner_restored' )->never();
+
+		$outcome = Files\restore_attachment( self::ID, true );
+
+		$this->assertSame( 'backup_failed', $outcome['result'] );
+		$this->assert_records_kept();
+	}
+
+	public function test_quarantine_enabled_skips_the_attachment_even_in_a_dry_run() : void {
+		$this->quarantined_attachment();
+		$this->quarantine_enabled( true );
+
+		foreach ( [ false, true ] as $apply ) {
+			$outcome = Files\restore_attachment( self::ID, $apply );
+
+			$this->assertSame( 'quarantine_enabled', $outcome['result'] );
+			$this->assertStringContainsString( 'HM_MEDIA_PII_CLEANER_QUARANTINE', $outcome['detail'] );
+		}
+
+		$this->assertFileDoesNotExist( $this->uploads( 'photo.jpg' ) );
+		$this->assert_records_kept();
+	}
+
+	public function test_force_restores_even_when_quarantine_is_enabled() : void {
+		$this->quarantined_attachment();
+		$this->quarantine_enabled( true );
+
+		$this->assertSame( 'restored', Files\restore_attachment( self::ID, true, '', true )['result'] );
+	}
+
+	public function test_an_attachment_without_a_quarantine_record_is_not_touched() : void {
+		$this->quarantined_attachment();
+		unset( $this->meta[ self::ID ][ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
+
+		$this->assertSame( 'not_quarantined', Files\restore_attachment( self::ID, true )['result'] );
+	}
+
+	/**
+	 * Set up an attachment whose files are in a bucket and whose quarantine is on the local disk, and queue the answers for one file.
+	 */
+	private function bucket_attachment() : void {
+		$this->quarantined_attachment();
+		$this->attached[ self::ID ] = 's3://bucket/uploads/photo.jpg';
+		unset( $this->attachment_metadata[ self::ID ]['sizes'] );
+		$this->queue_s3( $this->not_found(), new Result( [] ), $this->s3_head( strlen( self::MAIN ) ), $this->s3_body( self::MAIN ) );
+	}
+
+	public function test_bucket_files_get_the_default_acl() : void {
+		$this->bucket_attachment();
+
+		$outcome = Files\restore_attachment( self::ID, true );
+
+		$this->assertSame( 'restored', $outcome['result'] );
+		$this->assertSame( 'public-read', $outcome['acl'] );
+		$this->assertSame( 'public-read', $this->s3_calls( 'PutObject' )[0]['ACL'] );
+	}
+
+	public function test_the_acl_option_is_used_for_a_bucket() : void {
+		$this->bucket_attachment();
+
+		$outcome = Files\restore_attachment( self::ID, true, 'authenticated-read' );
+
+		$this->assertSame( 'authenticated-read', $outcome['acl'] );
+		$this->assertSame( 'authenticated-read', $this->s3_calls( 'PutObject' )[0]['ACL'] );
+	}
+
+	public function test_a_private_attachment_gets_private_whatever_the_option_or_filter_says() : void {
+		$this->bucket_attachment();
+		\S3_Uploads\Plugin::$private_attachments = [ self::ID ];
+		Filters\expectApplied( 'hm_media_pii_cleaner_restore_acl' )->once()->andReturn( 'public-read' );
+
+		$outcome = Files\restore_attachment( self::ID, true, 'public-read' );
+
+		$this->assertSame( 'private', $outcome['acl'] );
+		$this->assertSame( 'private', $this->s3_calls( 'PutObject' )[0]['ACL'] );
+	}
+
+	public function test_the_acl_filter_can_change_the_acl_of_a_public_attachment() : void {
+		$this->bucket_attachment();
+		Filters\expectApplied( 'hm_media_pii_cleaner_restore_acl' )->once()->with( 'public-read', self::ID )->andReturn( 'bucket-owner-full-control' );
+
+		$outcome = Files\restore_attachment( self::ID, true );
+
+		$this->assertSame( 'bucket-owner-full-control', $outcome['acl'] );
+		$this->assertSame( 'bucket-owner-full-control', $this->s3_calls( 'PutObject' )[0]['ACL'] );
+	}
+
+	public function test_a_dry_run_shows_the_acl_and_sends_nothing() : void {
+		$this->quarantined_attachment();
+		$this->attached[ self::ID ] = 's3://bucket/uploads/photo.jpg';
+		unset( $this->attachment_metadata[ self::ID ]['sizes'] );
+		$this->queue_s3( $this->not_found() );
+
+		$outcome = Files\restore_attachment( self::ID, false, 'authenticated-read' );
+
+		$this->assertSame( 'would_restore', $outcome['result'] );
+		$this->assertSame( 'authenticated-read', $outcome['acl'] );
+		$this->assertSame( [], $this->s3_calls( 'PutObject' ) );
+	}
+
+	public function test_local_files_have_no_acl() : void {
+		$this->quarantined_attachment();
+
+		$this->assertSame( '', Files\restore_attachment( self::ID, false, 'private' )['acl'] );
+	}
+
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState( false )]
+	public function test_the_uploads_object_acl_constant_is_the_default() : void {
+		define( 'S3_UPLOADS_OBJECT_ACL', 'authenticated-read' );
+
+		$this->assertSame( 'authenticated-read', Files\restore_acl( self::ID ) );
+		$this->assertSame( 'private', Files\restore_acl( self::ID, 'private' ) );
+	}
+}

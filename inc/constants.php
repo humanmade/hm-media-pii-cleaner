@@ -14,6 +14,7 @@ define( 'HM_MEDIA_PII_CLEANER_URL', plugin_dir_url( dirname( __DIR__ ) . '/hm-me
 define( 'HM_MEDIA_PII_CLEANER_STATUS_META', '_hm_media_pii_cleaner_status' );
 define( 'HM_MEDIA_PII_CLEANER_DETAIL_META', '_hm_media_pii_cleaner_detail' );
 define( 'HM_MEDIA_PII_CLEANER_QUARANTINE_META', '_hm_media_pii_cleaner_quarantine' );
+define( 'HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META', '_hm_media_pii_cleaner_restore_backup' );
 
 // Status values stored in HM_MEDIA_PII_CLEANER_STATUS_META.
 define( 'HM_MEDIA_PII_CLEANER_STATUS_SANITIZED', 'sanitized' );

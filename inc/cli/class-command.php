@@ -11,6 +11,7 @@
  *   wp hm-media-pii-cleaner verify-images  [<id>...] [--all] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
  *   wp hm-media-pii-cleaner set-status <id> <status> [--detail=<text>]
  *   wp hm-media-pii-cleaner status-report [--format=<all|pdf|image|video|ooxml>] [--output=<path>]
+ *   wp hm-media-pii-cleaner restore [<id>...] [--all] [--apply] [--force] [--acl=<acl>] [--report=<path>]
  *
  * @package HM\MediaPiiCleaner
  */
@@ -457,6 +458,112 @@ class Command extends \WP_CLI_Command {
 
 		if ( $results->finish() ) {
 			\WP_CLI::success( 'Wrote report to ' . $results->path() );
+		}
+	}
+
+	/**
+	 * Put quarantined files back from their quarantine copies and clear the quarantine records.
+	 *
+	 * Runs as a dry run unless --apply is given. Each copy is checked by SHA-256 hash after it is made. An attachment
+	 * with any problem is left as it is. The quarantine copies are kept, and delete-quarantine-copies removes them
+	 * later. The status, detail and quarantine records are saved in the _hm_media_pii_cleaner_restore_backup meta
+	 * before they are deleted, and the hm_media_pii_cleaner_restored action fires so that a CDN cache can be purged.
+	 *
+	 * On a multisite network a run covers one site, chosen with the global --url.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [<id>...]
+	 * : One or more specific attachment IDs.
+	 *
+	 * [--all]
+	 * : Process every attachment with a quarantine record, in every post status.
+	 *
+	 * [--apply]
+	 * : Copy the files and clear the records. Without it, report what would happen.
+	 *
+	 * [--force]
+	 * : Restore even though quarantine is enabled. A later sanitize run could quarantine the attachment again, so set HM_MEDIA_PII_CLEANER_QUARANTINE to false first instead.
+	 *
+	 * [--acl=<acl>]
+	 * : Canned ACL for restored s3:// files, one of private, public-read, authenticated-read, aws-exec-read, bucket-owner-read or bucket-owner-full-control. Default: S3_UPLOADS_OBJECT_ACL, or public-read. A private attachment always gets private.
+	 *
+	 * [--report=<path>]
+	 * : Write a CSV with one row for each attachment to this path.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp hm-media-pii-cleaner restore --all --report=/tmp/restore.csv
+	 *     wp hm-media-pii-cleaner restore 123 456 --apply
+	 *
+	 * @param array $args       Positional args.
+	 * @param array $assoc_args Flags.
+	 */
+	public function restore( $args, $assoc_args ) {
+		$apply = isset( $assoc_args['apply'] );
+		$acl   = $assoc_args['acl'] ?? '';
+
+		if ( isset( $assoc_args['acl'] ) && ! in_array( $acl, self::RESTORE_ACLS, true ) ) {
+			\WP_CLI::error( '--acl must be one of: ' . implode( ', ', self::RESTORE_ACLS ) );
+		}
+
+		$results = new Results( $assoc_args['report'] ?? '' );
+		$counts  = [];
+
+		walk_attachments_with_meta(
+			$args,
+			$assoc_args,
+			HM_MEDIA_PII_CLEANER_QUARANTINE_META,
+			static function ( \WP_Post $attachment ) use ( $apply, $acl, $assoc_args, $results, &$counts ) : void {
+				$id      = $attachment->ID;
+				$status  = Status\get_status( $id );
+				$outcome = Files\restore_attachment( $id, $apply, $acl, isset( $assoc_args['force'] ) );
+
+				self::record_restore_outcome( $results, $counts, $id, $status, $outcome );
+			},
+			$results
+		);
+
+		summarize_counts( $results, $counts, $apply, 'No quarantined attachments found.' );
+	}
+
+	/**
+	 * Canned ACLs that `restore --acl` accepts.
+	 *
+	 * @var string[]
+	 */
+	private const RESTORE_ACLS = [ 'private', 'public-read', 'authenticated-read', 'aws-exec-read', 'bucket-owner-read', 'bucket-owner-full-control' ];
+
+	/**
+	 * Add one attachment's restore or cleanup outcome to the report, the counts and the console.
+	 *
+	 * @param Results            $results Tally the row is added to.
+	 * @param array<string, int> $counts  Attachments for each result code.
+	 * @param int                $id      Attachment post ID.
+	 * @param string             $status  Sanitize status the attachment had.
+	 * @param array              $outcome Result from `Files\restore_attachment()` or `Files\delete_quarantine_copies()`.
+	 */
+	private static function record_restore_outcome( Results $results, array &$counts, int $id, string $status, array $outcome ) : void {
+		$counts[ $outcome['result'] ] = ( $counts[ $outcome['result'] ] ?? 0 ) + 1;
+		$results->add(
+			[
+				'attachment_id' => $id,
+				'result'        => $outcome['result'],
+				'status'        => $status,
+				'detail'        => $outcome['detail'],
+				'acl'           => $outcome['acl'],
+				'files'         => $outcome['files'],
+				'sha256'        => $outcome['sha256'],
+			],
+			true
+		);
+
+		$line = sprintf( '#%d: %s — %s%s', $id, $outcome['result'], $outcome['detail'], '' === $outcome['acl'] ? '' : sprintf( ' (ACL %s)', $outcome['acl'] ) );
+
+		if ( in_array( $outcome['result'], [ 'restored', 'would_restore', 'nothing_to_copy', 'deleted', 'would_delete', 'nothing_to_delete' ], true ) ) {
+			\WP_CLI::log( $line );
+		} else {
+			\WP_CLI::warning( $line );
 		}
 	}
 

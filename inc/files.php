@@ -9,6 +9,7 @@
 
 namespace HM\MediaPiiCleaner\Files;
 
+use HM\MediaPiiCleaner\Status;
 use HM\MediaPiiCleaner\Storage;
 
 /**
@@ -572,4 +573,328 @@ function delete_unquarantinable_files( array $paths, int $attachment_id = 0 ) : 
 		'ok'     => true,
 		'detail' => 'Unsafe public attachment files were removed because quarantine storage was unavailable.' . not_files_note( $skipped ),
 	];
+}
+
+/**
+ * Get the directory a quarantine record names.
+ *
+ * A record is a directory path or URL, `none` when no public file existed, or `deleted` when the files
+ * were removed without a copy.
+ *
+ * @param string $record Value of the quarantine meta.
+ * @return string The directory, or an empty string when the record names none.
+ */
+function quarantine_record_directory( string $record ) : string {
+	return 1 === preg_match( '#^(?:[a-z][a-z0-9+.-]*://|/|[A-Za-z]:[\\\\/])#i', $record ) ? $record : '';
+}
+
+/**
+ * Get the path of a file's copy in a quarantine directory.
+ *
+ * @param string $directory Quarantine directory of the attachment.
+ * @param string $path      Path of the file in the uploads directory.
+ * @return string
+ */
+function quarantine_copy_path( string $directory, string $path ) : string {
+	return rtrim( $directory, '/' ) . '/' . wp_basename( $path );
+}
+
+/**
+ * Get the ACL that restored `s3://` files get.
+ *
+ * A private attachment gets `private`. Any other gets the requested ACL, else `S3_UPLOADS_OBJECT_ACL` when
+ * it is defined, else `public-read`. The `hm_media_pii_cleaner_restore_acl` filter can change that, except
+ * for a private attachment.
+ *
+ * @param int    $attachment_id Attachment post ID.
+ * @param string $requested     ACL asked for with `--acl`, or an empty string.
+ * @return string
+ */
+function restore_acl( int $attachment_id, string $requested = '' ) : string {
+	$plugin  = class_exists( '\S3_Uploads\Plugin' ) ? \S3_Uploads\Plugin::get_instance() : null;
+	$private = null !== $plugin && method_exists( $plugin, 'is_private_attachment' ) && $plugin->is_private_attachment( $attachment_id );
+
+	if ( $private ) {
+		$acl = 'private';
+	} elseif ( '' !== $requested ) {
+		$acl = $requested;
+	} else {
+		$acl = defined( 'S3_UPLOADS_OBJECT_ACL' ) ? (string) S3_UPLOADS_OBJECT_ACL : 'public-read';
+	}
+
+	/**
+	 * Filters the ACL given to the `s3://` files of a restored attachment.
+	 *
+	 * The default is `private` for a private attachment, the ACL passed to the command, the value of
+	 * `S3_UPLOADS_OBJECT_ACL` or `public-read`. A private attachment keeps `private` whatever the filter returns.
+	 *
+	 * @param string $acl           Canned ACL.
+	 * @param int    $attachment_id Attachment post ID.
+	 */
+	$filtered = apply_filters( 'hm_media_pii_cleaner_restore_acl', $acl, $attachment_id );
+
+	if ( $private ) {
+		return 'private';
+	}
+
+	return is_string( $filtered ) && '' !== $filtered ? $filtered : $acl;
+}
+
+/**
+ * Get the size recorded for one of an attachment's files in its metadata.
+ *
+ * @param string $path          File path.
+ * @param string $main          Path of the attachment's main file.
+ * @param array  $metadata      Attachment metadata.
+ * @return int|null Size in bytes, or null when none is recorded.
+ */
+function recorded_file_size( string $path, string $main, array $metadata ) : ?int {
+	if ( $path === $main ) {
+		return isset( $metadata['filesize'] ) && is_numeric( $metadata['filesize'] ) ? (int) $metadata['filesize'] : null;
+	}
+
+	foreach ( (array) ( $metadata['sizes'] ?? [] ) as $size ) {
+		if ( ! empty( $size['file'] ) && wp_basename( $size['file'] ) === wp_basename( $path ) && isset( $size['filesize'] ) && is_numeric( $size['filesize'] ) ) {
+			return (int) $size['filesize'];
+		}
+	}
+
+	return null;
+}
+
+/**
+ * Build the result of restoring or cleaning up an attachment.
+ *
+ * @param string $result Result code.
+ * @param string $detail Sentence that says what happened.
+ * @param array  $extra  Other fields: `acl`, `files`, `sha256` and `paths`.
+ * @return array{result: string, detail: string, acl: string, files: int, sha256: string, paths: string[]}
+ */
+function restore_outcome( string $result, string $detail, array $extra = [] ) : array {
+	return $extra + [
+		'result' => $result,
+		'detail' => $detail,
+		'acl'    => '',
+		'files'  => 0,
+		'sha256' => '',
+		'paths'  => [],
+	];
+}
+
+/**
+ * Put an attachment's files back from its quarantine copies and clear its quarantine records.
+ *
+ * Every file of the attachment is checked before one is copied, and nothing is copied or cleared when a
+ * check finds a problem. The checks are:
+ *
+ * - The quarantine copy of the main file exists. A missing copy of another file is skipped.
+ * - A copy that is empty while the file's recorded size isn't is `empty_copy`.
+ * - A file that is already in place with the copy's SHA-256 hash is left alone.
+ * - A file that is in place and empty is replaced. One with other content is `original_differs`.
+ *
+ * Each copy is checked after it is made. When every file is in place, the status, detail and quarantine
+ * records are saved as JSON in the restore backup meta and then deleted, and the
+ * `hm_media_pii_cleaner_restored` action fires. The quarantine copies are kept. A dry run reports what
+ * would happen and changes nothing.
+ *
+ * With quarantine enabled, a later run could quarantine the attachment again, so it is skipped unless
+ * `$force` is true.
+ *
+ * @param int    $attachment_id Attachment post ID.
+ * @param bool   $apply         Whether to make the changes.
+ * @param string $acl_option    ACL asked for with `--acl`, or an empty string.
+ * @param bool   $force         Whether to restore even though quarantine is enabled.
+ * @return array{result: string, detail: string, acl: string, files: int, sha256: string, paths: string[]}
+ */
+function restore_attachment( int $attachment_id, bool $apply = false, string $acl_option = '', bool $force = false ) : array {
+	$record = (string) get_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_QUARANTINE_META, true );
+
+	if ( '' === $record ) {
+		return restore_outcome( 'not_quarantined', 'The attachment has no quarantine record.' );
+	}
+
+	if ( ! $force && Status\should_quarantine( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED ) ) {
+		return restore_outcome( 'quarantine_enabled', 'Quarantine is enabled, so a later run could quarantine the attachment again. Set HM_MEDIA_PII_CLEANER_QUARANTINE to false first, or use --force.' );
+	}
+
+	if ( 'none' === $record ) {
+		if ( ! $apply ) {
+			return restore_outcome( 'nothing_to_copy', 'No public files existed. The records would be backed up and cleared.' );
+		}
+
+		$problem = clear_quarantine_records( $attachment_id, $record, [] );
+
+		return null === $problem
+			? restore_outcome( 'nothing_to_copy', 'No public files existed. The records were backed up and cleared.' )
+			: restore_outcome( 'backup_failed', $problem );
+	}
+
+	$directory = quarantine_record_directory( $record );
+
+	if ( '' === $directory ) {
+		return restore_outcome( 'no_copy', 'There is no quarantine copy of the files; they need a backup or an S3 version.' );
+	}
+
+	$main     = (string) get_attached_file( $attachment_id );
+	$metadata = wp_get_attachment_metadata( $attachment_id );
+	$metadata = is_array( $metadata ) ? $metadata : [];
+	$paths    = attachment_file_paths( $attachment_id, $metadata );
+	$acl      = restore_acl( $attachment_id, $acl_option );
+	$copies   = [];
+	$in_place = [];
+	$problems = [];
+	$sha256   = '';
+
+	if ( [] === $paths ) {
+		return restore_outcome( 'unreadable', 'The attachment has no file path.' );
+	}
+
+	foreach ( $paths as $path ) {
+		$source = quarantine_copy_path( $directory, $path );
+		$state  = Storage\state( $source );
+
+		if ( 'missing' === $state && $path !== $main ) {
+			continue;
+		}
+
+		if ( 'present' !== $state ) {
+			$problems[] = [
+				'missing' === $state ? 'source_missing' : 'unreadable',
+				sprintf( 'The quarantine copy %s %s.', $source, 'missing' === $state ? 'is missing' : 'could not be checked' ),
+			];
+			continue;
+		}
+
+		$size     = Storage\size( $source );
+		$recorded = recorded_file_size( $path, $main, $metadata );
+		$hash     = null === $size ? null : Storage\sha256( $source );
+
+		if ( null === $hash ) {
+			$problems[] = [ 'unreadable', sprintf( 'The quarantine copy %s could not be read.', $source ) ];
+			continue;
+		}
+
+		if ( 0 === $size && null !== $recorded && $recorded > 0 ) {
+			$problems[] = [ 'empty_copy', sprintf( 'The quarantine copy %s is empty but the file was %d bytes.', $source, $recorded ) ];
+			continue;
+		}
+
+		if ( $path === $main ) {
+			$sha256 = $hash;
+		}
+
+		$original = Storage\state( $path );
+
+		if ( 'unknown' === $original ) {
+			$problems[] = [ 'unreadable', sprintf( 'The state of %s could not be confirmed.', $path ) ];
+			continue;
+		}
+
+		if ( 'missing' === $original ) {
+			$copies[] = [ $source, $path, $hash ];
+			continue;
+		}
+
+		$original_size = Storage\size( $path );
+
+		if ( null === $original_size ) {
+			$problems[] = [ 'unreadable', sprintf( 'The size of %s could not be read.', $path ) ];
+		} elseif ( 0 === $original_size && $size > 0 ) {
+			$copies[] = [ $source, $path, $hash ];
+		} elseif ( $original_size !== $size ) {
+			$problems[] = [ 'original_differs', sprintf( '%s exists with other content than its quarantine copy.', $path ) ];
+		} else {
+			$original_hash = Storage\sha256( $path );
+
+			if ( null === $original_hash ) {
+				$problems[] = [ 'unreadable', sprintf( '%s could not be read.', $path ) ];
+			} elseif ( ! hash_equals( $hash, $original_hash ) ) {
+				$problems[] = [ 'original_differs', sprintf( '%s exists with other content than its quarantine copy.', $path ) ];
+			} else {
+				$in_place[] = $path;
+			}
+		}
+	}
+
+	$client_backed = '' !== $main && Storage\is_client_backed( $main );
+	$outcome       = [
+		'acl'    => $client_backed ? $acl : '',
+		'files'  => count( $copies ),
+		'sha256' => $sha256,
+	];
+
+	if ( [] !== $problems ) {
+		return restore_outcome( $problems[0][0], implode( ' ', array_column( $problems, 1 ) ), $outcome );
+	}
+
+	if ( ! $apply ) {
+		return restore_outcome( 'would_restore', sprintf( '%d file(s) would be copied and %d are already in place.', count( $copies ), count( $in_place ) ), $outcome );
+	}
+
+	$restored = $in_place;
+
+	foreach ( $copies as [ $source, $path, $hash ] ) {
+		if ( ! Storage\restore_copy( $source, $path, Storage\is_client_backed( $path ) ? [ 'ACL' => $acl ] : null, $hash ) ) {
+			return restore_outcome( 'copy_failed', sprintf( 'Could not copy %s to %s, or the copy did not match. The quarantine records are kept.', $source, $path ), $outcome );
+		}
+
+		$restored[] = $path;
+	}
+
+	$problem = clear_quarantine_records( $attachment_id, $record, $restored );
+
+	if ( null !== $problem ) {
+		return restore_outcome( 'backup_failed', $problem, $outcome );
+	}
+
+	return restore_outcome( 'restored', sprintf( '%d file(s) copied and %d already in place. The records were backed up and cleared.', count( $copies ), count( $in_place ) ), $outcome + [ 'paths' => $restored ] );
+}
+
+/**
+ * Save an attachment's status and quarantine records as a backup, then delete them.
+ *
+ * The records stay when the backup can't be saved and read back. After they are deleted the
+ * `hm_media_pii_cleaner_restored` action fires.
+ *
+ * @param int      $attachment_id Attachment post ID.
+ * @param string   $record        Value of the quarantine meta.
+ * @param string[] $paths         Files that are in place.
+ * @return string|null A sentence that says why the backup failed, or null when the records are cleared.
+ */
+function clear_quarantine_records( int $attachment_id, string $record, array $paths ) : ?string {
+	$backup = wp_json_encode(
+		[
+			'status'      => (string) get_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_META, true ),
+			'detail'      => (string) get_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_DETAIL_META, true ),
+			'quarantine'  => $record,
+			'restored_at' => gmdate( 'c' ),
+		]
+	);
+
+	if ( ! is_string( $backup ) ) {
+		return 'The records could not be encoded for a backup, so they were kept.';
+	}
+
+	update_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META, wp_slash( $backup ) );
+
+	if ( $backup !== get_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META, true ) ) {
+		return 'The records could not be backed up, so they were kept.';
+	}
+
+	delete_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_STATUS_META );
+	delete_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_DETAIL_META );
+	delete_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_QUARANTINE_META );
+	clean_post_cache( $attachment_id );
+
+	/**
+	 * Fires after an attachment's files are put back from quarantine and its records are cleared.
+	 *
+	 * Use it to purge CDN caches that may hold the files' earlier responses.
+	 *
+	 * @param int      $attachment_id Attachment post ID.
+	 * @param string[] $paths         Files of the attachment that are in place.
+	 */
+	do_action( 'hm_media_pii_cleaner_restored', $attachment_id, $paths );
+
+	return null;
 }
