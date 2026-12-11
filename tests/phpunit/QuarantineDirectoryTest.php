@@ -847,6 +847,7 @@ class QuarantineDirectoryTest extends TestCase {
 	}
 
 	public function test_status_report_prints_the_directory_and_says_when_it_is_the_temporary_default() : void {
+		$this->enable_quarantine();
 		$logged = $this->status_report_output();
 
 		$this->assertContains( 'Quarantine directory: ' . $this->temp_default . ' (system temporary directory; it may not persist, so set a private, persistent location)', $logged );
@@ -859,6 +860,7 @@ class QuarantineDirectoryTest extends TestCase {
 	}
 
 	public function test_the_admin_notice_warns_an_administrator_when_the_default_is_in_use() : void {
+		$this->enable_quarantine();
 		$html = $this->admin_notice( [ 'upload_files' => true, 'manage_options' => true ] );
 
 		$this->assertStringContainsString( 'Quarantined copies are in a temporary directory that may not persist', $html );
@@ -866,7 +868,7 @@ class QuarantineDirectoryTest extends TestCase {
 	}
 
 	public function test_the_admin_notice_does_not_warn_when_quarantine_is_off() : void {
-		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine' )->with( true, 0, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED )->andReturn( false );
+		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine' )->with( false, 0, HM_MEDIA_PII_CLEANER_STATUS_FLAGGED )->andReturn( false );
 		$GLOBALS['hm_test_site_options'] = [];
 
 		$html = $this->admin_notice( [ 'upload_files' => true, 'manage_options' => true ] );
@@ -883,6 +885,7 @@ class QuarantineDirectoryTest extends TestCase {
 	}
 
 	public function test_status_report_says_when_there_is_no_usable_default() : void {
+		$this->enable_quarantine();
 		define( 'WP_CONTENT_DIR', sys_get_temp_dir() );
 		$GLOBALS['hm_test_temp_dir'] = sys_get_temp_dir() . '/hmpc-served';
 
@@ -898,6 +901,7 @@ class QuarantineDirectoryTest extends TestCase {
 	}
 
 	public function test_the_admin_notice_tells_an_administrator_when_there_is_no_usable_location() : void {
+		$this->enable_quarantine();
 		define( 'WP_CONTENT_DIR', sys_get_temp_dir() );
 		$GLOBALS['hm_test_temp_dir'] = sys_get_temp_dir() . '/hmpc-served';
 

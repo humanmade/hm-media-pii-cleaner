@@ -95,6 +95,7 @@ class ReviewRegressionsTest extends TestCase {
 	#[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
 	#[\PHPUnit\Framework\Attributes\PreserveGlobalState( false )]
 	public function test_orientation_failure_quarantines_original_bytes_without_rewriting_them() : void {
+		$this->enable_quarantine();
 		$directory = sys_get_temp_dir() . '/hmpc-orientation-' . wp_generate_uuid4();
 		mkdir( $directory );
 		$GLOBALS['hm_test_temp_dir'] = $directory;

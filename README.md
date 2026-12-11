@@ -2,7 +2,7 @@
 
 WordPress plugin that strips hidden metadata (EXIF/IPTC/XMP, PDF Info/XMP, video `udta`, OOXML `docProps`) from Media Library uploads. By default title, organisation, copyright, created date, version and language are kept (see [Allowed fields](#allowed-fields)); author, software, camera, GPS and similar fields are removed.
 
-Files that can't be proven clean are flagged in the Media Library and, unless you turn quarantine off, moved to a quarantine directory. Quarantined copies still hold the metadata that was being removed, so set a private location for them. See [Quarantine location](#quarantine-location).
+Files that can't be proven clean are flagged in the Media Library and listed for review. Their files stay in place and keep their URL. With quarantine turned on, they are moved to a quarantine directory instead and their URL is hidden. Quarantined copies still hold the metadata that was being removed, so set a private location for them. See [Quarantine location](#quarantine-location).
 
 Attachments whose main file can't be found, such as a row that points at a file hosted elsewhere, get the status `unavailable`. They aren't quarantined and keep their URL. A file that exists but can't be read is flagged. A generated size file that doesn't exist is skipped.
 
@@ -123,7 +123,7 @@ Notes:
 
 Optional constants for `wp-config.php`:
 
-- `HM_MEDIA_PII_CLEANER_QUARANTINE`: set to `false` to flag files without moving them. The default is `true`. The status and detail are still recorded and the attachment is still listed for review, but its files stay in place and `wp_get_attachment_url()` keeps returning its URL. With quarantine on, `wp_get_attachment_url()` returns no URL for any flagged or failed attachment, even when the move hasn't been recorded yet.
+- `HM_MEDIA_PII_CLEANER_QUARANTINE`: set to `true` to move flagged and failed files into quarantine. The default is `false`. With quarantine off, the status and detail are still recorded and the attachment is still listed for review, but its files stay in place and `wp_get_attachment_url()` keeps returning its URL. With quarantine on, `wp_get_attachment_url()` returns no URL for any flagged or failed attachment, even when the move hasn't been recorded yet. An attachment that is already quarantined stays hidden whatever this setting is.
 - `HM_MEDIA_PII_CLEANER_QUARANTINE_DIR`: private, persistent directory for quarantined files. The default is a directory in the system temporary directory. See [Quarantine location](#quarantine-location).
 - `HM_MEDIA_PII_CLEANER_MAX_{IMAGE,PDF,VIDEO,OOXML}_BYTES`, `HM_MEDIA_PII_CLEANER_MEMORY_RESERVE_BYTES`: size and memory ceilings. See [Memory](#memory).
 - `HM_MEDIA_PII_CLEANER_PDF_BYTES_PER_OBJECT`: memory a PDF needs for each object in its cross-reference table. The default is 700.
@@ -134,10 +134,10 @@ Optional constants for `wp-config.php`:
 add_filter( 'hm_media_pii_cleaner_quarantine', function ( bool $quarantine, int $attachment_id ) : bool {
 	// Only quarantine PDFs; flag everything else and leave the files in place.
 	if ( 0 === $attachment_id ) {
-		return $quarantine;
+		return true;
 	}
 
-	return 'application/pdf' === get_post_mime_type( $attachment_id ) ? $quarantine : false;
+	return 'application/pdf' === get_post_mime_type( $attachment_id );
 }, 10, 2 );
 ```
 
@@ -199,6 +199,14 @@ add_filter( 'hm_media_pii_cleaner_mime_types', function ( array $types ) : array
 
 Types the plugin has no sanitizer for are ignored, and a filter that doesn't return an array processes nothing. A per-format command whose types are all left out prints a warning and does nothing, and an explicit ID of a left-out type is reported and skipped. `status-report` and `set-status` ignore the filter.
 
+### Upgrading
+
+From this version, quarantine is off unless `HM_MEDIA_PII_CLEANER_QUARANTINE` is `true`. Flagged and failed attachments keep their files and URLs and are listed for review. Attachments that were quarantined earlier stay quarantined and keep their URLs hidden. Define the constant as `true` in `wp-config.php` to keep moving flagged files into quarantine.
+
+A flagged or failed attachment whose move into quarantine hadn't finished has no quarantine record, so its URL comes back after the upgrade. If part of it was already moved, its main file stays in quarantine and the files left behind, such as image sizes, stay public. Before you upgrade, run `wp hm-media-pii-cleaner status-report` and look for flagged or failed rows whose detail says the quarantine will be retried or that URLs stay hidden. Finish those with the constant set to `true`, or handle them by hand.
+
+Copies that were quarantined in the default temporary directory stay there, and that directory may not persist. Move them to a private, persistent location if you still need them (see [Quarantine location](#quarantine-location)).
+
 ## Remote storage
 
 Attachment paths can be stream-wrapper URLs such as `s3://bucket/uploads/file.pdf`, as on a site using [S3 Uploads](https://github.com/humanmade/S3-Uploads). S3 support needs S3 Uploads 3.0 or later. The plugin handles a path in one of two ways:
@@ -210,7 +218,7 @@ Any other `s3://` path is refused, such as one served by S3 Uploads 2.x or by th
 
 A file is `present`, `missing` or `unknown`. Only `missing` counts as gone: an S3 object whose state can't be confirmed, such as an S3 error that isn't a 404, is `unknown` and never treated as absent. A file system path is `present` when `file_exists()` says so, even if the file can't be read, and is never `unknown`. The sanitizers then fail to read it and flag the attachment. See [LIMITATIONS.md](LIMITATIONS.md#remote-storage-s3-uploads).
 
-Quarantine moves flagged files to the [quarantine location](#quarantine-location), which defaults to the system temporary directory of one server, not the bucket. On remote storage, set a private location or set `HM_MEDIA_PII_CLEANER_QUARANTINE` to `false`. If you point it at an `s3://` location, quarantined copies are written with the `private` ACL. Files in an `s3://` quarantine keep their file names under `<quarantine dir>/<attachment id>/` and replace an object of the same name already there. Each file is renamed into the quarantine when both paths are local, and otherwise copied and checked before its public source is deleted. The quarantine is recorded only once every public file is gone. If the state of a file can't be confirmed, nothing is moved and the next run tries again.
+Quarantine moves flagged files to the [quarantine location](#quarantine-location), which defaults to the system temporary directory of one server, not the bucket. Quarantine is off unless `HM_MEDIA_PII_CLEANER_QUARANTINE` is `true`, so on remote storage set a private location before you turn it on. If you point it at an `s3://` location, quarantined copies are written with the `private` ACL. Files in an `s3://` quarantine keep their file names under `<quarantine dir>/<attachment id>/` and replace an object of the same name already there. Each file is renamed into the quarantine when both paths are local, and otherwise copied and checked before its public source is deleted. The quarantine is recorded only once every public file is gone. If the state of a file can't be confirmed, nothing is moved and the next run tries again.
 
 ### Hooks
 

@@ -33,15 +33,15 @@ class QuarantineSettingTest extends TestCase {
 		);
 	}
 
-	public function test_quarantine_is_on_by_default_and_the_filter_can_turn_it_off() : void {
-		$this->assertTrue( Status\should_quarantine( 5, 'flagged' ) );
+	public function test_quarantine_is_off_by_default_and_the_filter_can_turn_it_on() : void {
+		$this->assertFalse( (bool) HM_MEDIA_PII_CLEANER_QUARANTINE );
+		$this->assertFalse( Status\should_quarantine( 5, 'flagged' ) );
 
-		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine' )->with( true, 5, 'failed' )->andReturn( false );
-		$this->assertFalse( Status\should_quarantine( 5, 'failed' ) );
+		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine' )->with( false, 5, 'failed' )->andReturn( true );
+		$this->assertTrue( Status\should_quarantine( 5, 'failed' ) );
 	}
 
-	public function test_disabled_quarantine_records_the_status_and_leaves_files_in_place() : void {
-		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine' )->with( true, 20, 'flagged' )->andReturn( false );
+	public function test_default_records_the_status_and_leaves_files_in_place() : void {
 		$path = tempnam( sys_get_temp_dir(), 'hm-quarantine-test-' );
 		file_put_contents( $path, 'unsafe bytes' );
 		Functions\when( 'get_attached_file' )->justReturn( $path );
@@ -196,6 +196,7 @@ class QuarantineSettingTest extends TestCase {
 	#[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
 	#[\PHPUnit\Framework\Attributes\PreserveGlobalState( false )]
 	public function test_enabled_quarantine_moves_the_files() : void {
+		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine' )->with( false, 24, 'flagged' )->andReturn( true );
 		$directory = sys_get_temp_dir() . '/hmpc-quarantine-' . wp_generate_uuid4();
 		mkdir( $directory );
 		$GLOBALS['hm_test_temp_dir'] = $directory;
@@ -231,6 +232,7 @@ class QuarantineSettingTest extends TestCase {
 	}
 
 	public function test_url_is_blocked_for_a_flagged_attachment_unless_quarantine_is_off() : void {
+		$this->enable_quarantine();
 		Functions\when( 'get_post_mime_type' )->justReturn( 'application/pdf' );
 		$url = 'https://example.test/uploads/doc.pdf';
 
@@ -259,12 +261,21 @@ class QuarantineSettingTest extends TestCase {
 		$this->assertSame( $url, RenderGuard\filter_attachment_url( $url, 30 ) );
 	}
 
+	public function test_url_stays_hidden_for_an_attachment_quarantined_while_quarantine_is_off() : void {
+		Functions\when( 'get_post_mime_type' )->justReturn( 'application/pdf' );
+		Functions\when( 'get_post_meta' )->alias(
+			static fn( int $attachment_id, string $key ) : string => HM_MEDIA_PII_CLEANER_QUARANTINE_META === $key ? '/private/32' : 'flagged'
+		);
+
+		$this->assertFalse( Status\should_quarantine( 32, 'flagged' ) );
+		$this->assertSame( '', RenderGuard\filter_attachment_url( 'https://example.test/uploads/doc.pdf', 32 ) );
+	}
+
 	public function test_url_is_exposed_for_a_flagged_attachment_only_when_quarantine_is_off() : void {
 		Functions\when( 'get_post_mime_type' )->justReturn( 'application/pdf' );
 		Functions\when( 'get_post_meta' )->alias(
 			static fn( int $attachment_id, string $key ) : string => HM_MEDIA_PII_CLEANER_QUARANTINE_META === $key ? '' : 'flagged'
 		);
-		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine' )->with( true, 31, 'flagged' )->andReturn( false );
 		$url = 'https://example.test/uploads/doc.pdf';
 
 		$this->assertSame( $url, RenderGuard\filter_attachment_url( $url, 31 ) );

@@ -125,6 +125,7 @@ class StorageUnsupportedS3WrapperTest extends TestCase {
 	}
 
 	public function test_an_unsupported_s3_quarantine_directory_leaves_local_files_in_place() : void {
+		$this->enable_quarantine();
 		define( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIR', 's3://bucket/private' );
 
 		$local = $this->scratch . '/private/doc.pdf';

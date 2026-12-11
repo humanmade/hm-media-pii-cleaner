@@ -20,6 +20,7 @@ class FilesReplacedActionTest extends TestCase {
 
 	protected function setUp() : void {
 		parent::setUp();
+		$this->enable_quarantine();
 		MemoryStreamWrapper::register();
 		Files\take_replaced_paths();
 		Functions\when( 'update_post_meta' )->justReturn( true );
