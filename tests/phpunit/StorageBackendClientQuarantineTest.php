@@ -88,6 +88,8 @@ class StorageBackendClientQuarantineTest extends TestCase {
 		switch ( $name ) {
 			case 'HeadObject':
 				return null === $body ? $this->s3_error( $name, 'NotFound', 404 ) : $this->s3_head( strlen( $body ) );
+			case 'GetObject':
+				return null === $body ? $this->s3_error( $name, 'NoSuchKey', 404 ) : $this->s3_body( $body );
 			case 'GetObjectAcl':
 				return $this->s3_acl( 'private' );
 			case 'CopyObject':

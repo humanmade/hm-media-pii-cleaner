@@ -264,6 +264,101 @@ abstract class StorageBackendTestCase extends TestCase {
 		$this->assertSame( 'unsafe bytes', file_get_contents( $this->quarantine_directory() . '/doc.pdf' ) );
 	}
 
+	public function test_quarantine_leaves_an_empty_main_file_with_a_recorded_size_and_moves_the_rest() : void {
+		[ $main, $thumb ] = $this->seed_attachment();
+		$this->seed( $main, '' );
+		Functions\when( 'wp_get_attachment_metadata' )->justReturn(
+			[
+				'filesize' => 1400000,
+				'sizes'    => [
+					[
+						'file'     => 'doc-150x150.jpg',
+						'filesize' => 12,
+					],
+				],
+			]
+		);
+
+		$result = Files\quarantine_attachment( $this->attachment_id );
+
+		$this->assertFalse( $result['ok'] );
+		$this->assertStringContainsString( 'The file doc.pdf is empty, but its recorded size is 1400000 bytes. Restore it from a backup.', $result['detail'] );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta );
+		$this->assertSame( '', $this->body( $main ), 'The empty file is left in place.' );
+		$this->assertNull( $this->body( $thumb ), 'The other file is quarantined.' );
+		$this->assertSame( [ 'doc-150x150.jpg' ], $this->quarantined_files() );
+	}
+
+	public function test_quarantine_leaves_an_empty_size_file_with_a_recorded_size_and_moves_the_rest() : void {
+		[ $main, $thumb ] = $this->seed_attachment();
+		$this->seed( $thumb, '' );
+		Functions\when( 'wp_get_attachment_metadata' )->justReturn(
+			[
+				'filesize' => 12,
+				'sizes'    => [
+					[
+						'file'     => 'doc-150x150.jpg',
+						'filesize' => 5000,
+					],
+				],
+			]
+		);
+
+		$result = Files\quarantine_attachment( $this->attachment_id );
+
+		$this->assertFalse( $result['ok'] );
+		$this->assertStringContainsString( 'The file doc-150x150.jpg is empty, but its recorded size is 5000 bytes. Restore it from a backup.', $result['detail'] );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta );
+		$this->assertNull( $this->body( $main ), 'The non-empty main file is quarantined.' );
+		$this->assertSame( '', $this->body( $thumb ), 'The empty file is left in place.' );
+		$this->assertSame( [ 'doc.pdf' ], $this->quarantined_files() );
+	}
+
+	public function test_quarantine_names_the_main_files_size_when_several_files_are_empty() : void {
+		[ $main, $thumb ] = $this->seed_attachment();
+		$this->seed( $main, '' );
+		$this->seed( $thumb, '' );
+		Functions\when( 'wp_get_attachment_metadata' )->justReturn(
+			[
+				'filesize' => 1400000,
+				'sizes'    => [
+					[
+						'file'     => 'doc-150x150.jpg',
+						'filesize' => 5000,
+					],
+				],
+			]
+		);
+
+		$result = Files\quarantine_attachment( $this->attachment_id );
+
+		$this->assertFalse( $result['ok'] );
+		$this->assertStringContainsString( 'doc.pdf is empty, but its recorded size is 1400000 bytes', $result['detail'] );
+		$this->assertStringNotContainsString( '5000', $result['detail'] );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta );
+		$this->assertSame( '', $this->body( $main ) );
+		$this->assertSame( '', $this->body( $thumb ) );
+		$this->assertSame( [], $this->quarantined_files() );
+	}
+
+	public function test_quarantine_moves_an_empty_file_whose_recorded_size_is_zero() : void {
+		[ $main, $thumb ] = $this->seed_attachment();
+		$this->seed( $main, '' );
+		Functions\when( 'wp_get_attachment_metadata' )->justReturn(
+			[
+				'filesize' => 0,
+				'sizes'    => [ [ 'file' => 'doc-150x150.jpg' ] ],
+			]
+		);
+
+		$result = Files\quarantine_attachment( $this->attachment_id );
+
+		$this->assertTrue( $result['ok'], $result['detail'] );
+		$this->assertSame( $this->quarantine_directory(), $this->meta[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
+		$this->assertNull( $this->body( $main ) );
+		$this->assertEqualsCanonicalizing( [ 'doc.pdf', 'doc-150x150.jpg' ], $this->quarantined_files() );
+	}
+
 	public function test_quarantine_resumes_after_a_partial_run() : void {
 		[ $main, $thumb ] = $this->seed_attachment();
 

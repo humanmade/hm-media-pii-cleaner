@@ -2,6 +2,9 @@
 
 namespace HM\MediaPiiCleaner\Tests;
 
+use Brain\Monkey\Functions;
+use HM\MediaPiiCleaner\Files;
+use HM\MediaPiiCleaner\Status;
 use HM\MediaPiiCleaner\Storage;
 
 require_once __DIR__ . '/StorageStatBackedTestCase.php';
@@ -76,5 +79,55 @@ class StorageBackendLocalPathTest extends StorageStatBackedTestCase {
 		$this->assertSame( [], $this->quarantined_files() );
 		$this->assertTrue( is_file( $main ) );
 		$this->assertSame( 'unsafe thumb', $this->body( $thumb ) );
+	}
+
+	public function test_a_held_back_empty_file_is_never_deleted_when_the_quarantine_directory_is_unavailable() : void {
+		[ $main, $thumb ] = $this->seed_attachment();
+		$this->seed( $thumb, '' );
+		Functions\when( 'wp_mkdir_p' )->justReturn( false );
+		Functions\when( 'wp_get_attachment_metadata' )->justReturn(
+			[
+				'sizes' => [
+					[
+						'file'     => 'doc-150x150.jpg',
+						'filesize' => 5000,
+					],
+				],
+			]
+		);
+
+		$result = Files\quarantine_attachment( $this->attachment_id );
+
+		$this->assertFalse( $result['ok'] );
+		$this->assertStringContainsString( 'The file doc-150x150.jpg is empty, but its recorded size is 5000 bytes.', $result['detail'] );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta, 'No deleted record is written.' );
+		$this->assertNull( $this->body( $main ), 'The other file is deleted without a copy.' );
+		$this->assertSame( '', $this->body( $thumb ), 'The empty file is left in place.' );
+	}
+
+	public function test_a_second_run_adds_the_restore_sentence_once_and_writes_no_record() : void {
+		[ $main, $thumb ] = $this->seed_attachment();
+		$this->seed( $thumb, '' );
+		Functions\when( 'get_post_mime_type' )->justReturn( 'application/pdf' );
+		Functions\when( 'wp_get_attachment_metadata' )->justReturn(
+			[
+				'sizes' => [
+					[
+						'file'     => 'doc-150x150.jpg',
+						'filesize' => 5000,
+					],
+				],
+			]
+		);
+		$status = HM_MEDIA_PII_CLEANER_STATUS_FLAGGED;
+
+		Status\resume_quarantine( $this->attachment_id, $status );
+		Status\resume_quarantine( $this->attachment_id, $status );
+
+		$detail = $this->meta[ HM_MEDIA_PII_CLEANER_DETAIL_META ] ?? '';
+		$this->assertSame( 1, substr_count( $detail, 'The file doc-150x150.jpg is empty, but its recorded size is 5000 bytes. Restore it from a backup.' ) );
+		$this->assertArrayNotHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta );
+		$this->assertNull( $this->body( $main ) );
+		$this->assertSame( '', $this->body( $thumb ) );
 	}
 }

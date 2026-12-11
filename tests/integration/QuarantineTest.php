@@ -65,7 +65,9 @@ class QuarantineTest extends IntegrationTestCase {
 		$this->assert_no_acl_and_grants_together();
 
 		$this->assertTrue( $result['ok'], $result['detail'] );
-		$this->assertSame( [], array_intersect( $names, [ 'GetObject', 'PutObject' ] ), 'Objects are copied on the server, not through PHP.' );
+		$this->assertSame( 0, count( array_keys( $names, 'PutObject', true ) ), 'Objects are copied on the server; PHP only reads them to verify the copy.' );
+		$this->assertSame( 2, count( array_keys( $names, 'CopyObject', true ) ), 'Each file is copied with one CopyObject.' );
+		$this->assertSame( 4, count( array_keys( $names, 'GetObject', true ) ), 'Each copied file is read twice, at the source and at the copy, to verify it.' );
 		$this->assertSame( $this->url( 'quarantine/' . self::ATTACHMENT_ID ), $this->meta[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
 
 		$this->assertSame( 404, $this->head_status( $main_key ), 'The public file is gone.' );
