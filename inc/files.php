@@ -589,10 +589,40 @@ function quarantine_record_directory( string $record ) : string {
 }
 
 /**
+ * Say that a quarantine directory can't be read.
+ *
+ * @return string
+ */
+function quarantine_unreadable_detail() : string {
+	return 'Could not read the quarantine directory as this user; run the command as the web server user.';
+}
+
+/**
+ * Does an existing parent of a missing local directory stop this user entering it?
+ *
+ * @param string $directory Local directory that isn't there as far as this user can tell.
+ * @return bool
+ */
+function quarantine_parent_blocked( string $directory ) : bool {
+	$parent = dirname( $directory );
+
+	while ( $parent !== dirname( $parent ) ) {
+		if ( is_dir( $parent ) ) {
+			return ! is_executable( $parent );
+		}
+
+		$parent = dirname( $parent );
+	}
+
+	return false;
+}
+
+/**
  * List the files in an attachment's quarantine directory.
  *
  * A quarantine directory in a bucket keeps basenames, so it is not listed and copies are looked up by
- * name. A local one is listed once: only regular files that aren't links are kept.
+ * name. A local one is listed once: only regular files that aren't links are kept. A directory that
+ * exists but can't be read or entered by this user, or that a parent hides, counts as unreadable.
  *
  * @param string $directory Quarantine directory of the attachment.
  * @return array{0: string[]|null, 1: bool} The file names, or null for a bucket, and whether the directory couldn't be read.
@@ -602,11 +632,17 @@ function quarantine_listing( string $directory ) : array {
 		return [ null, false ];
 	}
 
+	$local = Storage\is_local_path( $directory );
+
 	if ( ! is_dir( $directory ) ) {
-		return [ [], false ];
+		return [ [], file_exists( $directory ) || ( $local && quarantine_parent_blocked( $directory ) ) ];
 	}
 
-	$entries = scandir( $directory );
+	if ( $local && ( ! is_readable( $directory ) || ! is_executable( $directory ) ) ) {
+		return [ [], true ];
+	}
+
+	$entries = @scandir( $directory ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a directory that can't be read is reported as unknown.
 
 	if ( false === $entries ) {
 		return [ [], true ];
@@ -821,6 +857,10 @@ function restore_attachment( int $attachment_id, bool $apply = false, string $ac
 	$listing    = quarantine_listing( $directory );
 	$no_copies  = [];
 
+	if ( $listing[1] ) {
+		return restore_outcome( 'unreadable', quarantine_unreadable_detail() );
+	}
+
 	foreach ( $paths as $path ) {
 		[ $found, $unknown ] = quarantine_copies( $directory, $path, $listing );
 
@@ -1025,7 +1065,7 @@ function delete_quarantine_copies( int $attachment_id, bool $apply = false ) : a
 	$claimed = [];
 
 	if ( $listing[1] ) {
-		$kept[] = 'The quarantine directory could not be read.';
+		return restore_outcome( 'unreadable', quarantine_unreadable_detail() );
 	}
 
 	foreach ( attachment_file_paths( $attachment_id ) as $path ) {

@@ -117,6 +117,8 @@ abstract class RestoreTestCase extends TestCase {
 	}
 
 	protected function tearDown() : void {
+		$this->unlock_all();
+
 		try {
 			$this->assert_s3_queue_used();
 		} finally {
@@ -161,6 +163,35 @@ abstract class RestoreTestCase extends TestCase {
 
 	protected function quarantine( string $name, int $id = self::ID ) : string {
 		return $this->scratch . '/q/' . $id . '/' . $name;
+	}
+
+	/**
+	 * Directories whose mode a test changed, with the mode to put back.
+	 *
+	 * @var array<string, int>
+	 */
+	private array $locked = [];
+
+	/**
+	 * Take away this user's access to a directory, as when the command runs as a user that doesn't own it.
+	 */
+	protected function lock( string $directory, int $mode = 0000 ) : void {
+		if ( 0 === posix_geteuid() ) {
+			$this->markTestSkipped( 'Root can read any directory.' );
+		}
+
+		$this->locked[ $directory ] = fileperms( $directory ) & 0777;
+		chmod( $directory, $mode );
+		clearstatcache();
+	}
+
+	protected function unlock_all() : void {
+		foreach ( $this->locked as $directory => $mode ) {
+			chmod( $directory, $mode );
+		}
+
+		$this->locked = [];
+		clearstatcache();
 	}
 
 	/**

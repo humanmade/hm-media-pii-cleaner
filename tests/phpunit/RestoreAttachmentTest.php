@@ -254,6 +254,44 @@ class RestoreAttachmentTest extends RestoreTestCase {
 		$this->assertSame( 'restored', Files\restore_attachment( self::ID, true )['result'] );
 	}
 
+	public function test_a_quarantine_directory_this_user_can_not_read_is_unreadable_not_missing() : void {
+		$this->quarantined_attachment();
+		$this->lock( $this->scratch . '/q/' . self::ID );
+
+		$outcome = Files\restore_attachment( self::ID, true );
+
+		$this->assertSame( 'unreadable', $outcome['result'] );
+		$this->assertStringContainsString( 'run the command as the web server user', $outcome['detail'] );
+		$this->assertFileDoesNotExist( $this->uploads( 'photo.jpg' ) );
+		$this->assert_records_kept();
+	}
+
+	public function test_a_quarantine_directory_in_a_parent_this_user_can_not_enter_is_unreadable() : void {
+		$this->quarantined_attachment();
+		$this->lock( $this->scratch . '/q' );
+
+		$outcome = Files\restore_attachment( self::ID, true );
+
+		$this->assertSame( 'unreadable', $outcome['result'] );
+		$this->assertStringContainsString( 'Could not read the quarantine directory as this user', $outcome['detail'] );
+		$this->assert_records_kept();
+	}
+
+	public function test_a_quarantine_directory_that_is_a_file_is_unreadable() : void {
+		$this->quarantined_attachment();
+		$this->remove_tree( $this->scratch . '/q/' . self::ID );
+		$this->put( $this->scratch . '/q/' . self::ID, 'not a directory' );
+
+		$this->assertSame( 'unreadable', Files\restore_attachment( self::ID )['result'] );
+	}
+
+	public function test_a_quarantine_directory_that_is_not_there_is_still_missing() : void {
+		$this->quarantined_attachment();
+		$this->remove_tree( $this->scratch . '/q/' . self::ID );
+
+		$this->assertSame( 'source_missing', Files\restore_attachment( self::ID )['result'] );
+	}
+
 	public function test_an_empty_copy_of_a_file_that_had_content_stops_the_whole_attachment() : void {
 		$this->quarantined_attachment();
 		$this->put( $this->quarantine( 'photo-150x150-1.jpg' ), '' );

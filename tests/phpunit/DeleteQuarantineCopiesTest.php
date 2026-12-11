@@ -122,6 +122,23 @@ class DeleteQuarantineCopiesTest extends RestoreTestCase {
 		$this->assertFileDoesNotExist( $copy );
 	}
 
+	public function test_a_quarantine_directory_this_user_can_not_read_is_not_nothing_to_delete() : void {
+		$this->restored_attachment();
+		$this->lock( $this->scratch . '/q/' . self::ID );
+
+		$outcome = Files\delete_quarantine_copies( self::ID, true );
+
+		$this->assertSame( 'unreadable', $outcome['result'] );
+		$this->assertStringContainsString( 'run the command as the web server user', $outcome['detail'] );
+	}
+
+	public function test_a_quarantine_directory_in_a_parent_this_user_can_not_enter_is_unreadable() : void {
+		$this->restored_attachment();
+		$this->lock( $this->scratch . '/q' );
+
+		$this->assertSame( 'unreadable', Files\delete_quarantine_copies( self::ID, true )['result'] );
+	}
+
 	public function test_an_attachment_without_a_backup_is_not_touched() : void {
 		$this->restored_attachment();
 		unset( $this->meta[ self::ID ][ HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META ] );
