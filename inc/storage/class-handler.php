@@ -561,6 +561,105 @@ class Handler {
 	}
 
 	/**
+	 * Get a file's SHA-256 hash, reading it in chunks.
+	 *
+	 * @param string $path File path or stream URL.
+	 * @return string|null The hash, or null when the file can't be read.
+	 */
+	public function sha256( string $path ) : ?string {
+		clearstatcache( true, $path );
+		$hash = @hash_file( 'sha256', $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a file that can't be read is reported as null.
+
+		return is_string( $hash ) ? $hash : null;
+	}
+
+	/**
+	 * Copy a file to a destination through a sibling temporary file.
+	 *
+	 * The destination's directory is created when it is missing. The temporary file
+	 * gets the mode core gives an upload, the directory's mode without the execute
+	 * bits, and is renamed into place, so the destination is never half written.
+	 * The copy is not checked here.
+	 *
+	 * @param string     $source      Source file path or stream URL.
+	 * @param string     $destination Destination file path.
+	 * @param array|null $acl_params  ACL parameters, which only object storage uses.
+	 * @return bool Whether the destination was written.
+	 */
+	public function restore_file( string $source, string $destination, ?array $acl_params = null ) : bool {
+		$temporary = $this->temporary_beside( $destination );
+
+		if ( null === $temporary ) {
+			return false;
+		}
+
+		if ( ! copy( $source, $temporary ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_copy
+			$this->discard( $temporary );
+
+			return false;
+		}
+
+		return $this->commit_temporary( $temporary, $destination );
+	}
+
+	/**
+	 * Name a temporary file beside a destination, after making sure its directory is there and can be written to.
+	 *
+	 * @param string $destination Destination file path.
+	 * @return string|null The temporary path, or null when the directory can't be used.
+	 */
+	protected function temporary_beside( string $destination ) : ?string {
+		$directory = dirname( $destination );
+
+		if ( ! is_dir( $directory ) && ! wp_mkdir_p( $directory ) ) {
+			return null;
+		}
+
+		if ( ! is_writable( $directory ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable -- WP_Filesystem cannot express the streamed copy-then-rename this function is built on.
+			return null;
+		}
+
+		return $directory . '/.hm-media-pii-cleaner-' . wp_generate_uuid4() . '.tmp';
+	}
+
+	/**
+	 * Give a temporary file the mode of an upload and rename it to its destination.
+	 *
+	 * @param string $temporary   Temporary file path.
+	 * @param string $destination Destination file path.
+	 * @return bool Whether the destination was written.
+	 */
+	protected function commit_temporary( string $temporary, string $destination ) : bool {
+		clearstatcache( true, dirname( $destination ) );
+		$mode = fileperms( dirname( $destination ) );
+
+		if ( false !== $mode ) {
+			@chmod( $temporary, $mode & 0666 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- an upload gets its directory's mode without the execute bits, as in core.
+		}
+
+		if ( ! rename( $temporary, $destination ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+			$this->discard( $temporary );
+
+			return false;
+		}
+
+		$this->clear_stat_cache( $destination );
+
+		return true;
+	}
+
+	/**
+	 * Remove a temporary file that is no longer wanted.
+	 *
+	 * @param string $temporary Temporary file path.
+	 */
+	protected function discard( string $temporary ) : void {
+		if ( is_file( $temporary ) ) {
+			wp_delete_file( $temporary );
+		}
+	}
+
+	/**
 	 * Do two files have the same size and SHA-256 hash?
 	 *
 	 * @param string $first  First file path.

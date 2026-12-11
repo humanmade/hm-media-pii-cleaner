@@ -36,9 +36,40 @@ wp hm-media-pii-cleaner sanitize-all [--include-videos] [--force] [--post_status
 wp hm-media-pii-cleaner sanitize-pdfs|sanitize-gifs|sanitize-svgs|sanitize-videos|sanitize-ooxml|verify-images [<id>...] [--all] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
 wp hm-media-pii-cleaner set-status <id> <status> [--detail=<text>]
 wp hm-media-pii-cleaner status-report [--format=<all|pdf|image|video|ooxml>] [--output=<path>]
+wp hm-media-pii-cleaner restore [<id>...] [--all] [--post_status=<csv>] [--apply] [--force] [--acl=<acl>] [--report=<path>]
+wp hm-media-pii-cleaner delete-quarantine-copies [<id>...] [--all] [--post_status=<csv>] [--apply] [--report=<path>]
 ```
 
 With `--all`, the commands walk attachments of every post status, including `trash`, because editorial workflows can give attachments statuses such as `publish`, `draft` or custom ones, and a trashed attachment's files are still reachable. Pass `--post_status=publish,draft` to limit a run to specific statuses. `--post_status=any` is the same as leaving the option out.
+
+### Restoring quarantined files
+
+`restore` puts the files of quarantined attachments back at their public paths from the quarantine copies, then clears the attachment's quarantine records. It is a dry run unless you pass `--apply`. Only a plain `--apply`, `--force` or `--all` switches a flag on, so `--no-apply` and `--apply=false` leave a dry run. Give it attachment IDs or `--all`. `--all` finds every attachment with a quarantine record in every post status, including `trash`, statuses that are excluded from search, and custom statuses that nothing has registered in the current request. `--post_status=<csv>` narrows `--all` to the statuses you list, `any` is the same as leaving it out, and explicit IDs ignore it. `--report=<path>` writes a CSV with one row for each attachment: `attachment_id`, `result`, `status`, `detail`, `acl`, `files` (files copied, or that would be), `sha256` of the main file, and `missing` (files other than the main file that have no quarantine copy). A summary line counts the attachments for each result.
+
+The quarantine record decides what happens. A record of `none` means no public file existed, so only the records are cleared (`nothing_to_copy`). A record of `deleted`, or any value that isn't a directory path or URL, means the plugin kept no copy, so nothing is changed and the attachment needs a backup or an S3 version (`no_copy`). For a directory, each file of the attachment is looked for there. Quarantine in a bucket keeps file names. A local quarantine directory names a copy with `wp_unique_filename()`, which sanitizes the name, lowercases the extension, always adds `-1` to a name that ends in a size such as `-150x150` or in `-scaled` or `-rotated`, and numbers a name that is taken. So the command lists a local directory once and takes any regular file, not a link, named `<stem>.<extension>` or `<stem>-<number>.<extension>`, where the stem is the file name's stem raw or sanitized and the extension matches ignoring case. A local quarantine directory that exists but that this user can't read or enter, or that a parent directory hides, gives `unreadable`, not a missing copy, so run the command as the web server user. When copies with different content are found for one file, the attachment is a problem (`ambiguous_copy`), because the command can't tell which is the latest.
+
+Every file of an attachment is checked before any is copied, and one problem leaves the whole attachment as it is. The checks use SHA-256 hashes, not sizes.
+
+- The quarantine copy of the main file must exist (`source_missing`). A missing copy of another file is skipped, because its size may never have existed, and the detail lists it (`No quarantine copy for: <file names>.`).
+- A copy that is empty while the file's size in the attachment metadata is not stops the attachment (`empty_copy`).
+- A file that is already in place with the same hash as its copy is left alone.
+- A file that is in place and empty is replaced.
+- A file in place with other content is never overwritten (`original_differs`).
+- A file whose state or content can't be read is a problem (`unreadable`).
+
+A file is copied through a temporary file beside its destination, or with one server-side copy between two `s3://` locations, or with one PUT request that carries the file's size and MD5 hash. The destination is then read back and must have the copy's size and hash, or the copy is reported as `copy_failed` and a destination that was missing or empty before is deleted. An object in a bucket is never read through the stream wrapper, and its hash is computed as the body arrives, without keeping the body. The PUT also carries the content type, and the expiry and cache control that `S3_UPLOADS_HTTP_EXPIRES` and `S3_UPLOADS_HTTP_CACHE_CONTROL` give S3 Uploads' uploads when they are defined. A local file gets the mode WordPress gives an upload, the directory's mode without the execute bits.
+
+When every file is in place, the attachment's status, detail and quarantine records are saved as JSON in the `_hm_media_pii_cleaner_restore_backup` post meta, with the time of the restore. The records are deleted only once the backup reads back (`backup_failed` otherwise). The quarantine copies are kept until you run `delete-quarantine-copies`.
+
+Restored `s3://` files get an ACL. A private attachment, as S3 Uploads decides with its `s3_uploads_is_attachment_private` filter, always gets `private`. Any other attachment gets the `--acl` value, which can be `private`, `public-read`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read` or `bucket-owner-full-control`. Without `--acl`, it gets `S3_UPLOADS_OBJECT_ACL` when that is defined, and `public-read` otherwise. The [`hm_media_pii_cleaner_restore_acl`](#hooks) filter can change the result for an attachment that isn't private. The dry run and the report show the ACL. A bucket with ACLs disabled gets the request again without one.
+
+A later sanitize run could flag and quarantine a restored file again. While quarantine is enabled, `restore` skips every attachment (`quarantine_enabled`), in a dry run too. Set `HM_MEDIA_PII_CLEANER_QUARANTINE` to `false` first, or pass `--force` to restore anyway.
+
+On multisite, a run covers one site. Pick it with WP-CLI's global `--url`, for example `wp --url=example.com/site hm-media-pii-cleaner restore --all`.
+
+A CDN may still hold earlier responses for the restored files, such as an error page or a broken copy, and the plugin can't purge it. The `hm_media_pii_cleaner_restored` action fires for each restored attachment with the files that are in place, so a site can purge them.
+
+`delete-quarantine-copies` deletes the quarantine copies of attachments that `restore` has handled. It is a dry run unless you pass `--apply`, and it takes IDs, `--all`, `--post_status` and `--report` like `restore`, so `--all` covers every post status, custom and unregistered ones too. It handles only an attachment that has the restore backup and no quarantine record, and finds the copies in the recorded directory the way `restore` does. A copy is deleted only when the file it came from exists and has the same SHA-256 hash, and every other copy is kept, with the reason in the report. That includes a file in the quarantine directory that matches no file of the attachment. A delete counts once the object is confirmed gone. The quarantine directory itself is left in place.
 
 ## Checking an attachment before exposing a link
 
@@ -234,7 +265,23 @@ add_action( 'hm_media_pii_cleaner_files_replaced', function ( int $attachment_id
 }, 10, 3 );
 ```
 
-`hm_media_pii_cleaner_s3_acl_params` is a filter on the ACL parameters sent when the plugin writes an `s3://` object. The default is the object's current grants, as the `GrantFullControl`, `GrantRead`, `GrantReadACP` and `GrantWriteACP` parameters. It is `array( 'ACL' => 'private' )` for a quarantined copy. A bucket with ACLs disabled still answers the ACL read, so the default is the owner's grant, and the plugin sends the request again without it when the bucket rejects it. The filter also receives the `s3://` path. The array you return replaces the parameters. Keys other than `ACL` and the `Grant*` keys are ignored, and an empty array sends no ACL. S3 rejects a request that has both an ACL and grants, so the plugin removes the `Grant*` keys whenever `ACL` is set, including when the `s3_uploads_putObject_params` filter adds it. For a quarantined copy, the plugin sets the ACL parameters from this filter again after `s3_uploads_putObject_params` runs, so a callback on that filter can't make the copy public.
+`hm_media_pii_cleaner_restored` is an action that fires after `restore --apply` has put an attachment's files back and cleared its quarantine records. It receives the attachment ID and the paths of the files that are in place, including files that were already there. A dry run never fires it. Use it, for example, to purge a CDN cache.
+
+```php
+add_action( 'hm_media_pii_cleaner_restored', function ( int $attachment_id, array $paths ) : void {
+	// $paths lists the files that are in place, for example 's3://bucket/uploads/file.pdf'.
+}, 10, 2 );
+```
+
+`hm_media_pii_cleaner_restore_acl` is a filter on the canned ACL that `restore` gives an attachment's `s3://` files. It receives the ACL and the attachment ID. The ACL is the `--acl` value, `S3_UPLOADS_OBJECT_ACL` or `public-read`. A private attachment keeps `private` whatever the filter returns. The ACL then goes through `hm_media_pii_cleaner_s3_acl_params`, which can still replace it.
+
+```php
+add_filter( 'hm_media_pii_cleaner_restore_acl', function ( string $acl, int $attachment_id ) : string {
+	return 'bucket-owner-full-control';
+}, 10, 2 );
+```
+
+`hm_media_pii_cleaner_s3_acl_params` is a filter on the ACL parameters sent when the plugin writes an `s3://` object. The default is the object's current grants, as the `GrantFullControl`, `GrantRead`, `GrantReadACP` and `GrantWriteACP` parameters. It is `array( 'ACL' => 'private' )` for a quarantined copy. A bucket with ACLs disabled still answers the ACL read, so the default is the owner's grant, and the plugin sends the request again without it when the bucket rejects it. The filter also receives the `s3://` path. It applies to the ACL of files that `restore` puts back too, as `array( 'ACL' => <restore ACL> )`, and a callback that returns a fixed value replaces the `private` ACL of a private attachment there as well. The array you return replaces the parameters. Keys other than `ACL` and the `Grant*` keys are ignored, and an empty array sends no ACL. S3 rejects a request that has both an ACL and grants, so the plugin removes the `Grant*` keys whenever `ACL` is set, including when the `s3_uploads_putObject_params` filter adds it. For a quarantined copy, the plugin sets the ACL parameters from this filter again after `s3_uploads_putObject_params` runs, so a callback on that filter can't make the copy public.
 
 ```php
 add_filter( 'hm_media_pii_cleaner_s3_acl_params', function ( array $params, string $path ) : array {

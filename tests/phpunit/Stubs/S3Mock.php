@@ -211,6 +211,46 @@ trait S3Mock {
 	}
 
 	/**
+	 * A `getObject` answer for a request that has a `sink`: the body is written to the sink in 1 MiB pieces, as the HTTP handler does, and the result has no body.
+	 *
+	 * @param string   $body   Bytes written to the sink.
+	 * @param int|null $length `ContentLength` of the answer, when it should differ from the body.
+	 */
+	protected function s3_streamed( string $body, ?int $length = null ) : callable {
+		return static function ( $command ) use ( $body, $length ) {
+			$sink = $command['@http']['sink'];
+
+			foreach ( str_split( $body, 1024 * 1024 ) as $piece ) {
+				$sink->write( $piece );
+			}
+
+			return new Result( [ 'ContentLength' => $length ?? strlen( $body ) ] );
+		};
+	}
+
+	/**
+	 * A `getObject` answer for a command that the HTTP layer tries more than once: for each attempt `on_headers` fires, then its pieces are written to the sink.
+	 *
+	 * @param string[][] $attempts Bytes written to the sink in each attempt, in order.
+	 * @param int        $length   `ContentLength` of the answer.
+	 */
+	protected function s3_attempts( array $attempts, int $length ) : callable {
+		return static function ( $command ) use ( $attempts, $length ) {
+			$http = $command['@http'];
+
+			foreach ( $attempts as $pieces ) {
+				$http['on_headers']( new Response( 200 ), new \GuzzleHttp\Psr7\Request( 'GET', 'http://example.test/' ) );
+
+				foreach ( $pieces as $piece ) {
+					$http['sink']->write( $piece );
+				}
+			}
+
+			return new Result( [ 'ContentLength' => $length ] );
+		};
+	}
+
+	/**
 	 * The two answers that read an object back: `headObject`, then `getObject`.
 	 *
 	 * @return Result[]

@@ -13,6 +13,13 @@ namespace S3_Uploads {
 		 */
 		public static ?\Aws\S3\S3Client $client = null;
 
+		/**
+		 * Attachment IDs `is_private_attachment()` answers true for.
+		 *
+		 * @var int[]
+		 */
+		public static array $private_attachments = [];
+
 		private static ?self $instance = null;
 
 		public static function get_instance() : self {
@@ -21,6 +28,10 @@ namespace S3_Uploads {
 
 		public function s3() : \Aws\S3\S3Client {
 			return self::$client ?? throw new \LogicException( 'No S3 client is configured for this test.' );
+		}
+
+		public function is_private_attachment( int $attachment_id ) : bool {
+			return in_array( $attachment_id, self::$private_attachments, true );
 		}
 	}
 }

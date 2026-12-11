@@ -578,3 +578,73 @@ function move_private( string $source, string $destination ) : bool {
 
 	return copy_private( $source, $destination ) && $from->delete( $source );
 }
+
+/**
+ * Get a file's SHA-256 hash, reading it in chunks.
+ *
+ * @param string $path File path or stream URL.
+ * @return string|null The hash, or null when the file can't be read in full.
+ */
+function sha256( string $path ) : ?string {
+	return handler_for( $path )->sha256( $path );
+}
+
+/**
+ * Copy a file to its public location and check that the destination has the source's content.
+ *
+ * Two `s3://` objects are copied on the server with one `copyObject` request. A local file goes to an
+ * object with one PUT request that carries its size and MD5 hash, and an object is downloaded to a
+ * temporary file beside a local destination. A local copy is made through a temporary file as well,
+ * and the destination only ever gets a complete file. Nothing is read into memory or through the
+ * stream wrapper.
+ *
+ * The copy counts only when the destination's size and SHA-256 hash, read from storage and not from
+ * a kept answer, are the source's. Otherwise a destination that was missing or empty before is
+ * deleted, and one that had content is left as it is. The caller decides whether a destination that
+ * has content may be overwritten.
+ *
+ * @param string      $source      Source file path.
+ * @param string      $destination Destination file path.
+ * @param array|null  $acl_params  ACL parameters for an `s3://` destination, such as `array( 'ACL' => 'public-read' )`.
+ * @param string|null $source_hash SHA-256 hash of the source, when the caller has it.
+ * @return bool Whether the destination was written and verified.
+ */
+function restore_copy( string $source, string $destination, ?array $acl_params = null, ?string $source_hash = null ) : bool {
+	$from = handler_for( $source );
+	$to   = handler_for( $destination );
+
+	if ( '' !== $from->unsupported_reason( $source ) || '' !== $to->unsupported_reason( $destination ) ) {
+		return false;
+	}
+
+	$source_size  = $from->size( $source );
+	$source_hash ??= $from->sha256( $source );
+	$state_before = $to->state( $destination );
+	$size_before  = 'present' === $state_before ? $to->size( $destination ) : null;
+
+	if ( null === $source_size || null === $source_hash || 'unknown' === $state_before ) {
+		return false;
+	}
+
+	if ( $from instanceof S3_Uploads_Handler && get_class( $from ) === get_class( $to ) ) {
+		$copied = $from->restore_object( $source, $destination, $acl_params );
+	} elseif ( $from instanceof S3_Uploads_Handler ) {
+		$copied = $from->restore_download( $source, $destination );
+	} else {
+		$copied = $to->restore_file( $source, $destination, $acl_params );
+	}
+
+	$to->clear_stat_cache( $destination );
+
+	if ( $copied && $source_size === $to->size( $destination ) && $source_hash === $to->sha256( $destination ) ) {
+		return true;
+	}
+
+	$state_after = $to->state( $destination );
+
+	if ( 'present' === $state_after && ( 'missing' === $state_before || ( 0 === $size_before && 0 !== $to->size( $destination ) ) ) ) {
+		$to->delete( $destination );
+	}
+
+	return false;
+}

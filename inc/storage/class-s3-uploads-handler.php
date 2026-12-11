@@ -333,6 +333,234 @@ class S3_Uploads_Handler extends Handler {
 	}
 
 	/**
+	 * Get an object's SHA-256 hash, hashing the body as it arrives.
+	 *
+	 * The body goes to a write-only stream that feeds the hash and keeps nothing, so it is never held in
+	 * memory or written to a temporary file, whatever HTTP handler the client uses. The hash starts again
+	 * whenever response headers arrive, so a request that the SDK sends again is hashed from its start. The stream isn't
+	 * seekable, so the SDK checks a response checksum only if the body is read, which it isn't.
+	 *
+	 * @param string $path `s3://bucket/key` URL.
+	 * @return string|null The hash, or null when the object can't be read in full.
+	 */
+	public function sha256( string $path ) : ?string {
+		$location = $this->has_client() ? self::parse_path( $path ) : null;
+
+		if ( null === $location ) {
+			return null;
+		}
+
+		$context = hash_init( 'sha256' );
+		$read    = 0;
+		$sink    = \GuzzleHttp\Psr7\FnStream::decorate(
+			\GuzzleHttp\Psr7\Utils::streamFor( '' ),
+			[
+				'isReadable' => static fn() : bool => false,
+				'isSeekable' => static fn() : bool => false,
+				'write'      => static function ( string $chunk ) use ( &$context, &$read ) : int {
+					hash_update( $context, $chunk );
+					$read += strlen( $chunk );
+
+					return strlen( $chunk );
+				},
+			]
+		);
+
+		try {
+			$result = self::client()->getObject(
+				[
+					'Bucket' => $location[0],
+					'Key'    => $location[1],
+					'@http'  => [
+						'sink'           => $sink,
+						'decode_content' => false,
+						'on_headers'     => static function () use ( &$context, &$read ) : void {
+							$context = hash_init( 'sha256' );
+							$read    = 0;
+						},
+					],
+				]
+			);
+			$length = $result['ContentLength'] ?? null;
+
+			return is_numeric( $length ) && $read === (int) $length ? hash_final( $context ) : null;
+		} catch ( \Throwable $error ) {
+			return null;
+		}
+	}
+
+	/**
+	 * Write a local file to an object with one PUT request, streaming the body from the file.
+	 *
+	 * The request carries the file's size and MD5 hash, so S3 refuses a body that
+	 * doesn't match. It also carries the content type, and the expiry and cache control
+	 * that `S3_UPLOADS_HTTP_EXPIRES` and `S3_UPLOADS_HTTP_CACHE_CONTROL` give S3 Uploads' uploads. The ACL parameters go through the `hm_media_pii_cleaner_s3_acl_params`
+	 * filter, and the PUT is sent once more without them when the bucket has ACLs
+	 * disabled. The write is not checked here.
+	 *
+	 * @param string     $source      Source file path or stream URL.
+	 * @param string     $destination Destination `s3://bucket/key` URL.
+	 * @param array|null $acl_params  ACL parameters, such as `array( 'ACL' => 'public-read' )`.
+	 * @return bool Whether the PUT succeeded.
+	 */
+	public function restore_file( string $source, string $destination, ?array $acl_params = null ) : bool {
+		$location = $this->has_client() ? self::parse_path( $destination ) : null;
+		$length   = handler_for( $source )->size( $source );
+		$digest   = null === $length ? false : md5_file( $source, true );
+		$handle   = null === $length || false === $digest ? false : @fopen( $source, 'rb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- a file that can't be opened is reported as false.
+
+		if ( null === $location || false === $handle ) {
+			return false;
+		}
+
+		try {
+			$required = [
+				'Bucket'        => $location[0],
+				'Key'           => $location[1],
+				'Body'          => \GuzzleHttp\Psr7\Utils::streamFor( $handle ),
+				'ContentLength' => $length,
+				'ContentMD5'    => base64_encode( $digest ),
+			];
+			$type     = wp_check_filetype( $destination )['type'] ?? false;
+			$params   = $required + ( $type ? [ 'ContentType' => $type ] : [] );
+
+			if ( defined( 'S3_UPLOADS_HTTP_EXPIRES' ) ) {
+				$params['Expires'] = S3_UPLOADS_HTTP_EXPIRES;
+			}
+
+			if ( defined( 'S3_UPLOADS_HTTP_CACHE_CONTROL' ) ) {
+				$params['CacheControl'] = is_numeric( S3_UPLOADS_HTTP_CACHE_CONTROL ) ? 'max-age=' . S3_UPLOADS_HTTP_CACHE_CONTROL : S3_UPLOADS_HTTP_CACHE_CONTROL;
+			}
+
+			$acl = self::filter_acl_params( $acl_params ?? [], $destination );
+
+			$filtered   = apply_filters( 's3_uploads_putObject_params', array_merge( $params, $acl ) ); // phpcs:ignore WordPress.NamingConventions.ValidHookName.NotLowercase -- the hook is S3 Uploads', so its name can't change.
+			$put_params = $required + array_merge( array_diff_key( is_array( $filtered ) ? $filtered : $params, array_flip( [ 'ContentLength', 'ContentMD5', ...self::acl_param_keys() ] ) ), $acl );
+
+			if ( isset( $put_params['ACL'] ) && '' !== $put_params['ACL'] ) {
+				$put_params = array_diff_key( $put_params, array_flip( array_diff( self::acl_param_keys(), [ 'ACL' ] ) ) );
+			}
+
+			unset( $this->heads[ $destination ] );
+
+			try {
+				self::client()->putObject( $put_params );
+			} catch ( \Throwable $error ) {
+				$without_acl = array_diff_key( $put_params, array_flip( self::acl_param_keys() ) );
+
+				if ( $without_acl === $put_params || 'AccessControlListNotSupported' !== self::error_code( $error ) ) {
+					return false;
+				}
+
+				$without_acl['Body']->rewind();
+				self::client()->putObject( $without_acl );
+			}
+
+			$this->clear_stat_cache( $destination );
+
+			return true;
+		} catch ( \Throwable $error ) {
+			return false;
+		} finally {
+			if ( is_resource( $handle ) ) {
+				fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+			}
+		}
+	}
+
+	/**
+	 * Copy an object to another key with one server-side `copyObject` request.
+	 *
+	 * The headers and metadata are copied with it. The ACL parameters go through the
+	 * `hm_media_pii_cleaner_s3_acl_params` filter, and the copy is sent once more
+	 * without them when the bucket has ACLs disabled. The copy is not checked here.
+	 *
+	 * @param string     $source      Source `s3://bucket/key` URL.
+	 * @param string     $destination Destination `s3://bucket/key` URL.
+	 * @param array|null $acl_params  ACL parameters, such as `array( 'ACL' => 'public-read' )`.
+	 * @return bool Whether the copy request succeeded.
+	 */
+	public function restore_object( string $source, string $destination, ?array $acl_params = null ) : bool {
+		$from = $this->has_client() ? self::parse_path( $source ) : null;
+		$to   = self::parse_path( $destination );
+
+		if ( null === $from || null === $to ) {
+			return false;
+		}
+
+		$params = array_merge(
+			[
+				'Bucket'            => $to[0],
+				'Key'               => $to[1],
+				'CopySource'        => '/' . $from[0] . '/' . \Aws\S3\S3Client::encodeKey( $from[1] ),
+				'MetadataDirective' => 'COPY',
+			],
+			self::filter_acl_params( $acl_params ?? [], $destination )
+		);
+
+		if ( isset( $params['ACL'] ) ) {
+			$params = array_diff_key( $params, array_flip( array_diff( self::acl_param_keys(), [ 'ACL' ] ) ) );
+		}
+
+		unset( $this->heads[ $destination ] );
+
+		try {
+			try {
+				self::client()->copyObject( $params );
+			} catch ( \Throwable $error ) {
+				$without_acl = array_diff_key( $params, array_flip( self::acl_param_keys() ) );
+
+				if ( $without_acl === $params || 'AccessControlListNotSupported' !== self::error_code( $error ) ) {
+					return false;
+				}
+
+				self::client()->copyObject( $without_acl );
+			}
+		} catch ( \Throwable $error ) {
+			return false;
+		}
+
+		$this->clear_stat_cache( $destination );
+
+		return true;
+	}
+
+	/**
+	 * Download an object to a local file through a sibling temporary file.
+	 *
+	 * The body is saved straight to the temporary file, which gets the mode core
+	 * gives an upload and is renamed into place. The download is not checked here.
+	 *
+	 * @param string $source      Source `s3://bucket/key` URL.
+	 * @param string $destination Destination file path.
+	 * @return bool Whether the destination was written.
+	 */
+	public function restore_download( string $source, string $destination ) : bool {
+		$location  = $this->has_client() ? self::parse_path( $source ) : null;
+		$temporary = null === $location ? null : $this->temporary_beside( $destination );
+
+		if ( null === $location || null === $temporary ) {
+			return false;
+		}
+
+		try {
+			self::client()->getObject(
+				[
+					'Bucket' => $location[0],
+					'Key'    => $location[1],
+					'SaveAs' => $temporary,
+				]
+			);
+		} catch ( \Throwable $error ) {
+			$this->discard( $temporary );
+
+			return false;
+		}
+
+		return $this->commit_temporary( $temporary, $destination );
+	}
+
+	/**
 	 * Move a file to a destination that is never public.
 	 *
 	 * @param string $source      Source file path.
@@ -628,6 +856,9 @@ class S3_Uploads_Handler extends Handler {
 		 * rejects it. The returned array replaces these parameters. Keys other than `ACL`
 		 * and the `Grant*` keys are ignored, and an empty array sends no ACL. S3 rejects a
 		 * request that has both, so the `Grant*` keys are dropped when `ACL` is set.
+		 *
+		 * It also applies to the ACL of a restored file, which is `array( 'ACL' => <restore ACL> )`,
+		 * and a callback that returns a fixed value replaces `private` there too.
 		 *
 		 * @param array  $acl_params ACL-related `putObject` and `copyObject` parameters.
 		 * @param string $path       `s3://bucket/key` URL being written.
