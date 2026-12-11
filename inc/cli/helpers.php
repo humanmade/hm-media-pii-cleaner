@@ -147,9 +147,8 @@ function walk_attachments( array $args, array $assoc_args, $mime_types, callable
 /**
  * Walk the attachments that have a post meta record, in bounded batches that advance by ID.
  *
- * Every registered post status is included, trash too, listed by name because `any` leaves out
- * statuses that are excluded from search. Explicit IDs are passed to the callback whether or not
- * they have the record, so it can say so.
+ * Every registered post status is included, trash too. Explicit IDs are passed to the callback
+ * whether or not they have the record.
  *
  * @param array        $args       Positional args (specific IDs).
  * @param array        $assoc_args Flags (--all).

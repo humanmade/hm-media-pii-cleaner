@@ -70,6 +70,13 @@ abstract class RestoreTestCase extends TestCase {
 	 */
 	protected bool $quarantine_on = false;
 
+	/**
+	 * IDs passed to `clean_post_cache()`.
+	 *
+	 * @var int[]
+	 */
+	protected array $cleaned = [];
+
 	protected function setUp() : void {
 		parent::setUp();
 		$this->set_up_s3();
@@ -97,10 +104,15 @@ abstract class RestoreTestCase extends TestCase {
 		Functions\when( 'get_attached_file' )->alias( fn( int $id ) : string|false => $this->attached[ $id ] ?? false );
 		Functions\when( 'wp_get_attachment_metadata' )->alias( fn( int $id ) : array => $this->attachment_metadata[ $id ] ?? [] );
 		Functions\when( 'wp_basename' )->alias( 'basename' );
+		Functions\when( 'sanitize_file_name' )->alias( static fn( string $name ) : string => str_replace( ' ', '-', $name ) );
 		Functions\when( 'wp_slash' )->alias( 'addslashes' );
 		Functions\when( 'wp_mkdir_p' )->alias( static fn( string $directory ) : bool => is_dir( $directory ) || mkdir( $directory, 0755, true ) );
 		Functions\when( 'wp_check_filetype' )->justReturn( [ 'type' => 'image/jpeg' ] );
-		Functions\when( 'clean_post_cache' )->justReturn( null );
+		Functions\when( 'clean_post_cache' )->alias(
+			function ( int $id ) : void {
+				$this->cleaned[] = $id;
+			}
+		);
 		Filters\expectApplied( 'hm_media_pii_cleaner_quarantine' )->zeroOrMoreTimes()->andReturnUsing( fn() : bool => $this->quarantine_on );
 	}
 
@@ -176,7 +188,7 @@ abstract class RestoreTestCase extends TestCase {
 		];
 
 		$this->put( $this->quarantine( 'photo.jpg', $id ), self::MAIN );
-		$this->put( $this->quarantine( 'photo-150x150.jpg', $id ), self::THUMB );
+		$this->put( $this->quarantine( 'photo-150x150-1.jpg', $id ), self::THUMB );
 	}
 
 	/**

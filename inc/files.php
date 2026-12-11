@@ -589,14 +589,47 @@ function quarantine_record_directory( string $record ) : string {
 }
 
 /**
- * Get the path of a file's copy in a quarantine directory.
+ * Get the existing quarantine copies of one of an attachment's files.
+ *
+ * A quarantine directory in a bucket keeps the file's basename. A local one names a copy with
+ * `wp_unique_filename()`, which sanitizes the name, always adds `-1` to a name that ends in a size such as
+ * `-150x150` or in `-scaled` or `-rotated`, and numbers a name that is taken. So a local directory is
+ * searched for the basename, the sanitized name, and the sanitized name numbered from 1 to 9.
  *
  * @param string $directory Quarantine directory of the attachment.
  * @param string $path      Path of the file in the uploads directory.
- * @return string
+ * @return array{0: string[], 1: bool} The copies that exist, and whether the state of any candidate couldn't be confirmed.
  */
-function quarantine_copy_path( string $directory, string $path ) : string {
-	return rtrim( $directory, '/' ) . '/' . wp_basename( $path );
+function quarantine_copies( string $directory, string $path ) : array {
+	$directory = rtrim( $directory, '/' );
+	$name      = wp_basename( $path );
+	$names     = [ $name ];
+
+	if ( ! Storage\is_client_backed( $directory . '/' . $name ) ) {
+		$sanitized = sanitize_file_name( $name );
+		$extension = pathinfo( $sanitized, PATHINFO_EXTENSION );
+		$base      = pathinfo( $sanitized, PATHINFO_FILENAME );
+		$names[]   = $sanitized;
+
+		foreach ( range( 1, 9 ) as $number ) {
+			$names[] = $base . '-' . $number . ( '' === $extension ? '' : '.' . $extension );
+		}
+	}
+
+	$found   = [];
+	$unknown = false;
+
+	foreach ( array_unique( $names ) as $candidate ) {
+		$state = Storage\state( $directory . '/' . $candidate );
+
+		if ( 'present' === $state ) {
+			$found[] = $directory . '/' . $candidate;
+		} elseif ( 'unknown' === $state ) {
+			$unknown = true;
+		}
+	}
+
+	return [ $found, $unknown ];
 }
 
 /**
@@ -750,20 +783,34 @@ function restore_attachment( int $attachment_id, bool $apply = false, string $ac
 	}
 
 	foreach ( $paths as $path ) {
-		$source = quarantine_copy_path( $directory, $path );
-		$state  = Storage\state( $source );
+		[ $found, $unknown ] = quarantine_copies( $directory, $path );
 
-		if ( 'missing' === $state && $path !== $main ) {
+		if ( $unknown ) {
+			$problems[] = [ 'unreadable', sprintf( 'The quarantine copy of %s could not be looked up.', $path ) ];
 			continue;
 		}
 
-		if ( 'present' !== $state ) {
-			$problems[] = [
-				'missing' === $state ? 'source_missing' : 'unreadable',
-				sprintf( 'The quarantine copy %s %s.', $source, 'missing' === $state ? 'is missing' : 'could not be checked' ),
-			];
+		if ( [] === $found ) {
+			if ( $path === $main ) {
+				$problems[] = [ 'source_missing', sprintf( 'The quarantine copy of %s is missing.', $path ) ];
+			}
+
 			continue;
 		}
+
+		$hashes = array_unique( array_map( static fn( string $copy ) : ?string => Storage\sha256( $copy ), $found ), SORT_REGULAR );
+
+		if ( in_array( null, $hashes, true ) ) {
+			$problems[] = [ 'unreadable', sprintf( 'A quarantine copy of %s could not be read.', $path ) ];
+			continue;
+		}
+
+		if ( count( $hashes ) > 1 ) {
+			$problems[] = [ 'ambiguous_copy', sprintf( 'There is more than one quarantine copy of %s, with different content.', $path ) ];
+			continue;
+		}
+
+		$source = $found[0];
 
 		$size     = Storage\size( $source );
 		$recorded = recorded_file_size( $path, $main, $metadata );
@@ -933,42 +980,37 @@ function delete_quarantine_copies( int $attachment_id, bool $apply = false ) : a
 	$main    = (string) get_attached_file( $attachment_id );
 
 	foreach ( attachment_file_paths( $attachment_id ) as $path ) {
-		$copy  = quarantine_copy_path( $directory, $path );
-		$state = Storage\state( $copy );
+		[ $copies, $unknown ] = quarantine_copies( $directory, $path );
+		$original             = [] === $copies ? '' : Storage\state( $path );
 
-		if ( 'missing' === $state ) {
-			continue;
+		if ( $unknown ) {
+			$kept[] = sprintf( 'The copies of %s could not be looked up.', $path );
 		}
 
-		if ( 'present' !== $state ) {
-			$kept[] = sprintf( '%s could not be checked.', $copy );
-			continue;
-		}
+		foreach ( $copies as $copy ) {
+			if ( 'present' !== $original ) {
+				$kept[] = sprintf( 'The original of %s %s.', $copy, 'missing' === $original ? 'is missing' : 'could not be checked' );
+				continue;
+			}
 
-		$original = Storage\state( $path );
+			$copy_hash     = Storage\sha256( $copy );
+			$original_hash = Storage\sha256( $path );
 
-		if ( 'present' !== $original ) {
-			$kept[] = sprintf( 'The original of %s %s.', $copy, 'missing' === $original ? 'is missing' : 'could not be checked' );
-			continue;
-		}
+			if ( null === $copy_hash || null === $original_hash || ! hash_equals( $copy_hash, $original_hash ) ) {
+				$kept[] = sprintf( '%s does not match its original.', $copy );
+				continue;
+			}
 
-		$copy_hash     = Storage\sha256( $copy );
-		$original_hash = Storage\sha256( $path );
+			if ( $apply && ! Storage\delete( $copy ) ) {
+				$kept[] = sprintf( '%s could not be deleted.', $copy );
+				continue;
+			}
 
-		if ( null === $copy_hash || null === $original_hash || ! hash_equals( $copy_hash, $original_hash ) ) {
-			$kept[] = sprintf( '%s does not match its original.', $copy );
-			continue;
-		}
+			++$deleted;
 
-		if ( $apply && ! Storage\delete( $copy ) ) {
-			$kept[] = sprintf( '%s could not be deleted.', $copy );
-			continue;
-		}
-
-		++$deleted;
-
-		if ( $path === $main ) {
-			$sha256 = $copy_hash;
+			if ( $path === $main ) {
+				$sha256 = $copy_hash;
+			}
 		}
 	}
 

@@ -38,6 +38,7 @@ class RestoreAttachmentTest extends RestoreTestCase {
 		$this->assertSame( 2, $outcome['files'] );
 		$this->assertSame( hash( 'sha256', self::MAIN ), $outcome['sha256'] );
 		$this->assertSame( $before, $this->meta );
+		$this->assertSame( [], $this->cleaned );
 		$this->assertFileDoesNotExist( $this->uploads( 'photo.jpg' ) );
 		$this->assertFileDoesNotExist( $this->uploads( 'photo-150x150.jpg' ) );
 	}
@@ -59,6 +60,7 @@ class RestoreAttachmentTest extends RestoreTestCase {
 		$this->assertSame( $this->scratch . '/q/' . self::ID, $backup['quarantine'] );
 		$this->assertMatchesRegularExpression( '/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$/', $backup['restored_at'] );
 		$this->assertSame( [ HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META ], array_keys( $this->meta[ self::ID ] ) );
+		$this->assertSame( [ self::ID ], $this->cleaned );
 	}
 
 	public function test_a_record_of_none_has_nothing_to_copy_and_is_cleared_on_apply() : void {
@@ -115,7 +117,7 @@ class RestoreAttachmentTest extends RestoreTestCase {
 
 	public function test_a_missing_copy_of_another_file_is_skipped() : void {
 		$this->quarantined_attachment();
-		unlink( $this->quarantine( 'photo-150x150.jpg' ) );
+		unlink( $this->quarantine( 'photo-150x150-1.jpg' ) );
 
 		$outcome = Files\restore_attachment( self::ID, true );
 
@@ -124,9 +126,54 @@ class RestoreAttachmentTest extends RestoreTestCase {
 		$this->assertFileDoesNotExist( $this->uploads( 'photo-150x150.jpg' ) );
 	}
 
+	public function test_a_copy_that_keeps_its_plain_name_is_found() : void {
+		$this->quarantined_attachment();
+		rename( $this->quarantine( 'photo-150x150-1.jpg' ), $this->quarantine( 'photo-150x150.jpg' ) );
+
+		$this->assertSame( 'restored', Files\restore_attachment( self::ID, true )['result'] );
+		$this->assertSame( self::THUMB, file_get_contents( $this->uploads( 'photo-150x150.jpg' ) ) );
+	}
+
+	public function test_the_main_file_of_a_scaled_image_is_found_under_its_numbered_name() : void {
+		$this->quarantined_attachment();
+		$this->attached[ self::ID ]                           = $this->uploads( 'photo-scaled.jpg' );
+		$this->attachment_metadata[ self::ID ]['sizes']       = [];
+		rename( $this->quarantine( 'photo.jpg' ), $this->quarantine( 'photo-scaled-1.jpg' ) );
+
+		$this->assertSame( 'restored', Files\restore_attachment( self::ID, true )['result'] );
+		$this->assertSame( self::MAIN, file_get_contents( $this->uploads( 'photo-scaled.jpg' ) ) );
+	}
+
+	public function test_a_copy_is_found_under_the_sanitized_name() : void {
+		$this->put( $this->scratch . '/q/9/my-photo.jpg', 'x' );
+
+		[ $found, $unknown ] = Files\quarantine_copies( $this->scratch . '/q/9', '/uploads/my photo.jpg' );
+
+		$this->assertSame( [ $this->scratch . '/q/9/my-photo.jpg' ], $found );
+		$this->assertFalse( $unknown );
+	}
+
+	public function test_two_copies_with_different_content_are_not_guessed_between() : void {
+		$this->quarantined_attachment();
+		$this->put( $this->quarantine( 'photo-1.jpg' ), 'main bytes?' );
+
+		$outcome = Files\restore_attachment( self::ID, true );
+
+		$this->assertSame( 'ambiguous_copy', $outcome['result'] );
+		$this->assertFileDoesNotExist( $this->uploads( 'photo.jpg' ) );
+		$this->assert_records_kept();
+	}
+
+	public function test_two_copies_with_the_same_content_are_one_copy() : void {
+		$this->quarantined_attachment();
+		$this->put( $this->quarantine( 'photo-1.jpg' ), self::MAIN );
+
+		$this->assertSame( 'restored', Files\restore_attachment( self::ID, true )['result'] );
+	}
+
 	public function test_an_empty_copy_of_a_file_that_had_content_stops_the_whole_attachment() : void {
 		$this->quarantined_attachment();
-		$this->put( $this->quarantine( 'photo-150x150.jpg' ), '' );
+		$this->put( $this->quarantine( 'photo-150x150-1.jpg' ), '' );
 
 		$outcome = Files\restore_attachment( self::ID, true );
 
@@ -138,7 +185,7 @@ class RestoreAttachmentTest extends RestoreTestCase {
 
 	public function test_an_empty_copy_is_fine_when_no_size_is_recorded() : void {
 		$this->quarantined_attachment();
-		$this->put( $this->quarantine( 'photo-150x150.jpg' ), '' );
+		$this->put( $this->quarantine( 'photo-150x150-1.jpg' ), '' );
 		unset( $this->attachment_metadata[ self::ID ]['sizes']['thumbnail']['filesize'] );
 
 		$this->assertSame( 'restored', Files\restore_attachment( self::ID, true )['result'] );

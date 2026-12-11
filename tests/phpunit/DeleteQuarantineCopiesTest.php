@@ -40,7 +40,7 @@ class DeleteQuarantineCopiesTest extends RestoreTestCase {
 		$this->assertSame( 'would_delete', $outcome['result'] );
 		$this->assertSame( 2, $outcome['files'] );
 		$this->assertFileExists( $this->quarantine( 'photo.jpg' ) );
-		$this->assertFileExists( $this->quarantine( 'photo-150x150.jpg' ) );
+		$this->assertFileExists( $this->quarantine( 'photo-150x150-1.jpg' ) );
 	}
 
 	public function test_copies_whose_originals_match_are_deleted() : void {
@@ -51,7 +51,7 @@ class DeleteQuarantineCopiesTest extends RestoreTestCase {
 		$this->assertSame( 'deleted', $outcome['result'] );
 		$this->assertSame( hash( 'sha256', self::MAIN ), $outcome['sha256'] );
 		$this->assertFileDoesNotExist( $this->quarantine( 'photo.jpg' ) );
-		$this->assertFileDoesNotExist( $this->quarantine( 'photo-150x150.jpg' ) );
+		$this->assertFileDoesNotExist( $this->quarantine( 'photo-150x150-1.jpg' ) );
 		$this->assertSame( self::MAIN, file_get_contents( $this->uploads( 'photo.jpg' ) ) );
 	}
 
@@ -64,7 +64,7 @@ class DeleteQuarantineCopiesTest extends RestoreTestCase {
 		$this->assertSame( 'kept', $outcome['result'] );
 		$this->assertStringContainsString( 'is missing', $outcome['detail'] );
 		$this->assertFileExists( $this->quarantine( 'photo.jpg' ) );
-		$this->assertFileDoesNotExist( $this->quarantine( 'photo-150x150.jpg' ) );
+		$this->assertFileDoesNotExist( $this->quarantine( 'photo-150x150-1.jpg' ) );
 	}
 
 	public function test_a_copy_is_kept_when_its_original_has_other_content() : void {
@@ -84,6 +84,17 @@ class DeleteQuarantineCopiesTest extends RestoreTestCase {
 
 		$this->assertSame( 'kept', Files\delete_quarantine_copies( self::ID, true )['result'] );
 		$this->assertFileExists( $this->quarantine( 'photo.jpg' ) );
+	}
+
+	public function test_only_the_copy_that_matches_the_original_is_deleted() : void {
+		$this->restored_attachment();
+		$this->put( $this->quarantine( 'photo-1.jpg' ), 'an older version' );
+
+		$outcome = Files\delete_quarantine_copies( self::ID, true );
+
+		$this->assertSame( 'kept', $outcome['result'] );
+		$this->assertFileDoesNotExist( $this->quarantine( 'photo.jpg' ) );
+		$this->assertFileExists( $this->quarantine( 'photo-1.jpg' ) );
 	}
 
 	public function test_an_attachment_without_a_backup_is_not_touched() : void {
@@ -116,7 +127,7 @@ class DeleteQuarantineCopiesTest extends RestoreTestCase {
 		$this->restored_attachment();
 		unset( $this->attachment_metadata[ self::ID ]['sizes'] );
 		unlink( $this->quarantine( 'photo.jpg' ) );
-		unlink( $this->quarantine( 'photo-150x150.jpg' ) );
+		unlink( $this->quarantine( 'photo-150x150-1.jpg' ) );
 		$this->meta[ self::ID ][ HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META ] = json_encode( [ 'quarantine' => 's3://bucket/q/55' ] );
 		$this->put( $this->uploads( 'photo-150x150.jpg' ), self::THUMB );
 	}
