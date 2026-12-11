@@ -603,6 +603,7 @@ class Command extends \WP_CLI_Command {
 				'acl'           => $outcome['acl'],
 				'files'         => $outcome['files'],
 				'sha256'        => $outcome['sha256'],
+				'missing'       => $outcome['missing'],
 			],
 			true
 		);

@@ -164,6 +164,35 @@ abstract class RestoreTestCase extends TestCase {
 	}
 
 	/**
+	 * Name a quarantine copy as core's `wp_unique_filename()` does: sanitized, extension lowercased, `-1` forced on names that end in a size, `-scaled` or `-rotated`, and a number added while the name is taken.
+	 */
+	protected function core_name( string $directory, string $name ) : string {
+		$name      = str_replace( ' ', '-', $name );
+		$extension = pathinfo( $name, PATHINFO_EXTENSION );
+		$stem      = pathinfo( $name, PATHINFO_FILENAME );
+		$extension = '' === $extension ? '' : '.' . strtolower( $extension );
+		$number    = 1 === preg_match( '/-(?:\d+x\d+|scaled|rotated)$/', $stem ) ? 1 : 0;
+		$candidate = static fn( int $n ) : string => $stem . ( $n > 0 ? '-' . $n : '' ) . $extension;
+
+		while ( file_exists( $directory . '/' . $candidate( $number ) ) ) {
+			++$number;
+		}
+
+		return $candidate( $number );
+	}
+
+	/**
+	 * Put a file in an attachment's quarantine directory under the name core gives it.
+	 *
+	 * @return string The path of the copy.
+	 */
+	protected function core_quarantine( string $name, string $body, int $id = self::ID ) : string {
+		$directory = $this->scratch . '/q/' . $id;
+
+		return $this->put( $directory . '/' . $this->core_name( $directory, $name ), $body );
+	}
+
+	/**
 	 * Set up a quarantined attachment: a main file and one size, whose originals are gone and whose copies are in quarantine.
 	 *
 	 * @param string $directory Directory the files are in, with its trailing slash left off.

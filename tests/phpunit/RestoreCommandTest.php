@@ -109,9 +109,9 @@ class RestoreCommandTest extends RestoreTestCase {
 			unlink( $report );
 		}
 
-		$this->assertSame( [ 'attachment_id', 'result', 'status', 'detail', 'acl', 'files', 'sha256' ], $rows[0] );
+		$this->assertSame( [ 'attachment_id', 'result', 'status', 'detail', 'acl', 'files', 'sha256', 'missing' ], $rows[0] );
 		$this->assertSame( [ '55', 'restored', 'flagged' ], array_slice( $rows[1], 0, 3 ) );
-		$this->assertSame( [ '', '2', hash( 'sha256', self::MAIN ) ], array_slice( $rows[1], 4 ) );
+		$this->assertSame( [ '', '2', hash( 'sha256', self::MAIN ), '0' ], array_slice( $rows[1], 4 ) );
 		$this->assertContains( 'Applied: 1 restored.', $this->lines );
 		$this->assertFileExists( $this->uploads( 'photo.jpg' ) );
 	}

@@ -97,6 +97,31 @@ class DeleteQuarantineCopiesTest extends RestoreTestCase {
 		$this->assertFileExists( $this->quarantine( 'photo-1.jpg' ) );
 	}
 
+	public function test_a_file_in_the_directory_that_matches_nothing_is_kept_and_listed() : void {
+		$this->restored_attachment();
+		$this->put( $this->quarantine( 'stray.txt' ), 'x' );
+
+		$outcome = Files\delete_quarantine_copies( self::ID, true );
+
+		$this->assertSame( 'kept', $outcome['result'] );
+		$this->assertStringContainsString( 'stray.txt matches no file of the attachment.', $outcome['detail'] );
+		$this->assertFileExists( $this->quarantine( 'stray.txt' ) );
+		$this->assertFileDoesNotExist( $this->quarantine( 'photo.jpg' ) );
+	}
+
+	public function test_a_copy_with_a_numbered_name_and_a_lower_case_extension_is_deleted() : void {
+		$this->restored_attachment();
+		$this->attached[ self::ID ] = $this->uploads( 'IMG_1.JPG' );
+		unset( $this->attachment_metadata[ self::ID ]['sizes'] );
+		unlink( $this->quarantine( 'photo.jpg' ) );
+		unlink( $this->quarantine( 'photo-150x150-1.jpg' ) );
+		$this->put( $this->uploads( 'IMG_1.JPG' ), self::MAIN );
+		$copy = $this->core_quarantine( 'IMG_1.JPG', self::MAIN );
+
+		$this->assertSame( 'deleted', Files\delete_quarantine_copies( self::ID, true )['result'] );
+		$this->assertFileDoesNotExist( $copy );
+	}
+
 	public function test_an_attachment_without_a_backup_is_not_touched() : void {
 		$this->restored_attachment();
 		unset( $this->meta[ self::ID ][ HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META ] );

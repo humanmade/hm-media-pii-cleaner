@@ -589,43 +589,78 @@ function quarantine_record_directory( string $record ) : string {
 }
 
 /**
- * Get the existing quarantine copies of one of an attachment's files.
+ * List the files in an attachment's quarantine directory.
  *
- * A quarantine directory in a bucket keeps the file's basename. A local one names a copy with
- * `wp_unique_filename()`, which sanitizes the name, always adds `-1` to a name that ends in a size such as
- * `-150x150` or in `-scaled` or `-rotated`, and numbers a name that is taken. So a local directory is
- * searched for the basename, the sanitized name, and the sanitized name numbered from 1 to 9.
+ * A quarantine directory in a bucket keeps basenames, so it is not listed and copies are looked up by
+ * name. A local one is listed once: only regular files that aren't links are kept.
  *
  * @param string $directory Quarantine directory of the attachment.
- * @param string $path      Path of the file in the uploads directory.
- * @return array{0: string[], 1: bool} The copies that exist, and whether the state of any candidate couldn't be confirmed.
+ * @return array{0: string[]|null, 1: bool} The file names, or null for a bucket, and whether the directory couldn't be read.
  */
-function quarantine_copies( string $directory, string $path ) : array {
-	$directory = rtrim( $directory, '/' );
-	$name      = wp_basename( $path );
-	$names     = [ $name ];
-
-	if ( ! Storage\is_client_backed( $directory . '/' . $name ) ) {
-		$sanitized = sanitize_file_name( $name );
-		$extension = pathinfo( $sanitized, PATHINFO_EXTENSION );
-		$base      = pathinfo( $sanitized, PATHINFO_FILENAME );
-		$names[]   = $sanitized;
-
-		foreach ( range( 1, 9 ) as $number ) {
-			$names[] = $base . '-' . $number . ( '' === $extension ? '' : '.' . $extension );
-		}
+function quarantine_listing( string $directory ) : array {
+	if ( Storage\is_client_backed( rtrim( $directory, '/' ) . '/x' ) ) {
+		return [ null, false ];
 	}
 
-	$found   = [];
-	$unknown = false;
+	if ( ! is_dir( $directory ) ) {
+		return [ [], false ];
+	}
 
-	foreach ( array_unique( $names ) as $candidate ) {
-		$state = Storage\state( $directory . '/' . $candidate );
+	$entries = scandir( $directory );
 
-		if ( 'present' === $state ) {
-			$found[] = $directory . '/' . $candidate;
-		} elseif ( 'unknown' === $state ) {
-			$unknown = true;
+	if ( false === $entries ) {
+		return [ [], true ];
+	}
+
+	$names = array_values(
+		array_filter(
+			$entries,
+			static fn( string $entry ) : bool => ! is_link( $directory . '/' . $entry ) && is_file( $directory . '/' . $entry )
+		)
+	);
+
+	return [ $names, false ];
+}
+
+/**
+ * Get the existing quarantine copies of one of an attachment's files.
+ *
+ * In a bucket the copy keeps the file's basename. A local quarantine directory names a copy with
+ * `wp_unique_filename()`, which sanitizes the name, lowercases the extension, always adds `-1` to a
+ * name that ends in a size such as `-150x150` or in `-scaled` or `-rotated`, and numbers a name that
+ * is taken. So a local copy is any file named `<stem>.<extension>` or `<stem>-<number>.<extension>`,
+ * where the stem is the basename's, raw or sanitized, and the extension matches ignoring case.
+ *
+ * @param string                      $directory Quarantine directory of the attachment.
+ * @param string                      $path      Path of the file in the uploads directory.
+ * @param array{0: string[]|null, 1: bool} $listing   Result of `quarantine_listing()` for the directory.
+ * @return array{0: string[], 1: bool} The copies that exist, and whether their state couldn't be confirmed.
+ */
+function quarantine_copies( string $directory, string $path, array $listing ) : array {
+	$directory = rtrim( $directory, '/' );
+	$name      = wp_basename( $path );
+	[ $names, $unknown ] = $listing;
+
+	if ( null === $names ) {
+		$state = Storage\state( $directory . '/' . $name );
+
+		return [ 'present' === $state ? [ $directory . '/' . $name ] : [], 'unknown' === $state ];
+	}
+
+	$stems = array_unique( [ pathinfo( $name, PATHINFO_FILENAME ), pathinfo( sanitize_file_name( $name ), PATHINFO_FILENAME ) ] );
+	$types = strtolower( pathinfo( $name, PATHINFO_EXTENSION ) );
+	$found = [];
+
+	foreach ( $names as $entry ) {
+		if ( strtolower( pathinfo( $entry, PATHINFO_EXTENSION ) ) !== $types ) {
+			continue;
+		}
+
+		foreach ( $stems as $stem ) {
+			if ( 1 === preg_match( '/^' . preg_quote( $stem, '/' ) . '(?:-\d+)?$/', pathinfo( $entry, PATHINFO_FILENAME ) ) ) {
+				$found[] = $directory . '/' . $entry;
+				break;
+			}
 		}
 	}
 
@@ -700,17 +735,18 @@ function recorded_file_size( string $path, string $main, array $metadata ) : ?in
  *
  * @param string $result Result code.
  * @param string $detail Sentence that says what happened.
- * @param array  $extra  Other fields: `acl`, `files`, `sha256` and `paths`.
- * @return array{result: string, detail: string, acl: string, files: int, sha256: string, paths: string[]}
+ * @param array  $extra  Other fields: `acl`, `files`, `sha256`, `missing` and `paths`.
+ * @return array{result: string, detail: string, acl: string, files: int, sha256: string, missing: int, paths: string[]}
  */
 function restore_outcome( string $result, string $detail, array $extra = [] ) : array {
 	return $extra + [
 		'result' => $result,
 		'detail' => $detail,
-		'acl'    => '',
-		'files'  => 0,
-		'sha256' => '',
-		'paths'  => [],
+		'acl'     => '',
+		'files'   => 0,
+		'sha256'  => '',
+		'missing' => 0,
+		'paths'   => [],
 	];
 }
 
@@ -737,7 +773,7 @@ function restore_outcome( string $result, string $detail, array $extra = [] ) : 
  * @param bool   $apply         Whether to make the changes.
  * @param string $acl_option    ACL asked for with `--acl`, or an empty string.
  * @param bool   $force         Whether to restore even though quarantine is enabled.
- * @return array{result: string, detail: string, acl: string, files: int, sha256: string, paths: string[]}
+ * @return array{result: string, detail: string, acl: string, files: int, sha256: string, missing: int, paths: string[]}
  */
 function restore_attachment( int $attachment_id, bool $apply = false, string $acl_option = '', bool $force = false ) : array {
 	$record = (string) get_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_QUARANTINE_META, true );
@@ -782,8 +818,11 @@ function restore_attachment( int $attachment_id, bool $apply = false, string $ac
 		return restore_outcome( 'unreadable', 'The attachment has no file path.' );
 	}
 
+	$listing    = quarantine_listing( $directory );
+	$no_copies  = [];
+
 	foreach ( $paths as $path ) {
-		[ $found, $unknown ] = quarantine_copies( $directory, $path );
+		[ $found, $unknown ] = quarantine_copies( $directory, $path, $listing );
 
 		if ( $unknown ) {
 			$problems[] = [ 'unreadable', sprintf( 'The quarantine copy of %s could not be looked up.', $path ) ];
@@ -793,6 +832,8 @@ function restore_attachment( int $attachment_id, bool $apply = false, string $ac
 		if ( [] === $found ) {
 			if ( $path === $main ) {
 				$problems[] = [ 'source_missing', sprintf( 'The quarantine copy of %s is missing.', $path ) ];
+			} else {
+				$no_copies[] = wp_basename( $path );
 			}
 
 			continue;
@@ -865,24 +906,26 @@ function restore_attachment( int $attachment_id, bool $apply = false, string $ac
 
 	$client_backed = '' !== $main && Storage\is_client_backed( $main );
 	$outcome       = [
-		'acl'    => $client_backed ? $acl : '',
-		'files'  => count( $copies ),
-		'sha256' => $sha256,
+		'acl'     => $client_backed ? $acl : '',
+		'files'   => count( $copies ),
+		'sha256'  => $sha256,
+		'missing' => count( $no_copies ),
 	];
+	$note          = [] === $no_copies ? '' : ' No quarantine copy for: ' . implode( ', ', $no_copies ) . '.';
 
 	if ( [] !== $problems ) {
-		return restore_outcome( $problems[0][0], implode( ' ', array_column( $problems, 1 ) ), $outcome );
+		return restore_outcome( $problems[0][0], implode( ' ', array_column( $problems, 1 ) ) . $note, $outcome );
 	}
 
 	if ( ! $apply ) {
-		return restore_outcome( 'would_restore', sprintf( '%d file(s) would be copied and %d are already in place.', count( $copies ), count( $in_place ) ), $outcome );
+		return restore_outcome( 'would_restore', sprintf( '%d file(s) would be copied and %d are already in place.', count( $copies ), count( $in_place ) ) . $note, $outcome );
 	}
 
 	$restored = $in_place;
 
 	foreach ( $copies as [ $source, $path, $hash ] ) {
 		if ( ! Storage\restore_copy( $source, $path, Storage\is_client_backed( $path ) ? [ 'ACL' => $acl ] : null, $hash ) ) {
-			return restore_outcome( 'copy_failed', sprintf( 'Could not copy %s to %s, or the copy did not match. The quarantine records are kept.', $source, $path ), $outcome );
+			return restore_outcome( 'copy_failed', sprintf( 'Could not copy %s to %s, or the copy did not match. The quarantine records are kept.', $source, $path ) . $note, $outcome );
 		}
 
 		$restored[] = $path;
@@ -891,10 +934,10 @@ function restore_attachment( int $attachment_id, bool $apply = false, string $ac
 	$problem = clear_quarantine_records( $attachment_id, $record, $restored );
 
 	if ( null !== $problem ) {
-		return restore_outcome( 'backup_failed', $problem, $outcome );
+		return restore_outcome( 'backup_failed', $problem . $note, $outcome );
 	}
 
-	return restore_outcome( 'restored', sprintf( '%d file(s) copied and %d already in place. The records were backed up and cleared.', count( $copies ), count( $in_place ) ), $outcome + [ 'paths' => $restored ] );
+	return restore_outcome( 'restored', sprintf( '%d file(s) copied and %d already in place. The records were backed up and cleared.', count( $copies ), count( $in_place ) ) . $note, $outcome + [ 'paths' => $restored ] );
 }
 
 /**
@@ -955,7 +998,7 @@ function clear_quarantine_records( int $attachment_id, string $record, array $pa
  *
  * @param int  $attachment_id Attachment post ID.
  * @param bool $apply         Whether to delete the copies.
- * @return array{result: string, detail: string, acl: string, files: int, sha256: string, paths: string[]}
+ * @return array{result: string, detail: string, acl: string, files: int, sha256: string, missing: int, paths: string[]}
  */
 function delete_quarantine_copies( int $attachment_id, bool $apply = false ) : array {
 	$backup = json_decode( (string) get_post_meta( $attachment_id, HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META, true ), true );
@@ -978,9 +1021,15 @@ function delete_quarantine_copies( int $attachment_id, bool $apply = false ) : a
 	$kept    = [];
 	$sha256  = '';
 	$main    = (string) get_attached_file( $attachment_id );
+	$listing = quarantine_listing( $directory );
+	$claimed = [];
+
+	if ( $listing[1] ) {
+		$kept[] = 'The quarantine directory could not be read.';
+	}
 
 	foreach ( attachment_file_paths( $attachment_id ) as $path ) {
-		[ $copies, $unknown ] = quarantine_copies( $directory, $path );
+		[ $copies, $unknown ] = quarantine_copies( $directory, $path, $listing );
 		$original             = [] === $copies ? '' : Storage\state( $path );
 
 		if ( $unknown ) {
@@ -988,6 +1037,12 @@ function delete_quarantine_copies( int $attachment_id, bool $apply = false ) : a
 		}
 
 		foreach ( $copies as $copy ) {
+			if ( isset( $claimed[ $copy ] ) ) {
+				continue;
+			}
+
+			$claimed[ $copy ] = true;
+
 			if ( 'present' !== $original ) {
 				$kept[] = sprintf( 'The original of %s %s.', $copy, 'missing' === $original ? 'is missing' : 'could not be checked' );
 				continue;
@@ -1011,6 +1066,14 @@ function delete_quarantine_copies( int $attachment_id, bool $apply = false ) : a
 			if ( $path === $main ) {
 				$sha256 = $copy_hash;
 			}
+		}
+	}
+
+	foreach ( $listing[0] ?? [] as $name ) {
+		$copy = rtrim( $directory, '/' ) . '/' . $name;
+
+		if ( ! isset( $claimed[ $copy ] ) ) {
+			$kept[] = sprintf( '%s matches no file of the attachment.', $copy );
 		}
 	}
 

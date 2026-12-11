@@ -176,6 +176,7 @@ function walk_attachments_with_meta( array $args, array $assoc_args, string $met
 							'acl'           => '',
 							'files'         => 0,
 							'sha256'        => '',
+							'missing'       => 0,
 						]
 					);
 					continue;

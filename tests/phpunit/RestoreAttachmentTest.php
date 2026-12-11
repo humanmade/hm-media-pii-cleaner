@@ -115,15 +115,98 @@ class RestoreAttachmentTest extends RestoreTestCase {
 		$this->assert_records_kept();
 	}
 
-	public function test_a_missing_copy_of_another_file_is_skipped() : void {
+	public function test_a_missing_copy_of_another_file_is_skipped_and_reported() : void {
 		$this->quarantined_attachment();
 		unlink( $this->quarantine( 'photo-150x150-1.jpg' ) );
 
 		$outcome = Files\restore_attachment( self::ID, true );
 
 		$this->assertSame( 'restored', $outcome['result'] );
+		$this->assertStringContainsString( 'No quarantine copy for: photo-150x150.jpg.', $outcome['detail'] );
+		$this->assertSame( 1, $outcome['missing'] );
 		$this->assertFileExists( $this->uploads( 'photo.jpg' ) );
 		$this->assertFileDoesNotExist( $this->uploads( 'photo-150x150.jpg' ) );
+	}
+
+	public function test_a_dry_run_reports_files_without_a_copy() : void {
+		$this->quarantined_attachment();
+		unlink( $this->quarantine( 'photo-150x150-1.jpg' ) );
+
+		$outcome = Files\restore_attachment( self::ID );
+
+		$this->assertSame( 'would_restore', $outcome['result'] );
+		$this->assertStringContainsString( 'No quarantine copy for: photo-150x150.jpg.', $outcome['detail'] );
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: string}> Attachment file name, and the name core gives its copy.
+	 */
+	public static function core_named_copies() : array {
+		return [
+			'upper case extension' => [ 'IMG_1.JPG', 'IMG_1.jpg' ],
+			'size'                 => [ 'photo-150x150.jpg', 'photo-150x150-1.jpg' ],
+			'scaled'               => [ 'photo-scaled.jpg', 'photo-scaled-1.jpg' ],
+			'rotated'              => [ 'photo-rotated.png', 'photo-rotated-1.png' ],
+			'space'                => [ 'my photo.pdf', 'my-photo.pdf' ],
+		];
+	}
+
+	#[DataProvider( 'core_named_copies' )]
+	public function test_a_copy_named_the_way_core_names_it_is_found( string $file, string $copy ) : void {
+		$path = $this->core_quarantine( $file, 'x' );
+
+		$this->assertSame( $this->scratch . '/q/' . self::ID . '/' . $copy, $path );
+		$directory = dirname( $path );
+
+		$this->assertSame( [ [ $path ], false ], Files\quarantine_copies( $directory, '/uploads/' . $file, Files\quarantine_listing( $directory ) ) );
+	}
+
+	public function test_a_copy_numbered_ten_or_more_is_found() : void {
+		$last = '';
+
+		foreach ( range( 1, 12 ) as $ignored ) {
+			$last = $this->core_quarantine( 'photo.jpg', 'same' );
+		}
+
+		$directory = dirname( $last );
+		$this->assertSame( 'photo-11.jpg', basename( $last ) );
+
+		[ $found ] = Files\quarantine_copies( $directory, '/uploads/photo.jpg', Files\quarantine_listing( $directory ) );
+
+		$this->assertCount( 12, $found );
+		$this->assertContains( $last, $found );
+	}
+
+	public function test_an_upper_case_file_is_restored_from_its_lower_case_copy() : void {
+		$this->quarantined_attachment();
+		$this->attached[ self::ID ] = $this->uploads( 'IMG_1.JPG' );
+		unset( $this->attachment_metadata[ self::ID ]['sizes'] );
+		unlink( $this->quarantine( 'photo.jpg' ) );
+		$this->core_quarantine( 'IMG_1.JPG', self::MAIN );
+
+		$this->assertSame( 'restored', Files\restore_attachment( self::ID, true )['result'] );
+		$this->assertSame( self::MAIN, file_get_contents( $this->uploads( 'IMG_1.JPG' ) ) );
+	}
+
+	public function test_links_and_directories_are_not_copies() : void {
+		$this->put( $this->scratch . '/q/9/other.jpg', 'x' );
+		symlink( $this->scratch . '/q/9/other.jpg', $this->scratch . '/q/9/photo.jpg' );
+		mkdir( $this->scratch . '/q/9/photo-1.jpg' );
+
+		[ $found ] = Files\quarantine_copies( $this->scratch . '/q/9', '/uploads/photo.jpg', Files\quarantine_listing( $this->scratch . '/q/9' ) );
+
+		$this->assertSame( [], $found );
+		rmdir( $this->scratch . '/q/9/photo-1.jpg' );
+		unlink( $this->scratch . '/q/9/photo.jpg' );
+	}
+
+	public function test_an_unrelated_name_with_a_number_is_not_a_copy() : void {
+		$this->put( $this->scratch . '/q/9/photo-150x150.jpg', 'x' );
+		$this->put( $this->scratch . '/q/9/photographer-1.jpg', 'x' );
+
+		[ $found ] = Files\quarantine_copies( $this->scratch . '/q/9', '/uploads/photo.jpg', Files\quarantine_listing( $this->scratch . '/q/9' ) );
+
+		$this->assertSame( [], $found );
 	}
 
 	public function test_a_copy_that_keeps_its_plain_name_is_found() : void {
@@ -147,7 +230,7 @@ class RestoreAttachmentTest extends RestoreTestCase {
 	public function test_a_copy_is_found_under_the_sanitized_name() : void {
 		$this->put( $this->scratch . '/q/9/my-photo.jpg', 'x' );
 
-		[ $found, $unknown ] = Files\quarantine_copies( $this->scratch . '/q/9', '/uploads/my photo.jpg' );
+		[ $found, $unknown ] = Files\quarantine_copies( $this->scratch . '/q/9', '/uploads/my photo.jpg', Files\quarantine_listing( $this->scratch . '/q/9' ) );
 
 		$this->assertSame( [ $this->scratch . '/q/9/my-photo.jpg' ], $found );
 		$this->assertFalse( $unknown );
