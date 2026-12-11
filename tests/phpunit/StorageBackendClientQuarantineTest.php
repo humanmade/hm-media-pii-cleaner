@@ -168,4 +168,42 @@ class StorageBackendClientQuarantineTest extends TestCase {
 		$this->assertSame( 'private', $copies[0]['ACL'] );
 		$this->assertSame( 'quarantine/' . self::ATTACHMENT_ID . '/photo', $copies[0]['Key'] );
 	}
+
+	public function test_sites_with_the_same_attachment_id_and_file_name_keep_separate_copies() : void {
+		$GLOBALS['hm_test_multisite'] = true;
+		Functions\when( 'get_attached_file' )->alias( static fn() : string => 's3://bucket/uploads/sites/' . get_current_blog_id() . '/photo.jpg' );
+
+		foreach ( [ 2, 3 ] as $blog_id ) {
+			$GLOBALS['hm_test_blog_id'] = $blog_id;
+			$this->meta                 = [];
+			FakeS3StreamWrapper::$objects[ 'bucket/uploads/sites/' . $blog_id . '/photo.jpg' ] = 'unsafe bytes of site ' . $blog_id;
+
+			$result = Files\quarantine_attachment( self::ATTACHMENT_ID );
+
+			$this->assertTrue( $result['ok'], $result['detail'] );
+			$this->assertSame( 's3://private-bucket/quarantine/sites/' . $blog_id . '/' . self::ATTACHMENT_ID, $this->meta[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
+		}
+
+		foreach ( [ 2, 3 ] as $blog_id ) {
+			$this->assertSame( 'unsafe bytes of site ' . $blog_id, FakeS3StreamWrapper::$objects[ 'private-bucket/quarantine/sites/' . $blog_id . '/' . self::ATTACHMENT_ID . '/photo.jpg' ] ?? null );
+		}
+
+		$this->assertArrayNotHasKey( 'private-bucket/quarantine/' . self::ATTACHMENT_ID . '/photo.jpg', FakeS3StreamWrapper::$objects );
+	}
+
+	public function test_a_record_with_the_old_path_is_kept_on_multisite() : void {
+		$GLOBALS['hm_test_multisite'] = true;
+		$GLOBALS['hm_test_blog_id']   = 2;
+		$old                          = 's3://private-bucket/quarantine/' . self::ATTACHMENT_ID;
+		$this->meta                   = [ HM_MEDIA_PII_CLEANER_QUARANTINE_META => $old ];
+		FakeS3StreamWrapper::$objects[ 'private-bucket/quarantine/' . self::ATTACHMENT_ID . '/photo.jpg' ] = 'copy made earlier';
+		Functions\when( 'get_attached_file' )->justReturn( 's3://bucket/uploads/photo.jpg' );
+
+		$result = Files\quarantine_attachment( self::ATTACHMENT_ID );
+
+		$this->assertTrue( $result['ok'], $result['detail'] );
+		$this->assertSame( $old, $this->meta[ HM_MEDIA_PII_CLEANER_QUARANTINE_META ] );
+		$this->assertSame( 'copy made earlier', FakeS3StreamWrapper::$objects[ 'private-bucket/quarantine/' . self::ATTACHMENT_ID . '/photo.jpg' ] );
+		$this->assertSame( [], $this->s3_calls( 'CopyObject' ) );
+	}
 }

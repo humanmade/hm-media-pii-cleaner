@@ -225,6 +225,18 @@ if ( ! function_exists( 'add_site_option' ) ) {
 	}
 }
 
+if ( ! function_exists( 'is_multisite' ) ) {
+	function is_multisite() : bool {
+		return ! empty( $GLOBALS['hm_test_multisite'] );
+	}
+}
+
+if ( ! function_exists( 'get_current_blog_id' ) ) {
+	function get_current_blog_id() : int {
+		return (int) ( $GLOBALS['hm_test_blog_id'] ?? 1 );
+	}
+}
+
 if ( ! function_exists( 'wp_upload_dir' ) ) {
 	function wp_upload_dir( ?string $time = null, bool $create_dir = true ) : array {
 		return [ 'basedir' => $GLOBALS['hm_test_upload_basedir'] ?? '/nonexistent-uploads' ];

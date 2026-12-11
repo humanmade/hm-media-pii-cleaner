@@ -84,7 +84,6 @@ class ReviewRegressionsTest extends TestCase {
 	public function test_metadata_write_filter_is_registered() : void {
 		$GLOBALS['hm_test_registered_hooks'] = [];
 		Functions\when( 'get_option' )->justReturn( false );
-		Functions\when( 'is_multisite' )->justReturn( false );
 		Images\bootstrap();
 		$this->assertContains(
 			[ 'filter', 'wp_update_attachment_metadata', 'HM\\MediaPiiCleaner\\Images\\filter_attachment_metadata', 999, 2 ],
