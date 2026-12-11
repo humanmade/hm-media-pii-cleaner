@@ -19,10 +19,10 @@ function bootstrap() {
 }
 
 /**
- * Do not expose the URL of a flagged or failed attachment, unless the site has
- * turned quarantine off. An attachment flagged while quarantine was disabled
- * keeps its files in place, so hiding its URL would only break pages that
- * still link to a public file. It stays listed for review.
+ * Do not expose the URL of a flagged or failed attachment, unless quarantine is
+ * off. An attachment flagged while quarantine was disabled keeps its files in
+ * place, so hiding its URL would only break pages that still link to a public
+ * file. It stays listed for review.
  *
  * With quarantine on, the URL is hidden whether or not the move has been
  * recorded yet, so a deferred or failed quarantine never exposes the file.

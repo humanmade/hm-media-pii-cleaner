@@ -26,8 +26,8 @@ function bootstrap() {}
  * path only if verification passes.
  *
  * Encrypted and signed files are never rewritten. On failure the attachment
- * is flagged and its public files are quarantined by Status\set_status(),
- * preventing the original URL from remaining live.
+ * is flagged and, when quarantine is on, its public files are quarantined by
+ * Status\set_status(), preventing the original URL from remaining live.
  *
  * @param int        $attachment_id Attachment post ID.
  * @param bool       $dry_run       If true, compute and return the outcome without
