@@ -27,6 +27,7 @@ namespace HM\MediaPiiCleaner\Ooxml;
 
 use HM\MediaPiiCleaner\Fields;
 use HM\MediaPiiCleaner\Limits;
+use HM\MediaPiiCleaner\Storage;
 
 const CORE_PROPERTIES_ENTRY   = 'docProps/core.xml';
 const APP_PROPERTIES_ENTRY    = 'docProps/app.xml';
@@ -65,13 +66,15 @@ function strip_ooxml_metadata( string $data ) : array {
 		throw new \RuntimeException( 'Not a ZIP/OOXML package (bad local file header signature).' );
 	}
 
-	$tmp_path = wp_tempnam( 'hm-media-pii-cleaner-ooxml' );
+	$tmp_path = wp_tempnam( HM_MEDIA_PII_CLEANER_TEMP_PREFIX . 'ooxml', Storage\temp_dir() );
 	if ( ! is_string( $tmp_path ) || '' === $tmp_path ) {
 		throw new \RuntimeException( 'Unable to allocate a temporary package file.' );
 	}
 
 	$zip = null;
 	try {
+		chmod( $tmp_path, 0600 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- the file holds the unsanitized document.
+
 		$written = file_put_contents( $tmp_path, $data, LOCK_EX ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
 		if ( strlen( $data ) !== $written ) {
 			throw new \RuntimeException( 'Unable to write a complete temporary copy of the package.' );
@@ -116,10 +119,15 @@ function strip_ooxml_metadata( string $data ) : array {
 
 		$result = Limits\read_file( $tmp_path, HM_MEDIA_PII_CLEANER_OOXML_MIMES[0] );
 	} finally {
-		if ( $zip instanceof \ZipArchive ) {
-			$zip->close();
+		try {
+			if ( $zip instanceof \ZipArchive ) {
+				$zip->close();
+			}
+		} catch ( \ValueError $error ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- an archive that failed to open has nothing to close.
+			unset( $error );
+		} finally {
+			wp_delete_file( $tmp_path );
 		}
-		wp_delete_file( $tmp_path );
 	}
 
 	return [

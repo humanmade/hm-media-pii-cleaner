@@ -230,6 +230,41 @@ class S3_Uploads_Handler extends Handler {
 	}
 
 	/**
+	 * Download an object to a local file through the S3 client.
+	 *
+	 * The SDK writes the body straight to the file, so nothing is held in memory or in a temporary stream.
+	 *
+	 * @param string $path `s3://bucket/key` URL.
+	 * @param string $file Local file to write, which is replaced.
+	 * @return bool Whether the request succeeded.
+	 */
+	public function download_to( string $path, string $file ) : bool {
+		$location = $this->has_client() ? self::parse_path( $path ) : null;
+
+		if ( null === $location ) {
+			return false;
+		}
+
+		try {
+			$body = self::client()->getObject(
+				[
+					'Bucket' => $location[0],
+					'Key'    => $location[1],
+					'SaveAs' => $file,
+				]
+			)['Body'] ?? null;
+
+			if ( $body instanceof \Psr\Http\Message\StreamInterface ) {
+				$body->close();
+			}
+
+			return true;
+		} catch ( \Throwable $error ) {
+			return false;
+		}
+	}
+
+	/**
 	 * Write a stream to an object with one PUT request that is never public.
 	 *
 	 * Exactly `$expected_size` bytes are read from the stream while their SHA-256

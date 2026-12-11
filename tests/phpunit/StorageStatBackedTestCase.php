@@ -35,14 +35,14 @@ abstract class StorageStatBackedTestCase extends StorageBackendTestCase {
 		$this->assertSame( 'present', Storage\state( $path ) );
 	}
 
-	public function test_a_sanitizer_flags_an_unreadable_main_file() : void {
+	public function test_a_sanitizer_does_not_pass_an_unreadable_main_file() : void {
 		[ $main ] = $this->seed_attachment();
 
 		if ( ! $this->make_unreadable( $main ) ) {
 			$this->markTestSkipped( 'File permissions are not enforced for root.' );
 		}
 
-		set_error_handler( static fn() : bool => true ); // The PDF parser warns when it can't open the file.
+		set_error_handler( static fn() : bool => true ); // Opening the file for the local copy warns when it can't be read.
 
 		try {
 			$outcome = Pdf\sanitize_attachment( $this->attachment_id, true );
@@ -50,7 +50,13 @@ abstract class StorageStatBackedTestCase extends StorageBackendTestCase {
 			restore_error_handler();
 		}
 
-		$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $outcome['status'] );
+		// A local file is read where it is and flagged as unreadable. Any other file can't be copied, so it fails, which hides it like a flag and is retried.
+		if ( Storage\is_local_path( $main ) ) {
+			$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FLAGGED, $outcome['status'] );
+		} else {
+			$this->assertSame( HM_MEDIA_PII_CLEANER_STATUS_FAILED, $outcome['status'] );
+			$this->assertSame( 'The PDF could not be downloaded for checking.', $outcome['reason'] );
+		}
 		$this->assertFalse( $outcome['ok'] );
 	}
 

@@ -35,6 +35,18 @@ define( 'HM_MEDIA_PII_CLEANER_UNSUPPORTED_S3_DETAIL', 's3:// storage is not supp
 // Name prefix of the default quarantine directory inside the system temporary directory. A random per-install suffix follows it.
 define( 'HM_MEDIA_PII_CLEANER_QUARANTINE_DIRNAME', 'hm-media-pii-cleaner-quarantine' );
 
+// Name prefix of every temporary file the plugin makes. They go in get_temp_dir(), or in sys_get_temp_dir() when that is inside a served directory.
+define( 'HM_MEDIA_PII_CLEANER_TEMP_PREFIX', 'hm-media-pii-cleaner-tmp-' );
+
+// Seconds after which a temporary file of the plugin that is still there is swept away.
+define( 'HM_MEDIA_PII_CLEANER_TEMP_MAX_AGE', 3600 );
+
+// Free bytes a temporary directory needs on top of a remote PDF's size before the PDF is checked.
+define( 'HM_MEDIA_PII_CLEANER_TEMP_HEADROOM_BYTES', 16 * 1024 * 1024 );
+
+// Size above which a cleaned PDF that is read back for verification spills from memory to PHP's system temporary directory.
+define( 'HM_MEDIA_PII_CLEANER_PDF_MEMORY_COPY_BYTES', 8 * 1024 * 1024 );
+
 // Network option that holds the random suffix of the default quarantine directory's name.
 define( 'HM_MEDIA_PII_CLEANER_QUARANTINE_SUFFIX_OPTION', 'hm_media_pii_cleaner_quarantine_suffix' );
 

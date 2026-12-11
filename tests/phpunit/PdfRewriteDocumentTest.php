@@ -295,6 +295,44 @@ class PdfRewriteDocumentTest extends PdfRewriteTestCase {
 		Document::open( sys_get_temp_dir() . '/hmpc-rewrite-does-not-exist.pdf' );
 	}
 
+	public function test_close_releases_the_file_and_can_be_repeated() : void {
+		$document = $this->open_bytes( $this->classic_pdf( $this->page_objects() ) );
+
+		$document->close();
+		$document->close();
+
+		$this->expectException( Exception::class );
+		$document->get( 1 );
+	}
+
+	public function test_bytes_that_cannot_be_written_to_the_temporary_stream_are_a_temp_space_error() : void {
+		\Patchwork\redefine( 'fwrite', fn() => 0 );
+
+		try {
+			Document::from_string( $this->classic_pdf( $this->page_objects() ) );
+			$this->fail( 'The short write was ignored.' );
+		} catch ( Exception $e ) {
+			$this->assertSame( Exception::TEMP_SPACE, $e->get_reason() );
+		}
+	}
+
+	public function test_wraps_an_error_that_is_not_an_exception_as_a_parser_error() : void {
+		$error   = new \InvalidArgumentException( 'Read failed.' );
+		$wrapped = Exception::wrap( $error );
+
+		$this->assertSame( Exception::PARSER_ERROR, $wrapped->get_reason() );
+		$this->assertSame( 'parser_error', $wrapped->get_reason() );
+		$this->assertStringContainsString( \InvalidArgumentException::class, $wrapped->getMessage() );
+		$this->assertStringContainsString( 'Read failed.', $wrapped->getMessage() );
+		$this->assertSame( $error, $wrapped->getPrevious() );
+	}
+
+	public function test_an_exception_passes_through_wrap_unchanged() : void {
+		$exception = new Exception( Exception::BAD_OBJECT, 'Bad.' );
+
+		$this->assertSame( $exception, Exception::wrap( $exception ) );
+	}
+
 	/**
 	 * @return array<string, array{0: string}>
 	 */

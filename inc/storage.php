@@ -17,6 +17,8 @@
 
 namespace HM\MediaPiiCleaner\Storage;
 
+use HM\MediaPiiCleaner\Files;
+
 /**
  * Is this path on the local filesystem rather than a remote stream wrapper
  * such as `s3://`?
@@ -160,6 +162,256 @@ function state( string $path ) : string {
  */
 function size( string $path ) : ?int {
 	return handler_for( $path )->size( $path );
+}
+
+/**
+ * Get the directory the plugin keeps its temporary files in.
+ *
+ * That is `get_temp_dir()`, unless it is inside a served directory, and then PHP's system temporary directory.
+ *
+ * @return string Directory path, with a trailing slash.
+ */
+function temp_dir() : string {
+	$directory = get_temp_dir();
+
+	return trailingslashit( Files\is_in_served_directory( $directory ) ? sys_get_temp_dir() : $directory );
+}
+
+/**
+ * Get a local file to read a file from.
+ *
+ * A local path is returned as it is. Any other file is copied to a new file in
+ * `temp_dir()`, named with `HM_MEDIA_PII_CLEANER_TEMP_PREFIX`, with mode 0600,
+ * once that directory has room for it plus `HM_MEDIA_PII_CLEANER_TEMP_HEADROOM_BYTES`.
+ * PHP spills the output of a file over 8 MiB to its system temporary
+ * directory while it is checked, so that directory needs the same room for the
+ * file's size. A copy that fails or has the wrong size is deleted. The caller
+ * deletes a copy it is given, which is marked `temporary`, and a copy that is
+ * still there when PHP shuts down is deleted then.
+ *
+ * @param string $path File path or stream URL.
+ * @return array{path: string, temporary: bool, reason: string, needed: int, free: int} The local path, or an empty path with a `reason` of
+ *                                                                                      `temp_space`, with the bytes `needed` and `free` in the directory that is short, or `download`.
+ */
+function local_copy( string $path ) : array {
+	$result = [
+		'path'      => '',
+		'temporary' => false,
+		'reason'    => '',
+		'needed'    => 0,
+		'free'      => 0,
+	];
+
+	if ( is_local_path( $path ) ) {
+		return [ 'path' => $path ] + $result;
+	}
+
+	$size = size( $path );
+
+	if ( null === $size ) {
+		return [ 'reason' => 'download' ] + $result;
+	}
+
+	$directory = temp_dir();
+	$needed    = $size + HM_MEDIA_PII_CLEANER_TEMP_HEADROOM_BYTES;
+	$checks    = [ $directory => $needed ];
+
+	if ( $size > HM_MEDIA_PII_CLEANER_PDF_MEMORY_COPY_BYTES ) {
+		$checks[ sys_get_temp_dir() ] = $needed;
+	}
+
+	foreach ( [ $directory, sys_get_temp_dir() ] as $checked ) {
+		$free = isset( $checks[ $checked ] ) ? @disk_free_space( $checked ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- an unknown amount of free space is not a reason to refuse.
+
+		if ( false !== $free && $free < $checks[ $checked ] ) {
+			return [
+				'reason' => 'temp_space',
+				'needed' => $checks[ $checked ],
+				'free'   => (int) $free,
+			] + $result;
+		}
+	}
+
+	$file = @tempnam( $directory, HM_MEDIA_PII_CLEANER_TEMP_PREFIX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a file made in another directory is refused below.
+
+	if ( false === $file ) {
+		return [ 'reason' => 'download' ] + $result;
+	}
+
+	delete_at_shutdown( $file );
+
+	try {
+		if ( realpath( dirname( $file ) ) === realpath( $directory ) && download_to_file( $path, $file ) ) {
+			clearstatcache( true, $file );
+
+			if ( filesize( $file ) === $size ) {
+				$result['path']      = $file;
+				$result['temporary'] = true;
+
+				return $result;
+			}
+		}
+	} finally {
+		if ( '' === $result['path'] ) {
+			delete_temp_file( $file );
+		}
+	}
+
+	return [ 'reason' => 'download' ] + $result;
+}
+
+/**
+ * Access the per-request list of temporary files that are deleted when PHP shuts down if they are still there.
+ *
+ * @return true[] Reference to the list, keyed by file path.
+ */
+function &temp_files_to_delete() : array {
+	static $files = [];
+
+	return $files;
+}
+
+/**
+ * Delete a file when PHP shuts down, if it is still there.
+ *
+ * @param string $file File path.
+ */
+function delete_at_shutdown( string $file ) : void {
+	static $registered = false;
+
+	if ( ! $registered ) {
+		$registered = true;
+		register_shutdown_function(
+			static function () : void {
+				foreach ( array_keys( temp_files_to_delete() ) as $remaining ) {
+					if ( is_file( $remaining ) ) {
+						wp_delete_file( $remaining );
+					}
+				}
+			}
+		);
+	}
+
+	$files          = &temp_files_to_delete();
+	$files[ $file ] = true;
+}
+
+/**
+ * Delete a temporary file and stop watching for it at shutdown.
+ *
+ * @param string $file File path.
+ */
+function delete_temp_file( string $file ) : void {
+	wp_delete_file( $file );
+
+	$files = &temp_files_to_delete();
+	unset( $files[ $file ] );
+}
+
+/**
+ * Delete a copy that `local_copy()` made. A local path that was returned as it is stays.
+ *
+ * @param array $copy Result of `local_copy()`.
+ */
+function release_local_copy( array $copy ) : void {
+	if ( $copy['temporary'] ?? false ) {
+		delete_temp_file( $copy['path'] );
+	}
+}
+
+/**
+ * Write a file's contents to a local file.
+ *
+ * An S3 Uploads object is downloaded through its S3 client straight to the
+ * file. Any other file is streamed from its handler's `open_read()`.
+ *
+ * @param string $path File path or stream URL.
+ * @param string $file Local file to write.
+ * @return bool Whether the contents were written.
+ */
+function download_to_file( string $path, string $file ) : bool {
+	$handler = handler_for( $path );
+
+	if ( $handler instanceof S3_Uploads_Handler ) {
+		return $handler->download_to( $path, $file );
+	}
+
+	$source = $handler->open_read( $path );
+
+	if ( null === $source ) {
+		return false;
+	}
+
+	$destination = @fopen( $file, 'wb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- a file that can't be opened is reported as false.
+
+	if ( false === $destination ) {
+		fclose( $source ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+
+		return false;
+	}
+
+	try {
+		return false !== stream_copy_to_stream( $source, $destination );
+	} finally {
+		fclose( $source ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		fclose( $destination ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+	}
+}
+
+/**
+ * Delete the plugin's own temporary files that were left behind.
+ *
+ * `get_temp_dir()` and PHP's system temporary directory are both searched.
+ * Only regular files are deleted: not links or directories, and nothing whose
+ * name doesn't start with `HM_MEDIA_PII_CLEANER_TEMP_PREFIX`. A file must belong to
+ * the user this process runs as, and be older than `HM_MEDIA_PII_CLEANER_TEMP_MAX_AGE`.
+ * Nothing is deleted when PHP can't tell which user that is.
+ *
+ * @return int Number of files deleted.
+ */
+function sweep_temp_files() : int {
+	if ( ! function_exists( 'posix_geteuid' ) ) {
+		return 0;
+	}
+
+	$user    = posix_geteuid();
+	$oldest  = time() - HM_MEDIA_PII_CLEANER_TEMP_MAX_AGE;
+	$deleted = 0;
+	$seen    = [];
+
+	foreach ( [ get_temp_dir(), sys_get_temp_dir() ] as $temp_dir ) {
+		$directory = rtrim( $temp_dir, '/' );
+		$real      = is_dir( $directory ) ? realpath( $directory ) : false;
+
+		if ( false === $real || isset( $seen[ $real ] ) ) {
+			continue;
+		}
+
+		$seen[ $real ] = true;
+		$entries       = scandir( $directory );
+
+		foreach ( false === $entries ? [] : $entries as $name ) {
+			if ( ! str_starts_with( $name, HM_MEDIA_PII_CLEANER_TEMP_PREFIX ) ) {
+				continue;
+			}
+
+			$file = $directory . '/' . $name;
+			clearstatcache( true, $file );
+
+			if ( is_link( $file ) || ! is_file( $file ) || fileowner( $file ) !== $user || filemtime( $file ) > $oldest ) {
+				continue;
+			}
+
+			wp_delete_file( $file );
+			clearstatcache( true, $file );
+
+			if ( ! file_exists( $file ) ) {
+				++$deleted;
+			}
+		}
+	}
+
+	return $deleted;
 }
 
 /**

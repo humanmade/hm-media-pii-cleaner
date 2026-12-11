@@ -66,6 +66,28 @@ class MemoryLimitRaiseTest extends TestCase {
 		$this->assertSame( [ 'hm_media_pii_cleaner' ], $GLOBALS['hm_test_raised_memory'] );
 	}
 
+	#[DataProvider( 'commands' )]
+	public function test_each_cli_command_sweeps_its_old_temp_files_once_even_in_a_dry_run( string $method ) : void {
+		$directory                   = sys_get_temp_dir() . '/hmpc-sweep-' . bin2hex( random_bytes( 6 ) );
+		$GLOBALS['hm_test_temp_dir'] = $directory;
+		mkdir( $directory, 0700, true );
+		$stale = $directory . '/' . HM_MEDIA_PII_CLEANER_TEMP_PREFIX . 'stale';
+		file_put_contents( $stale, 'bytes' );
+		touch( $stale, time() - 7200 );
+		$cli = \Mockery::mock( 'alias:WP_CLI' );
+		$cli->shouldReceive( 'log', 'warning', 'success' )->zeroOrMoreTimes();
+
+		try {
+			( new Cli\Command() )->$method( [], [ 'all' => true, 'dry-run' => true ] );
+
+			$this->assertFileDoesNotExist( $stale );
+		} finally {
+			unset( $GLOBALS['hm_test_temp_dir'] );
+			@unlink( $stale );
+			@rmdir( $directory );
+		}
+	}
+
 	public static function commands() : array {
 		return [
 			'sanitize-all'    => [ 'sanitize_all' ],

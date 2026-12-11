@@ -165,14 +165,30 @@ if ( ! function_exists( 'wp_is_stream' ) ) {
 }
 
 if ( ! function_exists( 'wp_tempnam' ) ) {
-	function wp_tempnam( string $filename = '' ) : string {
-		return tempnam( sys_get_temp_dir(), 'wp-test-' );
+	/**
+	 * Like core, the file name is joined straight onto the directory, which needs its trailing slash.
+	 */
+	function wp_tempnam( string $filename = '', string $dir = '' ) : string {
+		$GLOBALS['hm_test_tempnam_names'][] = $filename;
+
+		$dir  = '' === $dir ? get_temp_dir() : $dir;
+		$path = $dir . ( '' === $filename ? 'wp-test-' : basename( $filename ) ) . '-' . bin2hex( random_bytes( 4 ) ) . '.tmp';
+		touch( $path );
+		$GLOBALS['hm_test_tempnam_paths'][] = $path;
+
+		return $path;
 	}
 }
 
 if ( ! function_exists( 'get_temp_dir' ) ) {
 	function get_temp_dir() : string {
 		return rtrim( $GLOBALS['hm_test_temp_dir'] ?? sys_get_temp_dir(), '/' ) . '/';
+	}
+}
+
+if ( ! function_exists( 'size_format' ) ) {
+	function size_format( int|string $bytes, int $decimals = 0 ) : string|false {
+		return number_format( (float) $bytes / 1048576, 1 ) . ' MB';
 	}
 }
 

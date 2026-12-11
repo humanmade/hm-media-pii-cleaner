@@ -11,7 +11,8 @@ namespace HM\MediaPiiCleaner\Pdf\Rewrite;
  * Thrown for any PDF the reader or writer can't handle safely.
  *
  * It extends RuntimeException so existing callers that catch that class see it.
- * Messages are fixed text and never quote the file, so they are safe to store.
+ * Messages are fixed text, except that one wrapping another error repeats its
+ * class and message, which can quote the file. Only get_reason() is stored.
  */
 class Exception extends \RuntimeException {
 
@@ -29,6 +30,8 @@ class Exception extends \RuntimeException {
 	public const ENCRYPTED       = 'encrypted';
 	public const NO_ROOT         = 'no_root';
 	public const STRUCTURAL_LEAK = 'structural_leak';
+	public const PARSER_ERROR    = 'parser_error';
+	public const TEMP_SPACE      = 'temp_space';
 
 	/**
 	 * Machine-readable cause, one of the class constants.
@@ -60,7 +63,8 @@ class Exception extends \RuntimeException {
 	 * Turn any error from the PDF parser into this exception.
 	 *
 	 * An Exception passes through unchanged. Anything else, such as an FPDI
-	 * parser error or an out-of-range buffer offset, becomes BAD_OBJECT.
+	 * parser error, an out-of-range buffer offset or a failed read, becomes
+	 * PARSER_ERROR, and its message names the original class and message.
 	 *
 	 * @param \Throwable $error Error to convert.
 	 * @return self
@@ -70,6 +74,6 @@ class Exception extends \RuntimeException {
 			return $error;
 		}
 
-		return new self( self::BAD_OBJECT, 'PDF data could not be parsed (' . get_class( $error ) . ').', $error );
+		return new self( self::PARSER_ERROR, 'PDF data could not be parsed (' . get_class( $error ) . ': ' . $error->getMessage() . ').', $error );
 	}
 }
