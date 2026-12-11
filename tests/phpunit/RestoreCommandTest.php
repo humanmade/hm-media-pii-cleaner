@@ -34,7 +34,6 @@ class RestoreCommandTest extends RestoreTestCase {
 
 		Functions\when( '_prime_post_caches' )->justReturn( null );
 		Functions\when( 'clean_attachment_cache' )->justReturn( null );
-		Functions\when( 'get_post_stati' )->justReturn( [ 'publish' => 'publish', 'inherit' => 'inherit', 'trash' => 'trash', 'archived' => 'archived' ] );
 		Functions\when( 'get_post' )->alias(
 			fn( $id ) => isset( $this->wpdb->rows[ $id ] ) ? new \WP_Post( $this->wpdb->rows[ $id ] + [ 'post_type' => 'attachment' ] ) : null
 		);
@@ -74,8 +73,7 @@ class RestoreCommandTest extends RestoreTestCase {
 		( new Cli\Command() )->restore( [], [ 'all' => true ] );
 
 		$sql = $this->wpdb->sql[0];
-		$this->assertStringContainsString( "post_status IN ( 'publish', 'inherit', 'trash', 'archived' )", $sql );
-		$this->assertStringNotContainsString( "'any'", $sql );
+		$this->assertStringNotContainsString( 'post_status', $sql );
 		$this->assertStringContainsString( "meta_key = '_hm_media_pii_cleaner_quarantine'", $sql );
 		foreach ( [ 1, 2, 3, 4 ] as $id ) {
 			$this->assertContains( sprintf( '#%d: nothing_to_copy — No public files existed. The records would be backed up and cleared.', $id ), $this->lines );
@@ -83,6 +81,53 @@ class RestoreCommandTest extends RestoreTestCase {
 		$this->assertNotContains( '#5: nothing_to_copy — No public files existed. The records would be backed up and cleared.', $this->lines );
 		$this->assertContains( 'Dry run, nothing changed. Use --apply to make the changes: 4 nothing_to_copy.', $this->lines );
 		$this->assertArrayHasKey( HM_MEDIA_PII_CLEANER_QUARANTINE_META, $this->meta[2] );
+	}
+
+	public function test_an_all_run_restores_an_attachment_whose_status_is_not_registered() : void {
+		$this->row( 1, 'publish', [ HM_MEDIA_PII_CLEANER_QUARANTINE_META => 'none' ] );
+		$this->row( 2, 'unregistered-status', [ HM_MEDIA_PII_CLEANER_QUARANTINE_META => 'none' ] );
+
+		( new Cli\Command() )->restore( [], [ 'all' => true ] );
+
+		$this->assertContains( '#2: nothing_to_copy — No public files existed. The records would be backed up and cleared.', $this->lines );
+		$this->assertContains( 'Dry run, nothing changed. Use --apply to make the changes: 2 nothing_to_copy.', $this->lines );
+	}
+
+	public function test_post_status_limits_an_all_run_to_a_status_that_is_not_registered() : void {
+		$this->row( 1, 'publish', [ HM_MEDIA_PII_CLEANER_QUARANTINE_META => 'none' ] );
+		$this->row( 2, 'unregistered-status', [ HM_MEDIA_PII_CLEANER_QUARANTINE_META => 'none' ] );
+		$this->row( 3, 'trash', [ HM_MEDIA_PII_CLEANER_QUARANTINE_META => 'none' ] );
+
+		( new Cli\Command() )->restore( [], [ 'all' => true, 'post_status' => 'Unregistered-Status' ] );
+
+		$this->assertStringContainsString( "post_status IN ( 'unregistered-status' )", $this->wpdb->sql[0] );
+		$this->assertContains( 'Dry run, nothing changed. Use --apply to make the changes: 1 nothing_to_copy.', $this->lines );
+		$this->assertContains( '#2: nothing_to_copy — No public files existed. The records would be backed up and cleared.', $this->lines );
+	}
+
+	public function test_post_status_any_walks_every_status() : void {
+		$this->row( 1, 'publish', [ HM_MEDIA_PII_CLEANER_QUARANTINE_META => 'none' ] );
+		$this->row( 2, 'unregistered-status', [ HM_MEDIA_PII_CLEANER_QUARANTINE_META => 'none' ] );
+
+		( new Cli\Command() )->restore( [], [ 'all' => true, 'post_status' => 'any' ] );
+
+		$this->assertStringNotContainsString( 'post_status', $this->wpdb->sql[0] );
+		$this->assertContains( 'Dry run, nothing changed. Use --apply to make the changes: 2 nothing_to_copy.', $this->lines );
+	}
+
+	public function test_a_post_status_without_names_is_refused() : void {
+		$this->expectExceptionMessage( '--post_status must list one or more post statuses' );
+
+		( new Cli\Command() )->restore( [], [ 'all' => true, 'post_status' => ',' ] );
+	}
+
+	public function test_explicit_ids_ignore_post_status_and_reach_an_attachment_whose_status_is_not_registered() : void {
+		$this->row( 2, 'unregistered-status', [ HM_MEDIA_PII_CLEANER_QUARANTINE_META => 'none' ] );
+
+		( new Cli\Command() )->restore( [ '2' ], [ 'post_status' => 'publish' ] );
+
+		$this->assertSame( [], $this->wpdb->sql );
+		$this->assertContains( '#2: nothing_to_copy — No public files existed. The records would be backed up and cleared.', $this->lines );
 	}
 
 	public function test_batches_advance_by_id() : void {
@@ -150,6 +195,33 @@ class RestoreCommandTest extends RestoreTestCase {
 		$this->assertStringContainsString( "meta_key = '_hm_media_pii_cleaner_restore_backup'", $this->wpdb->sql[0] );
 		$this->assertContains( '#1: nothing_to_delete — The backup names no quarantine directory.', $this->lines );
 		$this->assertContains( 'Dry run, nothing changed. Use --apply to make the changes: 1 nothing_to_delete.', $this->lines );
+	}
+
+	public function test_delete_quarantine_copies_walks_an_unregistered_status_and_post_status_narrows_it() : void {
+		$backup = '{"quarantine":"none","status":"flagged"}';
+		$this->row( 1, 'publish', [ HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META => $backup ] );
+		$this->row( 2, 'unregistered-status', [ HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META => $backup ] );
+
+		( new Cli\Command() )->delete_quarantine_copies( [], [ 'all' => true ] );
+
+		$this->assertStringNotContainsString( 'post_status', $this->wpdb->sql[0] );
+		$this->assertContains( 'Dry run, nothing changed. Use --apply to make the changes: 2 nothing_to_delete.', $this->lines );
+
+		$this->lines = [];
+
+		( new Cli\Command() )->delete_quarantine_copies( [], [ 'all' => true, 'post_status' => 'unregistered-status' ] );
+
+		$this->assertStringContainsString( "post_status IN ( 'unregistered-status' )", $this->wpdb->sql[1] );
+		$this->assertContains( 'Dry run, nothing changed. Use --apply to make the changes: 1 nothing_to_delete.', $this->lines );
+	}
+
+	public function test_delete_quarantine_copies_with_an_id_ignores_post_status() : void {
+		$this->row( 2, 'unregistered-status', [ HM_MEDIA_PII_CLEANER_RESTORE_BACKUP_META => '{"quarantine":"none","status":"flagged"}' ] );
+
+		( new Cli\Command() )->delete_quarantine_copies( [ '2' ], [ 'post_status' => 'publish' ] );
+
+		$this->assertSame( [], $this->wpdb->sql );
+		$this->assertContains( '#2: nothing_to_delete — The backup names no quarantine directory.', $this->lines );
 	}
 
 	/**

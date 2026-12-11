@@ -20,6 +20,30 @@ function bootstrap() {
 }
 
 /**
+ * Read the --post_status=<csv> flag into a list of post status names.
+ *
+ * Names are only sanitized, so a status that is not registered in this request is accepted. Leaving the flag out,
+ * or passing exactly `any`, gives an empty list, which means no status filter.
+ *
+ * @param array $assoc_args Flags.
+ * @return string[]
+ */
+function post_statuses_from_args( array $assoc_args ) : array {
+	if ( ! isset( $assoc_args['post_status'] ) || 'any' === $assoc_args['post_status'] ) {
+		return [];
+	}
+
+	$statuses = is_string( $assoc_args['post_status'] )
+		? array_values( array_filter( array_map( 'sanitize_key', explode( ',', $assoc_args['post_status'] ) ) ) )
+		: [];
+	if ( [] === $statuses ) {
+		\WP_CLI::error( '--post_status must list one or more post statuses, such as publish,draft.' );
+	}
+
+	return $statuses;
+}
+
+/**
  * Walk attachments in bounded batches, advancing by ID rather than offset so
  * concurrent deletions cannot shift unprocessed attachments into earlier pages.
  * Every post status is included, trash too, unless --post_status limits it
@@ -89,15 +113,7 @@ function walk_attachments( array $args, array $assoc_args, $mime_types, callable
 		return;
 	}
 
-	$statuses = [];
-	if ( isset( $assoc_args['post_status'] ) && 'any' !== $assoc_args['post_status'] ) {
-		$statuses = is_string( $assoc_args['post_status'] )
-			? array_values( array_filter( array_map( 'sanitize_key', explode( ',', $assoc_args['post_status'] ) ) ) )
-			: [];
-		if ( [] === $statuses ) {
-			\WP_CLI::error( '--post_status must list one or more post statuses, such as publish,draft.' );
-		}
-	}
+	$statuses = post_statuses_from_args( $assoc_args );
 
 	$sql = sprintf(
 		"SELECT ID FROM {$wpdb->posts} WHERE post_type = 'attachment' AND post_mime_type IN ( %s ) AND ID > %%d",
@@ -160,11 +176,12 @@ function flag_is_on( array $assoc_args, string $name ) : bool {
 /**
  * Walk the attachments that have a post meta record, in bounded batches that advance by ID.
  *
- * Every registered post status is included, trash too. Explicit IDs are passed to the callback
- * whether or not they have the record.
+ * Every post status is included, trash too, registered or not, unless --post_status limits it (a value of
+ * exactly `any` is the same as leaving it out). Explicit IDs are passed to the callback whether or not they
+ * have the record, and whatever their post status.
  *
  * @param array        $args       Positional args (specific IDs).
- * @param array        $assoc_args Flags (--all).
+ * @param array        $assoc_args Flags (--all, --post_status=<csv>).
  * @param string       $meta_key   Meta key whose attachments are walked.
  * @param callable     $callback   Called with each attachment's WP_Post.
  * @param Results|null $results    Optional tally for invalid explicit IDs.
@@ -212,16 +229,13 @@ function walk_attachments_with_meta( array $args, array $assoc_args, string $met
 		\WP_CLI::error( 'Specify one or more attachment IDs, or pass --all.' );
 	}
 
-	$statuses = array_keys( get_post_stati() );
+	$statuses = post_statuses_from_args( $assoc_args );
 
-	if ( [] === $statuses ) {
-		return;
+	$sql = "SELECT DISTINCT p.ID FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID WHERE p.post_type = 'attachment' AND m.meta_key = %s AND m.meta_value <> ''";
+	if ( [] !== $statuses ) {
+		$sql .= sprintf( ' AND p.post_status IN ( %s )', implode( ', ', array_fill( 0, count( $statuses ), '%s' ) ) );
 	}
-
-	$sql = sprintf(
-		"SELECT DISTINCT p.ID FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID WHERE p.post_type = 'attachment' AND m.meta_key = %%s AND m.meta_value <> '' AND p.post_status IN ( %s ) AND p.ID > %%d ORDER BY p.ID ASC LIMIT %%d",
-		implode( ', ', array_fill( 0, count( $statuses ), '%s' ) )
-	);
+	$sql .= ' AND p.ID > %d ORDER BY p.ID ASC LIMIT %d';
 
 	$after_id = 0;
 

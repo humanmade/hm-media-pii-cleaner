@@ -11,8 +11,8 @@
  *   wp hm-media-pii-cleaner verify-images  [<id>...] [--all] [--force] [--post_status=<csv>] [--dry-run] [--report=<path>]
  *   wp hm-media-pii-cleaner set-status <id> <status> [--detail=<text>]
  *   wp hm-media-pii-cleaner status-report [--format=<all|pdf|image|video|ooxml>] [--output=<path>]
- *   wp hm-media-pii-cleaner restore [<id>...] [--all] [--apply] [--force] [--acl=<acl>] [--report=<path>]
- *   wp hm-media-pii-cleaner delete-quarantine-copies [<id>...] [--all] [--apply] [--report=<path>]
+ *   wp hm-media-pii-cleaner restore [<id>...] [--all] [--post_status=<csv>] [--apply] [--force] [--acl=<acl>] [--report=<path>]
+ *   wp hm-media-pii-cleaner delete-quarantine-copies [<id>...] [--all] [--post_status=<csv>] [--apply] [--report=<path>]
  *
  * @package HM\MediaPiiCleaner
  */
@@ -480,6 +480,9 @@ class Command extends \WP_CLI_Command {
 	 * [--all]
 	 * : Process every attachment with a quarantine record, in every post status.
 	 *
+	 * [--post_status=<csv>]
+	 * : With --all, only process attachments with these post statuses, for example publish,draft, or any for every status. The names need not be registered. Explicit IDs ignore it. Default: every status, including trash.
+	 *
 	 * [--apply]
 	 * : Copy the files and clear the records. Without it, report what would happen.
 	 *
@@ -541,7 +544,10 @@ class Command extends \WP_CLI_Command {
 	 * : One or more specific attachment IDs.
 	 *
 	 * [--all]
-	 * : Process every attachment with a restore backup.
+	 * : Process every attachment with a restore backup, in every post status.
+	 *
+	 * [--post_status=<csv>]
+	 * : With --all, only process attachments with these post statuses, for example publish,draft, or any for every status. The names need not be registered. Explicit IDs ignore it. Default: every status, including trash.
 	 *
 	 * [--apply]
 	 * : Delete the copies. Without it, report what would happen.
