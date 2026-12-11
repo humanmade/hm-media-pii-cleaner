@@ -727,10 +727,21 @@ class StorageClientBackedTest extends TestCase {
 	}
 
 	/**
-	 * Queue the answers for a server-side copy: the source's size, the copy, and the destination's size.
+	 * Queue the answers for a server-side copy: the source's size, the copy, the destination's size, and the source and destination read back.
+	 *
+	 * @param int         $length      Size of the source and the copy.
+	 * @param string|null $copied_body Bytes the destination holds, when they differ from the source's.
 	 */
-	private function queue_server_side_copy( int $source_length = 12, int $copied_length = 12 ) : void {
-		$this->queue_s3( $this->s3_head( $source_length ), new Result( [] ), $this->s3_head( $copied_length ) );
+	private function queue_server_side_copy( int $length = 12, ?string $copied_body = null ) : void {
+		$source_body = str_repeat( 'a', $length );
+
+		$this->queue_s3(
+			$this->s3_head( $length ),
+			new Result( [] ),
+			$this->s3_head( strlen( $copied_body ?? $source_body ) ),
+			$this->s3_body( $source_body ),
+			$this->s3_body( $copied_body ?? $source_body )
+		);
 	}
 
 	public function test_a_private_copy_between_buckets_is_copied_on_the_server() : void {
@@ -738,7 +749,7 @@ class StorageClientBackedTest extends TestCase {
 
 		$this->assertTrue( Storage\copy_private( 's3://bucket/uploads/doc.pdf', 's3://private-bucket/quarantine/13/doc pdf.pdf' ) );
 
-		$this->assertSame( [ 'HeadObject', 'CopyObject', 'HeadObject' ], $this->s3_command_names(), 'The object is neither downloaded nor uploaded.' );
+		$this->assertSame( [ 'HeadObject', 'CopyObject', 'HeadObject', 'GetObject', 'GetObject' ], $this->s3_command_names(), 'The object is copied on the server, and the source and the copy are read back to compare their hashes.' );
 		$this->assertSame(
 			[
 				'Bucket'            => 'private-bucket',
@@ -758,7 +769,9 @@ class StorageClientBackedTest extends TestCase {
 			$this->s3_head( 12 ),
 			$this->s3_error( 'CopyObject', 'AccessControlListNotSupported', 400 ),
 			new Result( [] ),
-			$this->s3_head( 12 )
+			$this->s3_head( 12 ),
+			$this->s3_body( 'unsafe bytes' ),
+			$this->s3_body( 'unsafe bytes' )
 		);
 
 		$this->assertTrue( Storage\copy_private( 's3://bucket/uploads/doc.pdf', 's3://private-bucket/quarantine/13/doc.pdf' ) );
@@ -780,10 +793,69 @@ class StorageClientBackedTest extends TestCase {
 		$this->assertSame( [ 'HeadObject', 'CopyObject' ], $this->s3_command_names() );
 	}
 
-	public function test_a_server_side_copy_of_another_size_is_not_verified() : void {
-		$this->queue_server_side_copy( 12, 11 );
+	public function test_a_server_side_copy_of_another_size_is_not_verified_and_is_deleted() : void {
+		$this->queue_s3(
+			$this->s3_head( 12 ),
+			new Result( [] ),
+			$this->s3_head( 11 ),
+			new Result( [] ),
+			$this->s3_error( 'HeadObject', 'NotFound', 404 )
+		);
 
 		$this->assertFalse( Storage\copy_private( 's3://bucket/uploads/doc.pdf', 's3://private-bucket/quarantine/13/doc.pdf' ) );
+
+		$this->assertSame( [ 'HeadObject', 'CopyObject', 'HeadObject', 'DeleteObject', 'HeadObject' ], $this->s3_command_names() );
+		$this->assertSame( 'private-bucket', $this->s3_calls( 'DeleteObject' )[0]['Bucket'] );
+	}
+
+	public function test_a_server_side_copy_of_other_bytes_of_the_same_length_is_deleted() : void {
+		$this->queue_server_side_copy( 12, 'other bytes!' );
+		$this->queue_s3( new Result( [] ), $this->s3_error( 'HeadObject', 'NotFound', 404 ) );
+
+		$this->assertFalse( Storage\copy_private( 's3://bucket/uploads/doc.pdf', 's3://private-bucket/quarantine/13/doc.pdf' ) );
+
+		$this->assertSame( [ 'HeadObject', 'CopyObject', 'HeadObject', 'GetObject', 'GetObject', 'DeleteObject', 'HeadObject' ], $this->s3_command_names() );
+		$delete = $this->s3_calls( 'DeleteObject' );
+		$this->assertCount( 1, $delete );
+		$this->assertSame( [ 'private-bucket', 'quarantine/13/doc.pdf' ], [ $delete[0]['Bucket'], $delete[0]['Key'] ] );
+	}
+
+	public function test_a_server_side_copy_that_cannot_be_read_back_is_deleted() : void {
+		$this->queue_s3(
+			$this->s3_head( 12 ),
+			new Result( [] ),
+			$this->s3_head( 12 ),
+			$this->s3_body( 'unsafe bytes' ),
+			$this->s3_error( 'GetObject', 'InternalError', 500 ),
+			new Result( [] ),
+			$this->s3_error( 'HeadObject', 'NotFound', 404 )
+		);
+
+		$this->assertFalse( Storage\copy_private( 's3://bucket/uploads/doc.pdf', 's3://private-bucket/quarantine/13/doc.pdf' ) );
+
+		$this->assertSame( [ 'HeadObject', 'CopyObject', 'HeadObject', 'GetObject', 'GetObject', 'DeleteObject', 'HeadObject' ], $this->s3_command_names() );
+	}
+
+	public function test_every_read_for_verification_streams_the_body() : void {
+		$this->queue_s3( ...$this->s3_read_back( 'hello' ) );
+		$this->queue_s3( $this->s3_body( 'hello' ) );
+		$this->queue_server_side_copy( 5 );
+
+		$this->assertTrue( Storage\s3_object_matches( self::PATH, 5, hash( 'sha256', 'hello' ) ) );
+		$stream = Storage\handler_for( self::PATH )->open_read( self::PATH );
+		$this->assertIsResource( $stream );
+		fclose( $stream );
+		$this->assertTrue( Storage\copy_private( 's3://bucket/uploads/doc.pdf', 's3://private-bucket/quarantine/13/doc.pdf' ) );
+
+		$reads = 0;
+		foreach ( $this->s3_history as $entry ) {
+			if ( 'GetObject' === $entry['command']->getName() ) {
+				++$reads;
+				$this->assertTrue( $entry['command']['@http']['stream'] ?? false );
+			}
+		}
+
+		$this->assertSame( 4, $reads );
 	}
 
 	public function test_a_server_side_copy_is_not_sent_when_the_source_cannot_be_looked_up() : void {

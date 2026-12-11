@@ -120,8 +120,8 @@ class S3_Uploads_Handler extends Handler {
 
 	/**
 	 * Check that an object has the given size and SHA-256 hash, reading it back
-	 * through the S3 client. The size comes from a new `headObject` request, not
-	 * from the answers kept.
+	 * through the S3 client, with the body streamed from the connection. The size
+	 * comes from a new `headObject` request, not from the answers kept.
 	 *
 	 * @param string $path          `s3://bucket/key` URL.
 	 * @param int    $length        Expected size in bytes.
@@ -135,11 +135,6 @@ class S3_Uploads_Handler extends Handler {
 			return false;
 		}
 
-		$params = [
-			'Bucket' => $location[0],
-			'Key'    => $location[1],
-		];
-
 		try {
 			[ $state, $head ] = $this->head( $path, true );
 
@@ -147,22 +142,12 @@ class S3_Uploads_Handler extends Handler {
 				return false;
 			}
 
-			$client = self::client();
-			$body    = $client->getObject( $params )['Body'] ?? null;
-			$context = hash_init( 'sha256' );
-
-			if ( is_object( $body ) && method_exists( $body, 'read' ) && method_exists( $body, 'eof' ) ) {
-				while ( ! $body->eof() ) {
-					hash_update( $context, (string) $body->read( 1024 * 1024 ) );
-				}
-			} else {
-				hash_update( $context, (string) $body );
-			}
+			$hash = self::hash_object( $location[0], $location[1] );
 		} catch ( \Throwable $error ) {
 			return false;
 		}
 
-		return hash_equals( $expected_hash, hash_final( $context ) );
+		return hash_equals( $expected_hash, $hash );
 	}
 
 	/**
@@ -215,7 +200,8 @@ class S3_Uploads_Handler extends Handler {
 	/**
 	 * Open an object for reading through the S3 client.
 	 *
-	 * The body is never read through the stream wrapper.
+	 * The body is never read through the stream wrapper, and is read from the
+	 * connection as it arrives, without a temporary file.
 	 *
 	 * @param string $path `s3://bucket/key` URL.
 	 * @return resource|null A readable stream, or null when the object can't be fetched.
@@ -232,6 +218,7 @@ class S3_Uploads_Handler extends Handler {
 				[
 					'Bucket' => $location[0],
 					'Key'    => $location[1],
+					'@http'  => [ 'stream' => true ],
 				]
 			)['Body'] ?? null;
 
@@ -622,6 +609,41 @@ class S3_Uploads_Handler extends Handler {
 	}
 
 	/**
+	 * Get the SHA-256 hash of an object, reading its body from the connection as it arrives.
+	 *
+	 * @param string $bucket Bucket name.
+	 * @param string $key    Object key.
+	 * @return string Hexadecimal hash.
+	 * @throws \Throwable When the object can't be read.
+	 */
+	private static function hash_object( string $bucket, string $key ) : string {
+		$body    = self::client()->getObject(
+			[
+				'Bucket' => $bucket,
+				'Key'    => $key,
+				'@http'  => [ 'stream' => true ],
+			]
+		)['Body'] ?? null;
+		$context = hash_init( 'sha256' );
+
+		try {
+			if ( is_object( $body ) && method_exists( $body, 'read' ) && method_exists( $body, 'eof' ) ) {
+				while ( ! $body->eof() ) {
+					hash_update( $context, (string) $body->read( 1024 * 1024 ) );
+				}
+			} else {
+				hash_update( $context, (string) $body );
+			}
+		} finally {
+			if ( is_object( $body ) && method_exists( $body, 'close' ) ) {
+				$body->close();
+			}
+		}
+
+		return hash_final( $context );
+	}
+
+	/**
 	 * Replace or create an object with one PUT request.
 	 *
 	 * A fixed ACL is for a quarantined copy, so the ACL parameters of the request
@@ -745,7 +767,8 @@ class S3_Uploads_Handler extends Handler {
 	 * the `hm_media_pii_cleaner_s3_acl_params` filter says otherwise. If the bucket
 	 * rejects the ACL parameter because it has ACLs disabled, the copy is sent once
 	 * more without it. The copy counts only when the destination's `ContentLength`
-	 * is the source's, taken before the copy.
+	 * is the source's, taken before the copy, and the SHA-256 hash of its bytes is
+	 * the source's, both read through the client. Any other destination is deleted.
 	 *
 	 * @param string $source      Source `s3://bucket/key` URL.
 	 * @param string $destination Destination `s3://bucket/key` URL.
@@ -804,6 +827,18 @@ class S3_Uploads_Handler extends Handler {
 			return false;
 		}
 
-		return 'present' === $copied_state && $length === (int) ( $copied['ContentLength'] ?? -1 );
+		try {
+			$verified = 'present' === $copied_state
+				&& $length === (int) ( $copied['ContentLength'] ?? -1 )
+				&& hash_equals( self::hash_object( $from[0], $from[1] ), self::hash_object( $to[0], $to[1] ) );
+		} catch ( \Throwable $error ) {
+			$verified = false;
+		}
+
+		if ( ! $verified ) {
+			$this->delete( $destination );
+		}
+
+		return $verified;
 	}
 }
