@@ -74,7 +74,8 @@ class StorageCopyTest extends IntegrationTestCase {
 
 		$names = $this->command_names();
 		$this->assertSame( 1, count( array_keys( $names, 'CopyObject', true ) ), 'The object is copied with one CopyObject.' );
-		$this->assertSame( [], array_intersect( $names, [ 'GetObject', 'PutObject' ] ), 'The body is never downloaded or uploaded.' );
+		$this->assertSame( 0, count( array_keys( $names, 'PutObject', true ) ), 'Objects are copied on the server; PHP only reads them to verify the copy.' );
+		$this->assertSame( 2, count( array_keys( $names, 'GetObject', true ) ), 'The source and the copy are each read once to verify the copy.' );
 		$this->assertSame( 'private', $this->calls( 'CopyObject' )[0][0]['ACL'] );
 		$this->assert_no_acl_and_grants_together();
 
